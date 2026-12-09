@@ -1,0 +1,57 @@
+/* 模型中心插件（M4 §3.3）：设置页样式，mc- 前缀命名空间 */
+
+.mc-page { display: flex; flex-direction: column; gap: 12px; }
+.mc-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.mc-summary { display: flex; align-items: baseline; gap: 6px; font-size: 12px; color: var(--text-2, #666); }
+.mc-summary-label { opacity: 0.8; }
+.mc-summary-value { font-weight: 600; color: var(--text-1, #222); }
+.mc-summary-sep { opacity: 0.4; }
+
+.mc-list { display: flex; flex-direction: column; gap: 10px; }
+.mc-empty { padding: 18px; text-align: center; color: var(--text-3, #999); font-size: 12px; border: 1px dashed var(--border-1, #ddd); border-radius: 8px; }
+.mc-error { padding: 12px; color: #b33; font-size: 12px; }
+
+.mc-card { display: flex; gap: 12px; padding: 12px; border: 1px solid var(--border-1, #e3e3e3); border-radius: 10px; background: var(--bg-2, #fafafa); }
+.mc-card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.mc-card-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mc-card-title { font-weight: 600; font-size: 13px; }
+.mc-card-url { font-size: 11px; color: var(--text-3, #888); word-break: break-all; }
+.mc-card-models { font-size: 11px; color: var(--text-2, #666); word-break: break-all; }
+
+.mc-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border-1, #ddd); color: var(--text-2, #666); }
+.mc-badge.ok { color: #1a7f4b; border-color: #bfe3cf; background: #eaf7ef; }
+.mc-badge.warn { color: #9a6700; border-color: #ecd9a0; background: #fdf6e0; }
+.mc-badge.accent { color: var(--accent, #4a6cf7); border-color: color-mix(in srgb, var(--accent, #4a6cf7) 35%, transparent); background: color-mix(in srgb, var(--accent, #4a6cf7) 8%, transparent); }
+.mc-protocol-openai { color: #1f6feb; }
+.mc-protocol-anthropic { color: #a2508a; }
+
+.mc-card-actions { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+.mc-action { font-size: 11px; padding: 3px 10px; }
+.mc-latency { font-size: 11px; text-align: center; padding: 2px 8px; border-radius: 999px; }
+.mc-latency.good { color: #1a7f4b; background: #eaf7ef; }
+.mc-latency.mid { color: #9a6700; background: #fdf6e0; }
+.mc-latency.slow { color: #b33; background: #fdeaea; }
+.mc-latency.bad { color: #b33; background: #fdeaea; }
+.mc-latency.hidden { display: none; }
+
+.mc-form { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border-1, #e3e3e3); border-radius: 10px; background: var(--bg-2, #fafafa); }
+.mc-form.hidden { display: none; }
+.mc-form-title { font-weight: 600; font-size: 13px; }
+.mc-field { display: flex; align-items: center; gap: 8px; }
+.mc-field-label { flex: 0 0 140px; font-size: 12px; color: var(--text-2, #666); }
+.mc-input { flex: 1; font-size: 12px; padding: 5px 8px; border: 1px solid var(--border-1, #ddd); border-radius: 6px; background: var(--bg-1, #fff); color: var(--text-1, #222); }
+.mc-key-row { justify-content: space-between; }
+.mc-key-state { font-size: 12px; color: var(--text-2, #666); }
+.mc-form-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+.mc-catalog { border: 1px solid var(--border-1, #e3e3e3); border-radius: 10px; padding: 8px 12px; }
+.mc-catalog summary { cursor: pointer; font-size: 12px; color: var(--text-2, #666); user-select: none; }
+.mc-catalog-list { display: flex; flex-direction: column; margin-top: 6px; max-height: 260px; overflow: auto; }
+.mc-catalog-row { display: flex; align-items: center; gap: 10px; padding: 5px 6px; border: 0; background: none; cursor: pointer; text-align: left; font-size: 12px; border-radius: 6px; color: var(--text-1, #222); }
+.mc-catalog-row:hover { background: var(--bg-3, #f0f0f0); }
+.mc-catalog-name { flex: 0 0 140px; font-weight: 500; }
+.mc-catalog-url { flex: 1; color: var(--text-3, #999); font-size: 11px; word-break: break-all; }
+.mc-catalog-model { color: var(--text-3, #999); font-size: 11px; }
+
+.bn-secret-input { width: 100%; margin: 8px 0; font-size: 13px; padding: 7px 10px; border: 1px solid var(--border-1, #ddd); border-radius: 6px; background: var(--bg-1, #fff); color: var(--text-1, #222); }
+.bn-secret-error { color: #b33; font-size: 12px; margin-bottom: 4px; }

@@ -391,8 +391,10 @@ impl StreamParser {
             }
         }
         if let Some(reason) = choice.get("finish_reason").filter(|value| !value.is_null()) {
-            self.finished = true;
-            events.push(json!({ "type": "done", "finishReason": stop_reason_of(Protocol::OpenAi, reason) }));
+            if !self.finished {
+                self.finished = true;
+                events.push(json!({ "type": "done", "finishReason": stop_reason_of(Protocol::OpenAi, reason) }));
+            }
         }
     }
 
@@ -457,9 +459,11 @@ impl StreamParser {
                     self.usage = Some(usage_event(previous["inputTokens"].clone(), usage["output_tokens"].clone(), previous["cachedTokens"].clone()));
                 }
                 if let Some(reason) = frame.get("delta").and_then(|delta| delta.get("stop_reason")).filter(|value| !value.is_null()) {
-                    self.finished = true;
-                    self.push_usage(events);
-                    events.push(json!({ "type": "done", "finishReason": stop_reason_of(Protocol::Anthropic, reason) }));
+                    if !self.finished {
+                        self.finished = true;
+                        self.push_usage(events);
+                        events.push(json!({ "type": "done", "finishReason": stop_reason_of(Protocol::Anthropic, reason) }));
+                    }
                 }
             }
             _ => {}

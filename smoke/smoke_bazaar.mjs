@@ -407,7 +407,7 @@ child.stderr.on("data", (data) => process.stderr.write(`[server] ${data}`));
 try {
   check("服务就绪", await waitForHealth(port));
   const defaults = await installedList(port);
-  check("首次启动默认安装四个内置插件", ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper"].every((name) => defaults.some((item) => item.name === name && item.enabled)), JSON.stringify(defaults.map((item) => item.name)));
+  check("首次启动默认安装五个内置插件（M4 加入 model-center）", ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "model-center"].every((name) => defaults.some((item) => item.name === name && item.enabled)), JSON.stringify(defaults.map((item) => item.name)));
   const defaultsMarker = path.join(dataDir, "siyuan-plugins", ".blocknotes-default-plugins.json");
   check("默认安装幂等标记已写入", fs.existsSync(defaultsMarker));
   // 市场安装流程从未安装状态开始验证；标记已存在，后续启动不会自动补装。

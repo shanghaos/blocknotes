@@ -5,6 +5,8 @@
 
 import { api, toast } from "../api.js";
 import { getLanguage, subscribeLanguage, t as translate } from "../i18n.js";
+import { llmComplete, llmEmbed, llmModels, llmStream } from "../llm/client.js";
+import { promptSecret } from "../secret-prompt.jsx";
 import {
   blockMenuRegistry, blockRenderRegistry, commandsRegistry, docKindsRegistry,
   panesRegistry, paneUi, settingsPagesRegistry, slashRegistry, topbarRegistry,
@@ -146,6 +148,12 @@ export function createPluginContext({ host, entry }) {
       },
       closePane: () => paneUi.closePane(),
       toast: (message, tone) => toast(message, tone),
+      // 密钥录入（M4 §3.3）：弹窗由内核渲染，值直达内核密钥库，插件只拿到「已设置」。
+      // options: { title, label, providerId, anchor } → Promise<{ ok, cleared?, hasApiKey? }>
+      promptSecret: (options) => {
+        if (!options?.providerId) return Promise.reject(new Error("promptSecret 需要 providerId（密钥只进内核模型中心）"));
+        return promptSecret(options);
+      },
       confirm: (title, text, options = {}) => new Promise((resolve) => {
         import("../siyuan/shim.js").then(({ confirm }) => {
           confirm(title, text, () => resolve(true), () => resolve(false), Boolean(options.danger));
@@ -195,6 +203,17 @@ export function createPluginContext({ host, entry }) {
         return a.on(event, listener);
       },
       off: (event, listener) => app()?.off(event, listener),
+    },
+
+    // ---------- LLM 网关（M4 §3.3，experimental）----------
+    // 模型密钥只存在于内核：消费者拿到的都是「能力」，不是「钥匙」。事件与结果都是
+    // 归一协议（OpenAI/Anthropic 差异由内核网关归一）；用到本命名空间的插件以
+    // engines.blocknotes: ">=0.3.0" 表达门槛。
+    llm: {
+      models: () => llmModels(),
+      complete: (options) => llmComplete(options),
+      stream: (options) => llmStream(options),
+      embed: (options) => llmEmbed(options),
     },
 
     // ---------- 编辑层接口（M2，设计 §3.5 / §3.6，experimental） ----------

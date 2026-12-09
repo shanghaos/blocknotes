@@ -435,8 +435,9 @@ fn sse_body(start_event: Value, upstream: reqwest::Response, protocol: Protocol)
         let mut upstream = upstream.bytes_stream();
         let mut parser = wire::StreamParser::new();
         let mut buf = String::new();
-        let mut finished = false;
-        while !finished {
+        // 一直读到上游 EOF 才收尾：usage / [DONE] 等帧可能出现在 done 之后（厂商分块发送）。
+        // 空闲看门狗只兜「不发 EOF 的坏厂商」；done 已发出后再超时则静默退出，不重复报错。
+        loop {
             // 吃掉缓冲里全部完整 SSE 帧（空行分帧；CRLF 统一归一成 LF）
             loop {
                 let Some(position) = buf.find("\n\n") else { break };
@@ -446,22 +447,17 @@ fn sse_body(start_event: Value, upstream: reqwest::Response, protocol: Protocol)
                 if data_lines.is_empty() { continue; }
                 let joined = data_lines.join("\n");
                 let events = if joined.trim() == "[DONE]" {
-                    let mut events = parser.flush(protocol);
-                    if !events.iter().any(|event| event["type"] == "done") {
-                        events.push(json!({ "type": "done", "finishReason": "stop" }));
-                    }
-                    events
+                    parser.flush(protocol)
                 } else {
                     let Ok(frame) = serde_json::from_str::<Value>(&joined) else { continue };
                     parser.feed(protocol, &frame)
                 };
-                if events.iter().any(|event| event["type"] == "done") { finished = true; }
                 if !events.is_empty() && tx.send(Ok(frame_bytes(&events))).await.is_err() { return; }
             }
-            if finished { break; }
             // 缓冲不足一帧：等下一个上游块（空闲看门狗 120 秒）
             match tokio::time::timeout(std::time::Duration::from_millis(STREAM_IDLE_TIMEOUT_MS), upstream.next()).await {
                 Err(_elapsed) => {
+                    if parser.finished { return; } // done 已发，坏厂商拖着不关：静默收尾
                     let events = vec![
                         json!({ "type": "error", "code": "LLM_TIMEOUT", "message": format!("厂商流空闲超过 {} ms，已中断", STREAM_IDLE_TIMEOUT_MS) }),
                         json!({ "type": "done", "finishReason": "error" }),

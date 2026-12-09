@@ -1,14 +1,24 @@
 {
   "id": "blocknotes",
   "name": "印记",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "kind": "service",
-  "description": "思源风格块级笔记与无限白板：笔记本/多级文档树、12 类内容块所见即所得编辑、(( 块引用与反向链接、块嵌入、块聚焦面包屑、块属性书签标签、大纲、每日笔记、文档历史与空间级数据快照、全文检索、Markdown 导入导出，以及复刻自 moki-whiteboard（MIT）的原生 Canvas 2D 无限白板（便签/文本/形状/箭头/钢笔/画笔/思维导图/图片音视频/链接/编组资料夹/多页面/PNG 导出）；Agent 可经 22 个 MCP 工具读写笔记与白板",
+  "description": "思源风格块级笔记与无限白板：笔记本/多级文档树、12 类内容块所见即所得编辑、(( 块引用与反向链接、块嵌入、块聚焦面包屑、块属性书签标签、大纲、每日笔记、文档历史与空间级数据快照、全文检索、Markdown 导入导出，以及复刻自 moki-whiteboard（MIT）的原生 Canvas 2D 无限白板（便签/文本/形状/箭头/钢笔/画笔/思维导图/图片音视频/链接/编组资料夹/多页面/PNG 导出）；Agent 可经 30 个 MCP 工具读写笔记与白板；M4 起内核提供能力缝（模型网关/检索/Agent）、模型中心与右栏面板槽位",
   "author": "buddy",
-  "capabilities": ["fs.write", "net", "mcp"],
+  "capabilities": [
+    "fs.write",
+    "net",
+    "mcp"
+  ],
   "service": {
     "command": "bin/blocknotes.exe",
-    "args": ["serve", "--port", "{port}", "--data", "{data_dir}"],
+    "args": [
+      "serve",
+      "--port",
+      "{port}",
+      "--data",
+      "{data_dir}"
+    ],
     "health": "/api/health",
     "readyTimeoutMs": 15000,
     "uiPath": "/"

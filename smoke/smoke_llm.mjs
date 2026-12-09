@@ -1,0 +1,339 @@
+// LLM 网关协议冒烟（M4 §3.3）：不进浏览器，纯 REST。
+// 两个夹具上游（OpenAI 风格 / Anthropic 风格，回放脚本化 SSE）→ 配置模型中心 →
+// 断言首个增量在完整响应之前到达、事件序列、工具调用、取消（客户端断开后夹具上游的
+// 连接被关闭）、非流式、未配置时的错误码、任何网关响应都不含 Key。
+// M4.4 起追加 llm 缝替换段（provides:["llm"] 的夹具服务）。
+// 用法：node smoke/smoke_llm.mjs
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const RUST_BIN = process.env.BLOCKNOTES_RUST_BIN || path.join(__dirname, "..", "bin", process.platform === "win32" ? "blocknotes.exe" : "blocknotes");
+
+let passed = 0;
+let failed = 0;
+function check(name, cond, extra = "") {
+  if (cond) {
+    passed += 1;
+    console.log(`  ok ${name}`);
+  } else {
+    failed += 1;
+    console.error(`  FAIL ${name} ${extra}`);
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function api(port, method, urlPath, body) {
+  const res = await fetch(`http://127.0.0.1:${port}${urlPath}`, {
+    method,
+    headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => null);
+  return { status: res.status, data };
+}
+
+// ---------- 夹具上游：脚本化 SSE 回放 ----------
+
+// openai 风格：/chat/completions（stream 时逐帧推 content/tool_calls/usage + [DONE]）
+// anthropic 风格：/v1/messages（message_start / content_block_* / message_delta / message_stop）
+// closeEvents 记录每个请求连接关闭的时刻，供「客户端断开 → 上游连接被关闭」断言。
+function fixtureUpstream() {
+  const connections = new Map(); // id -> { closed, finished }
+  let nextId = 0;
+  const server = http.createServer((req, res) => {
+    const id = ++nextId;
+    const record = { closed: false, finished: false, path: req.url };
+    connections.set(id, record);
+    // req 的 close 在请求体读完即触发（Node 语义：消息完整 ≠ 连接断开）；
+    // 客户端断开的判定用 res：响应关闭且从未正常 end 才算断开。
+    res.on("close", () => { if (!record.finished) record.closed = true; });
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      let parsed = {};
+      try { parsed = JSON.parse(body || "{}"); } catch { /* 容忍 */ }
+      const auth = req.headers["authorization"] || req.headers["x-api-key"] || "";
+
+      if (req.url.includes("/chat/completions")) {
+        if (parsed.stream === false) {
+          // 非流式：整体 JSON（test 端点用 max_tokens=16 回声 "pong"）
+          record.finished = true;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: parsed.max_tokens === 16 ? "pong" : "你好" }, finish_reason: "stop" }], usage: { prompt_tokens: 4, completion_tokens: 2 } }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+        const write = (frame) => res.write(`data: ${JSON.stringify(frame)}\n\n`);
+        write({ choices: [{ delta: { role: "assistant" } }] });
+        if (parsed.tools?.length) {
+          // 工具调用：两个增量片段 + finish（消费者拼接）；网关发的是 OpenAI 完整形态 tools[].function.name
+          const toolName = parsed.tools[0]?.function?.name || "notes_search";
+          write({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call_fx1", function: { name: toolName, arguments: "{\"q\":" } }] } }] });
+          write({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: "\"你好\"}" } }] } }] });
+          write({ choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+          record.finished = true;
+          res.end();
+        } else {
+          res.write("data: {\"choices\":[{\"delta\":{\"content\":\"你\"}}]}\n\n");
+          // 两拍收尾：400ms 后推第二个增量，800ms 后才 finish+usage+[DONE]——
+          // 客户端中途断开时，第二拍会看到 record.closed 并保持未 finished，断开可观测
+          setTimeout(() => {
+            if (record.closed) { try { res.end(); } catch { /* 已断开 */ } return; }
+            res.write("data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n");
+            setTimeout(() => {
+              if (record.closed) { try { res.end(); } catch { /* 已断开 */ } return; }
+              write({ choices: [{ delta: {}, finish_reason: "stop" }] });
+              write({ usage: { prompt_tokens: 11, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 3 } } });
+              res.write("data: [DONE]\n\n");
+              record.finished = true;
+              res.end();
+            }, 400);
+          }, 400);
+        }
+        return;
+      }
+
+      if (req.url.includes("/messages")) {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+        const write = (frame) => res.write(`event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`);
+        write({ type: "message_start", message: { usage: { input_tokens: 7, output_tokens: 1 } } });
+        write({ type: "content_block_start", index: 0, content_block: { type: "text" } });
+        write({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "早上" } });
+        setTimeout(() => {
+          if (record.closed) { try { res.end(); } catch { /* 已断开 */ } return; }
+          write({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "好" } });
+          write({ type: "content_block_stop", index: 0 });
+          write({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 9 } });
+          write({ type: "message_stop" });
+          record.finished = true;
+          res.end();
+        }, 400);
+        return;
+      }
+
+      if (req.url.includes("/models")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "glm-fixture-pro", context_window: 200000 }, { id: "glm-fixture-air" }] }));
+        return;
+      }
+
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: `fixture 未知路径 ${req.url}` } }));
+      void auth;
+    });
+  });
+  return { server, connections };
+}
+
+// ---------- 主流程 ----------
+
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bn-llm-"));
+const appPort = await freePort();
+const openaiUpstream = fixtureUpstream();
+const anthropicUpstream = fixtureUpstream();
+const openaiPort = await freePort();
+const anthropicPort = await freePort();
+await new Promise((resolve) => openaiUpstream.server.listen(openaiPort, "127.0.0.1", resolve));
+await new Promise((resolve) => anthropicUpstream.server.listen(anthropicPort, "127.0.0.1", resolve));
+
+const server = spawn(RUST_BIN, ["serve", "--port", String(appPort), "--data", dataDir], { stdio: ["ignore", "ignore", "inherit"] });
+
+async function waitForHealth() {
+  for (let i = 0; i < 100; i++) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${appPort}/api/health`);
+      if (res.ok) return true;
+    } catch { /* 重试 */ }
+    await sleep(150);
+  }
+  return false;
+}
+
+async function readSse(body, onEvent) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let firstAt = null;
+  const started = Date.now();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let at;
+    while ((at = buffer.indexOf("\n\n")) >= 0) {
+      const frame = buffer.slice(0, at);
+      buffer = buffer.slice(at + 2);
+      const dataLines = frame.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim());
+      if (!dataLines.length) continue;
+      if (firstAt === null) firstAt = Date.now() - started;
+      if (dataLines.join("\n") === "[DONE]") continue;
+      try { onEvent(JSON.parse(dataLines.join("\n"))); } catch { /* 跳过坏帧 */ }
+    }
+  }
+  return { firstDeltaMs: firstAt };
+}
+
+try {
+  check("服务就绪", await waitForHealth());
+
+  // ---------- 未配置时的错误码 ----------
+  console.log("[R1] 未配置");
+  let r = await api(appPort, "POST", "/api/llm/chat", { messages: [{ role: "user", content: "hi" }], stream: false });
+  check("未配置默认模型 → LLM_NOT_CONFIGURED", r.status === 400 && r.data?.error?.code === "LLM_NOT_CONFIGURED", JSON.stringify(r.data));
+  r = await api(appPort, "GET", "/api/llm/models");
+  check("空模型中心可读", r.status === 200 && r.data.source === "builtin" && r.data.providers.length === 0);
+
+  // ---------- 配置模型中心 ----------
+  console.log("[R2] 配置");
+  r = await api(appPort, "POST", "/api/llm/providers", {
+    label: "夹具OpenAI", protocol: "openai", baseUrl: `http://127.0.0.1:${openaiPort}`,
+    apiKey: "sk-fixture-secret", models: ["glm-fixture-pro"], maxTokens: 512,
+  });
+  const openaiProviderId = r.data?.id;
+  check("创建 OpenAI 风格提供方", r.status === 201 && Boolean(openaiProviderId) && r.data.hasApiKey === true, JSON.stringify(r.data));
+  check("读响应不含 Key", !JSON.stringify(r.data).includes("sk-fixture-secret"));
+  r = await api(appPort, "POST", "/api/llm/providers", {
+    label: "夹具Anthropic", protocol: "anthropic", baseUrl: `http://127.0.0.1:${anthropicPort}`,
+    apiKey: "ak-fixture-secret", models: ["claude-fixture-1"],
+  });
+  const anthropicProviderId = r.data?.id;
+  check("创建 Anthropic 风格提供方", r.status === 201 && Boolean(anthropicProviderId));
+  r = await api(appPort, "PUT", "/api/llm/defaults", { chat: { provider: openaiProviderId, model: "glm-fixture-pro" } });
+  check("设置默认对话模型", r.status === 200 && r.data.chat?.model === "glm-fixture-pro", JSON.stringify(r.data));
+  r = await api(appPort, "GET", "/api/llm/models");
+  check("overview 不含任何 Key", !JSON.stringify(r.data).includes("sk-fixture-secret") && !JSON.stringify(r.data).includes("ak-fixture-secret"));
+
+  // ---------- 连通性测试与模型发现 ----------
+  console.log("[R3] 测试与发现");
+  r = await api(appPort, "POST", `/api/llm/providers/${openaiProviderId}/test`);
+  check("连通性测试回延时", r.status === 200 && r.data.ok === true && typeof r.data.latencyMs === "number", JSON.stringify(r.data));
+  r = await api(appPort, "POST", `/api/llm/providers/${anthropicProviderId}/discover`);
+  const discovered = r.data?.provider?.models || [];
+  check("模型发现回填清单与上下文窗口", r.status === 200 && discovered.some((model) => model.id === "glm-fixture-pro" && model.contextWindow === 200000), JSON.stringify(discovered));
+
+  // ---------- 流式：事件序列 + 首个增量先于完整响应 ----------
+  console.log("[R4] 流式（OpenAI 风格上游）");
+  const openaiEvents = [];
+  const streamStarted = Date.now();
+  const streamRes = await fetch(`http://127.0.0.1:${appPort}/api/llm/chat`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "default", stream: true, messages: [{ role: "user", content: "你好" }] }),
+  });
+  check("流式响应头 text/event-stream", streamRes.headers.get("content-type")?.startsWith("text/event-stream"), streamRes.headers.get("content-type"));
+  check("流式响应带 no-store 与 X-Accel-Buffering", streamRes.headers.get("cache-control") === "no-store" && streamRes.headers.get("x-accel-buffering") === "no");
+  const timing = await readSse(streamRes.body, (event) => openaiEvents.push(event));
+  const types = openaiEvents.map((event) => event.type);
+  check("首个增量先于完整响应到达（<400ms 的停顿之前）", timing.firstDeltaMs !== null && timing.firstDeltaMs < 350, `firstDelta=${timing.firstDeltaMs}ms`);
+  check("事件序列 start→text.delta×2→done→usage", types[0] === "start" && types.filter((type) => type === "text.delta").length === 2 && types.includes("done") && types.includes("usage"), JSON.stringify(types));
+  const usage = openaiEvents.find((event) => event.type === "usage");
+  check("用量归一（cachedTokens）", usage?.inputTokens === 11 && usage?.outputTokens === 5 && usage?.cachedTokens === 3, JSON.stringify(usage));
+  const done = openaiEvents.find((event) => event.type === "done");
+  check("finishReason=stop", done?.finishReason === "stop");
+  const start = openaiEvents.find((event) => event.type === "start");
+  check("start 带模型与提供方", start?.model === "glm-fixture-pro" && start?.provider === openaiProviderId, JSON.stringify(start));
+
+  // ---------- 流式（Anthropic 风格上游） ----------
+  console.log("[R5] 流式（Anthropic 风格上游）");
+  const anthropicEvents = [];
+  const anthropicRes = await fetch(`http://127.0.0.1:${appPort}/api/llm/chat`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: `${anthropicProviderId}/claude-fixture-1`, stream: true, messages: [{ role: "user", content: "你好" }] }),
+  });
+  await readSse(anthropicRes.body, (event) => anthropicEvents.push(event));
+  const anthropicTypes = anthropicEvents.map((event) => event.type);
+  check("Anthropic 事件序列归一", anthropicTypes[0] === "start" && anthropicTypes.filter((type) => type === "text.delta").length === 2 && anthropicTypes.includes("done"), JSON.stringify(anthropicTypes));
+  const anthropicUsage = anthropicEvents.find((event) => event.type === "usage");
+  check("Anthropic 用量归一", anthropicUsage?.inputTokens === 7 && anthropicUsage?.outputTokens === 9, JSON.stringify(anthropicUsage));
+
+  // ---------- 工具调用（增量拼接） ----------
+  console.log("[R6] 工具调用");
+  const toolEvents = [];
+  const toolRes = await fetch(`http://127.0.0.1:${appPort}/api/llm/chat`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "default", stream: true,
+      messages: [{ role: "user", content: "搜一下" }],
+      tools: [{ name: "notes_search", description: "检索", inputSchema: { type: "object" } }],
+    }),
+  });
+  await readSse(toolRes.body, (event) => toolEvents.push(event));
+  const toolDeltas = toolEvents.filter((event) => event.type === "toolcall.delta");
+  check("工具调用增量片段转发", toolDeltas.length === 2 && toolDeltas[0].name === "notes_search" && toolDeltas[0].argumentsDelta === "{\"q\":" && toolDeltas[1].argumentsDelta === "\"你好\"}", JSON.stringify(toolDeltas));
+  const assembled = toolDeltas.map((delta) => delta.argumentsDelta).join("");
+  check("消费者可拼接出完整参数", assembled === "{\"q\":\"你好\"}", assembled);
+  check("工具调用 finishReason=tool_calls", toolEvents.find((event) => event.type === "done")?.finishReason === "tool_calls");
+
+  // ---------- 非流式 ----------
+  console.log("[R7] 非流式");
+  r = await api(appPort, "POST", "/api/llm/chat", { model: "default", stream: false, messages: [{ role: "user", content: "你好" }] });
+  check("非流式返回归一结果", r.status === 200 && r.data.text === "你好" && r.data.finishReason === "stop" && r.data.usage?.inputTokens === 4, JSON.stringify(r.data));
+  check("非流式响应不含 Key", !JSON.stringify(r.data).includes("sk-fixture-secret"));
+
+  // ---------- 取消：客户端断开后夹具上游的连接被关闭 ----------
+  console.log("[R8] 取消");
+  const cancelController = new AbortController();
+  const cancelRes = await fetch(`http://127.0.0.1:${appPort}/api/llm/chat`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    signal: cancelController.signal,
+    body: JSON.stringify({ model: "default", stream: true, messages: [{ role: "user", content: "你好" }] }),
+  });
+  // 读到首个事件即断开
+  const cancelReader = cancelRes.body.getReader();
+  await cancelReader.read();
+  cancelController.abort();
+  await sleep(600);
+  const openaiConnections = [...openaiUpstream.connections.values()];
+  check("客户端断开后上游连接被关闭", openaiConnections.some((record) => record.closed && !record.finished), JSON.stringify(openaiConnections.map((record) => record.closed)));
+
+  // ---------- 上游错误透传 ----------
+  console.log("[R9] 上游错误");
+  r = await api(appPort, "POST", `/api/llm/providers`, {
+    label: "坏地址", protocol: "openai", baseUrl: "http://127.0.0.1:1/nope", apiKey: "k", models: ["m"],
+  });
+  const badId = r.data?.id;
+  r = await api(appPort, "PUT", "/api/llm/defaults", { chat: { provider: badId, model: "m" } });
+  r = await api(appPort, "POST", "/api/llm/chat", { stream: false, messages: [{ role: "user", content: "hi" }] });
+  check("上游不可达 → LLM_PROVIDER_DOWN（502）", r.status === 502 && r.data?.error?.code === "LLM_PROVIDER_DOWN", JSON.stringify(r.data));
+  await api(appPort, "DELETE", `/api/llm/providers/${badId}`);
+  await api(appPort, "PUT", "/api/llm/defaults", { chat: { provider: openaiProviderId, model: "glm-fixture-pro" } });
+
+  // ---------- 掩码兜底：任何网关响应都不含 Key ----------
+  console.log("[R10] 掩码");
+  r = await api(appPort, "GET", "/api/llm/providers");
+  check("GET providers 不含 Key", !JSON.stringify(r.data).includes("sk-fixture-secret") && !JSON.stringify(r.data).includes("ak-fixture-secret"));
+  const allText = JSON.stringify(r.data) + JSON.stringify((await api(appPort, "GET", "/api/llm/models")).data);
+  check("合并读响应不含 Key", !allText.includes("sk-fixture-secret") && !allText.includes("ak-fixture-secret"));
+} finally {
+  try { server.kill(); } catch { /* 尽力而为 */ }
+  openaiUpstream.server.close();
+  anthropicUpstream.server.close();
+  await sleep(300);
+  fs.rmSync(dataDir, { recursive: true, force: true });
+}
+
+console.log(`\n通过 ${passed} 项${failed ? `，失败 ${failed} 项` : "，全绿 ✓"}`);
+process.exit(failed ? 1 : 0);
