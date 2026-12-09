@@ -91,8 +91,10 @@ impl SiyuanCompat {
                 "iconOnly": plugin.icon_only, "enabled": !self.is_plugin_disabled(store, &plugin.name, plugin.icon_only),
                 "managed": origin.is_some(), "origin": origin,
                 "api": if is_native { "blocknotes" } else { "siyuan" },
+                // M5 无界面插件（§3.8）：无 main 的原生插件标注「后台插件」，main 为 null
+                "headless": is_native && !plugin.manifest.get("main").and_then(Value::as_str).map(|v| !v.trim().is_empty()).unwrap_or(false),
                 "engines": if is_native { plugin.manifest.get("engines").cloned().unwrap_or(Value::Null) } else { Value::Null },
-                "main": if is_native { plugin.manifest.get("main").and_then(Value::as_str).unwrap_or("index.js") } else { "" },
+                "main": if is_native { plugin.manifest.get("main").and_then(Value::as_str).filter(|v| !v.trim().is_empty()) } else { None },
                 "css": if is_native { plugin.manifest.get("css").and_then(Value::as_str).unwrap_or("") } else { "" },
                 "capabilities": if is_native { plugin.manifest.get("capabilities").cloned().unwrap_or(json!([])) } else { json!([]) },
                 "service": parsed_service.is_some(),
@@ -114,6 +116,10 @@ impl SiyuanCompat {
             if plugin.icon_only { return None; }
             if plugin.manifest.get("api").and_then(Value::as_str) != Some("blocknotes") { return None; }
             if self.is_plugin_disabled(store, &plugin.name, false) { return None; }
+            // M5 无界面插件（§3.8）：清单没有 main 的原生插件只参与服务、缝与 MCP 聚合，
+            // 不进 /api/plugins——前端不会去拉不存在的 index.js
+            let has_main = plugin.manifest.get("main").and_then(Value::as_str).map(|v| !v.trim().is_empty()).unwrap_or(false);
+            if !has_main { return None; }
             let name = plugin.manifest["name"].as_str().unwrap_or(&plugin.name).to_string();
             let mut i18n = json!({});
             if let Ok(entries) = fs::read_dir(plugin.dir.join("i18n")) {

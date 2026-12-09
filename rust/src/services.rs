@@ -166,7 +166,7 @@ pub fn manifest_declares_service(manifest: &Value) -> bool {
     matches!(parse_service_spec(manifest), Some(_))
 }
 
-/// 占位符展开：{port} {kernel_port} {kernel_pid} {data_dir} {plugin_dir} {plugin_name} {cache_dir}
+/// 占位符展开：{port} {kernel_port} {kernel_pid} {data_dir} {plugin_dir} {plugin_name} {cache_dir} {kernel_exe}
 pub fn render_placeholders(template: &str, values: &HashMap<&str, String>) -> String {
     let mut output = template.to_string();
     for (key, value) in values {
@@ -644,6 +644,7 @@ fn child_env_pairs(values: &HashMap<&str, String>) -> Vec<(String, String)> {
         ("BLOCKNOTES_PLUGIN_DIR", "plugin_dir"),
         ("BLOCKNOTES_PLUGIN_NAME", "plugin_name"),
         ("BLOCKNOTES_CACHE_DIR", "cache_dir"),
+        ("BLOCKNOTES_KERNEL_EXE", "kernel_exe"),
     ] {
         pairs.push((key.to_string(), values[name].clone()));
     }
@@ -665,11 +666,18 @@ fn build_command(config: &RunConfig, port: u16) -> Result<(tokio::process::Comma
         ("plugin_dir", config.plugin_dir.to_string_lossy().into_owned()),
         ("plugin_name", config.plugin_name.clone()),
         ("cache_dir", config.cache_dir.to_string_lossy().into_owned()),
+        // 内核可执行文件自身（M5 §3.8 {kernel_exe}）：内置 agent 插件以子命令形态拉起循环进程
+        ("kernel_exe", std::env::current_exe().map_err(|error| AppError::new("OPERATION_FAILED", format!("无法定位内核可执行文件：{error}")))?.to_string_lossy().into_owned()),
     ]);
     let (program, base_args) = match &spec.mode {
         ServiceMode::LegacyCommand { command, args } => {
-            // command 含路径分隔符时必须是包内安全相对路径；否则交给 PATH 查找（如 "node"）
-            let program = if command.contains('/') || command.contains('\\') {
+            // {kernel_exe}（M5 §3.8）：程序取内核可执行文件自身——内置 agent 插件用
+            // `blocknotes agent-serve` 子命令形态拉起循环进程。该形态只对 T0 有意义
+            // （第三方的 LegacyCommand 已被 validate_remote_service 拒收）。
+            let program = if command == "{kernel_exe}" {
+                std::env::current_exe().map_err(|error| AppError::new("OPERATION_FAILED", format!("无法定位内核可执行文件：{error}")))?
+            } else if command.contains('/') || command.contains('\\') {
+                // command 含路径分隔符时必须是包内安全相对路径；否则交给 PATH 查找（如 "node"）
                 let relative = crate::util::safe_relative_path(command)
                     .ok_or_else(|| AppError::invalid(format!("伴生服务 command 不是包内相对路径：{command}")))?;
                 config.plugin_dir.join(relative)
@@ -999,10 +1007,13 @@ mod tests {
             ("port", "1234".to_string()),
             ("data_dir", "D:\\data".to_string()),
             ("plugin_dir", "D:\\data\\siyuan-plugins\\demo".to_string()),
+            ("plugin_name", "demo".to_string()),
             ("cache_dir", "D:\\data\\.plugin-cache\\demo".to_string()),
+            ("kernel_exe", "C:\\bin\\blocknotes.exe".to_string()),
         ]);
         assert_eq!(render_placeholders("{plugin_dir}/svc.mjs --port {port} --data {data_dir}", &values), "D:\\data\\siyuan-plugins\\demo/svc.mjs --port 1234 --data D:\\data");
         assert_eq!(render_placeholders("--db {cache_dir}/index.sqlite", &values), "--db D:\\data\\.plugin-cache\\demo/index.sqlite");
+        assert_eq!(render_placeholders("{kernel_exe} agent-serve --plugin {plugin_name}", &values), "C:\\bin\\blocknotes.exe agent-serve --plugin demo");
         assert_eq!(render_placeholders("no {missing} here", &values), "no {missing} here");
     }
 
@@ -1020,14 +1031,16 @@ mod tests {
             ("plugin_dir", "D:\\plugins\\demo".to_string()),
             ("plugin_name", "demo".to_string()),
             ("cache_dir", "D:\\data\\.plugin-cache\\demo".to_string()),
+            ("kernel_exe", "C:\\bin\\blocknotes.exe".to_string()),
         ]);
         let pairs = child_env_pairs(&values);
         let by_key: HashMap<&str, &str> = pairs.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
         assert_eq!(by_key.get("BLOCKNOTES_SERVICE_PORT"), Some(&"9000"));
         assert_eq!(by_key.get("BLOCKNOTES_KERNEL_PID"), Some(&"42"));
+        assert_eq!(by_key.get("BLOCKNOTES_KERNEL_EXE"), Some(&"C:\\bin\\blocknotes.exe"), "内核可执行文件进环境（M5 §3.8）");
         assert_eq!(by_key.get("BLOCKNOTES_PLUGIN_NAME"), Some(&"demo"));
         assert_eq!(by_key.get("BLOCKNOTES_CACHE_DIR"), Some(&"D:\\data\\.plugin-cache\\demo"), "缓存目录进环境（M4 §3.13）");
-        assert_eq!(pairs.iter().filter(|(key, _)| key.starts_with("BLOCKNOTES_")).count(), 7, "业务变量恰 7 个");
+        assert_eq!(pairs.iter().filter(|(key, _)| key.starts_with("BLOCKNOTES_")).count(), 8, "业务变量恰 8 个");
         assert!(CHILD_ENV_WHITELIST.contains(&"PATH"), "PATH 进白名单");
         assert!(!by_key.contains_key("BUDDY_BLOCKNOTES_GITHUB_TOKEN"), "宿主敏感变量不透传");
         assert!(!by_key.contains_key("BN_TEST_HOST_SECRET"), "白名单外的变量一律不透传");

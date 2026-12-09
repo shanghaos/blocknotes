@@ -1381,6 +1381,9 @@ const EN_MESSAGES = {
   "将作为 Agent 运行，可读取全部笔记与对话": "Will run as the Agent: can read all notes and conversations",
   "提供能力": "Provides",
   "能力缝声明有问题：{issue}": "Invalid provides declaration: {issue}",
+  // 无界面插件（M5 §3.8）
+  "后台插件": "Headless plugin",
+  "无界面插件：只参与后台服务、能力缝与 MCP 聚合，没有设置页": "Headless: participates in background services, seams and MCP aggregation only; no settings page",
   // 决断钩子（M5 §3.6）
   "注册决断钩子：{event}": "Will register a decision hook: {event}",
   "决断钩子": "Decision hooks",

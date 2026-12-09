@@ -8,6 +8,8 @@ import "./plugin-market.css";
 function pluginStatus(plugin, loaded, errors, hostStatus) {
   if (!plugin.enabled) return { label: "已停用", tone: "warn" };
   if (plugin.iconOnly) return { label: "已启用", tone: "ok" };
+  // 无界面插件（M5 §3.8）：不进页面宿主，没有「已加载」概念
+  if (plugin.headless) return { label: "后台插件", tone: "ok" };
   if (errors.has(plugin.name)) return { label: "加载失败", tone: "error" };
   if (loaded.has(plugin.name)) return { label: "已启用", tone: "ok" };
   if (hostStatus === "loading") return { label: "加载中", tone: "warn" };
@@ -827,6 +829,7 @@ export function PluginsTab({ app }) {
               <div className="cfg-space-name">
                 <span className="truncate">{plugin.displayName || plugin.name}</span>
                 {plugin.api === "blocknotes" && <span className="cfg-badge">{t("原生")}</span>}
+                {plugin.headless && <span className="cfg-badge" title={t("无界面插件：只参与后台服务、能力缝与 MCP 聚合，没有设置页")}>{t("后台插件")}</span>}
                 {plugin.service && <span className="cfg-badge" title={t("伴生服务：内核拉起的常驻进程，需要本机提供运行时")}>{t("伴生服务")}</span>}
                 <span className={`cfg-badge ${status.tone}`}>{t(status.label)}</span>
                 {serviceStatus && <span className={`cfg-badge ${serviceStatus.tone}`} data-service-status={svc.status}>{t(serviceStatus.label)}</span>}

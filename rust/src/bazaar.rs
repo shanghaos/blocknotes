@@ -1325,8 +1325,11 @@ fn validate_payload(payload: &Path, expected_name: Option<&str>) -> Result<Manif
             }
             Ok(())
         };
-        let main = value.get("main").and_then(Value::as_str).unwrap_or("index.js");
-        ensure_file("main", main)?;
+        // M5 无界面插件（§3.8）：清单没有 main 的原生插件只参与服务、缝与 MCP 聚合，
+        // 不进 /api/plugins——只在声明了 main 时校验文件存在
+        if let Some(main) = value.get("main").and_then(Value::as_str).filter(|v| !v.trim().is_empty()) {
+            ensure_file("main", main)?;
+        }
         if let Some(css) = value.get("css").and_then(Value::as_str).filter(|v| !v.is_empty()) {
             ensure_file("css", css)?;
         }
