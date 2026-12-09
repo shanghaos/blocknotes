@@ -268,6 +268,13 @@ pub struct CatalogProvides {
     pub priority: i64,
 }
 
+/// 目录条目的决断钩子摘要（M5 §3.6）：与 provides 同一纪律。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogHooks {
+    pub event: String,
+    pub timeout_ms: i64,
+}
+
 /// 目录里通过校验的一个条目。
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -279,6 +286,8 @@ pub struct Entry {
     pub service: Option<CatalogServiceInfo>,
     /// 条目声明的 provides 摘要；未声明为 None（M4 §3.2）。
     pub provides: Option<Vec<CatalogProvides>>,
+    /// 条目声明的 hooks 摘要；未声明为 None（M5 §3.6）。
+    pub hooks: Option<Vec<CatalogHooks>>,
     /// 除 package 外的原始字段（展示用，含 displayName / description / author / compat 等）。
     pub raw: Value,
 }
@@ -361,6 +370,33 @@ fn parse_catalog_provides(item: &Value, name: &str) -> Result<Option<Vec<Catalog
     Ok(Some(entries))
 }
 
+/// 解析目录条目的 hooks 摘要（M5 §3.6）：缺失/null 视为未声明；声明了就必须是
+/// 合法条目列表（与包内清单的 parse_hooks 同一闭集）。
+fn parse_catalog_hooks(item: &Value, name: &str) -> Result<Option<Vec<CatalogHooks>>, String> {
+    let Some(raw) = item.get("hooks") else { return Ok(None) };
+    if raw.is_null() { return Ok(None); }
+    let list = raw.as_array().ok_or_else(|| format!("{name}：hooks 必须是数组"))?;
+    let mut entries = Vec::new();
+    for entry in list {
+        let (event, timeout_ms) = match entry {
+            Value::String(text) => (text.trim().to_string(), crate::hooks::DEFAULT_TIMEOUT_MS),
+            Value::Object(_) => {
+                let timeout_ms = match entry.get("timeoutMs") {
+                    None | Some(Value::Null) => crate::hooks::DEFAULT_TIMEOUT_MS,
+                    Some(value) => value.as_i64().ok_or_else(|| format!("{name}：hooks.timeoutMs 必须是整数"))?,
+                };
+                (entry.get("event").and_then(Value::as_str).unwrap_or("").trim().to_string(), timeout_ms)
+            }
+            _ => return Err(format!("{name}：hooks 条目必须是字符串或对象")),
+        };
+        if !crate::hooks::HOOK_EVENTS.contains(&event.as_str()) {
+            return Err(format!("{name}：未实现或未知的钩子事件「{event}」（当前实现：{}）", crate::hooks::HOOK_EVENTS.join("、")));
+        }
+        entries.push(CatalogHooks { event, timeout_ms });
+    }
+    Ok(Some(entries))
+}
+
 fn parse_entry(item: &Value, builtin: bool, base: &Base, root: &Path) -> Result<Entry, String> {
     let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
     let name = text("name");
@@ -374,6 +410,7 @@ fn parse_entry(item: &Value, builtin: bool, base: &Base, root: &Path) -> Result<
     if version.is_empty() || version.len() > 32 { return Err(format!("{name}：version 缺失或过长")); }
     let service = parse_catalog_service(item, &name)?;
     let provides = parse_catalog_provides(item, &name)?;
+    let hooks = parse_catalog_hooks(item, &name)?;
     let package = item.get("package").and_then(Value::as_object).ok_or_else(|| format!("{name}：缺少 package"))?;
     let digest = package.get("sha256").and_then(Value::as_str).map(|value| value.trim().to_ascii_lowercase()).filter(|value| is_sha256(value));
     let size = package.get("size").and_then(Value::as_u64);
@@ -418,7 +455,7 @@ fn parse_entry(item: &Value, builtin: bool, base: &Base, root: &Path) -> Result<
         map.insert("kind".into(), json!(kind));
         map.insert("version".into(), json!(version));
     }
-    Ok(Entry { name, version, builtin, package: spec, service, provides, raw })
+    Ok(Entry { name, version, builtin, package: spec, service, provides, hooks, raw })
 }
 
 // ---------- 任务 ----------
@@ -1297,6 +1334,7 @@ fn validate_payload(payload: &Path, expected_name: Option<&str>) -> Result<Manif
     // M4 能力缝声明（§3.2）：provides 是闭集、必须带伴生服务——集市侧对未知缝与
     // 非法声明一律拒收（BAZAAR_PACKAGE）；本地手工放入的没有这道闸，管理页给原因。
     crate::seams::parse_provides(&value)?;
+    crate::hooks::parse_hooks(&value)?;
     let version = version_text(&value);
     let _ = fs::remove_file(root.join(MARKER_FILE));
     let parsed_service = crate::services::parse_service_spec(&value);
@@ -1388,6 +1426,17 @@ pub fn validate_remote_service(manifest: &Manifest, catalog_entry: Option<&Entry
                         .collect();
                     if normalized != expected {
                         return Err(AppError::new("BAZAAR_BEHAVIOR_MISMATCH", "目录条目登记的 provides 摘要与包内 plugin.json 不一致，已拒绝安装"));
+                    }
+                }
+                // M5 §3.6：hooks 摘要同一纪律
+                if let Some(catalog_hooks) = item.hooks.as_ref() {
+                    let package_hooks = crate::hooks::parse_hooks(&value)
+                        .map_err(|error| AppError::new("BAZAAR_PACKAGE", error.message))?;
+                    let expected: Vec<crate::hooks::HookEntry> = catalog_hooks.iter()
+                        .map(|entry| crate::hooks::HookEntry { event: entry.event.clone(), timeout_ms: entry.timeout_ms })
+                        .collect();
+                    if package_hooks != expected {
+                        return Err(AppError::new("BAZAAR_BEHAVIOR_MISMATCH", "目录条目登记的 hooks 摘要与包内 plugin.json 不一致，已拒绝安装"));
                     }
                 }
             }
@@ -1632,6 +1681,7 @@ mod tests {
             package: PackageSpec::Url { url: format!("packages/{name}.zip"), sha256: "a".repeat(64), size: None },
             service,
             provides: None,
+            hooks: None,
             raw: json!({ "name": name }),
         }
     }

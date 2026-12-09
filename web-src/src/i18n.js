@@ -1381,6 +1381,10 @@ const EN_MESSAGES = {
   "将作为 Agent 运行，可读取全部笔记与对话": "Will run as the Agent: can read all notes and conversations",
   "提供能力": "Provides",
   "能力缝声明有问题：{issue}": "Invalid provides declaration: {issue}",
+  // 决断钩子（M5 §3.6）
+  "注册决断钩子：{event}": "Will register a decision hook: {event}",
+  "决断钩子": "Decision hooks",
+  "决断钩子声明有问题：{issue}": "Invalid hooks declaration: {issue}",
   "已取消": "Cancelled",
   "卸载": "Uninstall",
   "卸载「{name}」": "Uninstall \"{name}\"",

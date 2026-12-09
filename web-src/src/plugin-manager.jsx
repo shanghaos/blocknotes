@@ -65,6 +65,15 @@ function providesLines(list, t) {
     .map((text) => t(text));
 }
 
+// 决断钩子声明（M5 §3.6）：条目兼容字符串与 { event, timeoutMs } 两种形态
+function hookLines(list, t) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((item) => (typeof item === "string" ? item : item?.event))
+    .filter(Boolean)
+    .map((event) => t("注册决断钩子：{event}", { event }));
+}
+
 function serviceRuntimeLabel(service) {
   if (!service || typeof service !== "object") return "";
   return `${service.runtime || ""}${service.minRuntimeVersion ? ` ≥${service.minRuntimeVersion}` : ""}`;
@@ -393,6 +402,7 @@ export function PluginsTab({ app }) {
           entry.service.minRuntimeVersion ? t("需要本机运行时：{runtime} ≥ {version}", { runtime: entry.service.runtime, version: entry.service.minRuntimeVersion }) : "",
           entry.service.mcpTools ? t("将注册 MCP 工具（可被 AI 助手调用）") : "",
           ...providesLines(entry.provides, t),
+          ...hookLines(entry.hooks, t),
           t("作者：{author}", { author: entry.author || "—" }),
           entry.repo ? t("仓库：{repo}", { repo: entry.repo }) : "",
           entry.sha256 ? t("SHA-256：按目录登记值校验") : "",
@@ -445,6 +455,7 @@ export function PluginsTab({ app }) {
         t("将运行：{summary}", { summary: svc?.trustInfo?.specSummary || info.summary || "?" }),
         Array.isArray(plugin.capabilities) && plugin.capabilities.length > 0 ? t("能力声明：{caps}", { caps: plugin.capabilities.join(", ") }) : "",
         ...providesLines(svc?.trustInfo?.provides, t),
+        ...hookLines(svc?.trustInfo?.hooks, t),
         origin.pinned === false ? t("来源未校验哈希（仓库直装），请格外确认来源可信") : "",
         t("指纹：{fp}", { fp: fingerprint.replace(/^sha256:/, "").slice(0, 12) }),
         t("目录内容变动后服务会再次冻结，需要重新批准。"),
@@ -838,6 +849,14 @@ export function PluginsTab({ app }) {
               )}
               {plugin.providesIssue && (
                 <div className="cfg-desc" data-provides-issue="">{t("能力缝声明有问题：{issue}", { issue: plugin.providesIssue })}</div>
+              )}
+              {Array.isArray(plugin.hooks) && plugin.hooks.length > 0 && (
+                <div className="cfg-desc" data-hooks={plugin.hooks.map((item) => item?.event || item).join(" ")}>
+                  {t("决断钩子")}：{plugin.hooks.map((item) => item?.event || item).join(", ")}
+                </div>
+              )}
+              {plugin.hooksIssue && (
+                <div className="cfg-desc" data-hooks-issue="">{t("决断钩子声明有问题：{issue}", { issue: plugin.hooksIssue })}</div>
               )}
               {awaitingTrust && (
                 <div className="cfg-trust-hint" data-trust-reason={svc.trustInfo?.reason || "first_run"}>

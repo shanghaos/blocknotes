@@ -35,6 +35,8 @@ pub(crate) struct AppState {
     pub(crate) trust: crate::service_trust::TrustStore,
     /// M4 模型中心（§3.3）：模型密钥只存这里（根数据目录点前缀文件），消费者拿能力不拿钥匙
     pub(crate) models: Arc<crate::llm::ModelStore>,
+    /// M5 决断钩子总线（§3.6）：熔断计数与审计记录（内存态，重启即清）
+    pub(crate) hooks: crate::hooks::Registry,
     /// 本进程 HTTP 监听端口：伴生服务回调内核 REST 用（启动时绑定后写入）
     pub(crate) http_port: u16,
     web_dir: PathBuf,
@@ -202,6 +204,7 @@ pub async fn serve(args: Args, data_dir: PathBuf) -> crate::Result<()> {
         services: crate::services::ServiceManager::default(),
         trust: crate::service_trust::TrustStore::new(&data_dir),
         models: Arc::new(crate::llm::ModelStore::new(&data_dir)),
+        hooks: crate::hooks::Registry::new(),
         http_port: 0,
     }));
     let host = args.host.unwrap_or_else(|| "127.0.0.1".into());
@@ -1392,6 +1395,22 @@ async fn dispatch_api(state: &mut AppState, method: &Method, uri: &Uri, path: &s
             if provider.is_empty() { return Err(AppError::invalid("provider 必须是 \"builtin\" 或插件名")); }
             let status = crate::seams::set_override(state, &parts[2], &provider)?;
             return Ok(json_response(StatusCode::OK, status.to_json()));
+        }
+    }
+
+    // M5 决断钩子总线（§3.6）：GET 看提供方与熔断/审计，POST 由 Agent 在决断点调用
+    if parts.get(1).map(String::as_str) == Some("hooks") {
+        if parts.len() == 2 && method == Method::GET {
+            return Ok(json_response(StatusCode::OK, crate::hooks::status_payload(state)));
+        }
+        if parts.len() == 2 && method == Method::POST {
+            let body = json_body(bytes)?;
+            let event = body.get("event").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            if !crate::hooks::HOOK_EVENTS.contains(&event.as_str()) {
+                return Err(AppError::invalid(format!("未实现或未知的钩子事件「{event}」（当前实现：{}）", crate::hooks::HOOK_EVENTS.join("、"))));
+            }
+            let outcome = crate::hooks::evaluate(state, &event, body.get("payload").unwrap_or(&Value::Null)).await;
+            return Ok(json_response(StatusCode::OK, outcome.to_json()));
         }
     }
 

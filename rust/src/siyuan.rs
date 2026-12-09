@@ -81,6 +81,11 @@ impl SiyuanCompat {
                 let (entries, issue) = crate::seams::parse_provides_lenient(&plugin.manifest);
                 (entries, issue)
             } else { (Vec::new(), None) };
+            // M5 决断钩子声明（§3.6）：同 provides 透出
+            let (hooks_entries, hooks_issue) = if is_native {
+                let (entries, issue) = crate::hooks::parse_hooks_lenient(&plugin.manifest);
+                (entries, issue)
+            } else { (Vec::new(), None) };
             json!({
                 "name": plugin.name, "displayName": display, "description": description, "author": author, "url": url, "version": version,
                 "iconOnly": plugin.icon_only, "enabled": !self.is_plugin_disabled(store, &plugin.name, plugin.icon_only),
@@ -95,6 +100,9 @@ impl SiyuanCompat {
                 // M4 能力缝声明（§3.2）：合法条目透出；非法/未知缝给原因（本地放入的忽略并如实展示）
                 "provides": provides_entries.iter().map(|entry| entry.to_json()).collect::<Vec<_>>(),
                 "providesIssue": provides_issue,
+                // M5 决断钩子声明（§3.6）：同上透出
+                "hooks": hooks_entries.iter().map(|entry| entry.to_json()).collect::<Vec<_>>(),
+                "hooksIssue": hooks_issue,
             })
         }).collect()
     }
@@ -121,6 +129,12 @@ impl SiyuanCompat {
                 "entries": provides_entries.iter().map(|entry| entry.to_json()).collect::<Vec<_>>(),
                 "issue": provides_issue,
             });
+            // M5 决断钩子声明（§3.6）：同上透出
+            let (hooks_entries, hooks_issue) = crate::hooks::parse_hooks_lenient(&plugin.manifest);
+            let hooks_payload = json!({
+                "entries": hooks_entries.iter().map(|entry| entry.to_json()).collect::<Vec<_>>(),
+                "issue": hooks_issue,
+            });
             let engines = plugin.manifest.get("engines").cloned().unwrap_or(Value::Null);
             let required = engines.get("blocknotes").and_then(Value::as_str).unwrap_or("");
             let (loadable, reason) = if required.is_empty() {
@@ -141,6 +155,7 @@ impl SiyuanCompat {
                 "capabilities": plugin.manifest.get("capabilities").cloned().unwrap_or(json!([])),
                 "engines": engines,
                 "provides": provides_payload,
+                "hooks": hooks_payload,
                 "i18n": i18n,
                 "loadable": loadable,
                 "reason": reason,

@@ -4,6 +4,7 @@ mod block;
 mod services;
 mod database;
 mod error;
+mod hooks;
 mod icons;
 mod llm;
 mod lock;
