@@ -22,6 +22,8 @@ const EMPTY = {
   document: { titleTemplate: "{{title}}", addSourceHeader: true, tags: ["飞书收藏", "公众号"] },
   deduplication: { strategy: "skip", recordFile: true },
   llm: { enabled: false, baseUrl: "https://api.openai.com/v1", apiKey: "", model: "", timeoutSecs: 45 },
+  // M4 §3.3：摘要走内核 LLM 网关（model 绑定 { provider, model }，密钥在模型中心）
+  summary: { enabled: false, model: null, timeoutSecs: 45 },
 };
 
 async function serviceApi(method, path, body) {
@@ -64,6 +66,8 @@ function FeishuCollectorTab({ ctx }) {
   const [serviceDown, setServiceDown] = useState(false);
   const [notebooks, setNotebooks] = useState([]);
   const [docs, setDocs] = useState([]);
+  // 内核模型清单（M4 §3.3）：null = 内核无 /api/llm/*（旧版本），回退展示旧直连表单
+  const [llmModels, setLlmModels] = useState(undefined);
   const [busy, setBusy] = useState("");
   const [testUrl, setTestUrl] = useState("");
   const [testResult, setTestResult] = useState(null);
@@ -73,8 +77,13 @@ function FeishuCollectorTab({ ctx }) {
       serviceApi("GET", "/config"),
       kernelJson("/api/notebooks"),
       kernelJson("/api/docs"),
+      kernelJson("/api/llm/models").then((data) => setLlmModels(data)).catch(() => setLlmModels(null)),
     ]);
-    const next = { ...EMPTY, ...config.config, appSecret: "", llm: { ...EMPTY.llm, ...config.config.llm, apiKey: "" } };
+    const next = {
+      ...EMPTY, ...config.config, appSecret: "",
+      llm: { ...EMPTY.llm, ...config.config.llm, apiKey: "" },
+      summary: { ...EMPTY.summary, ...config.config.summary },
+    };
     setDraft(next); setSaved(next); setStatus(config.status); setServiceDown(false);
     setNotebooks(notebookData.notebooks || []); setDocs(docData.docs || []);
   };
@@ -100,7 +109,11 @@ function FeishuCollectorTab({ ctx }) {
     try {
       const payload = { ...draft, enabled };
       const data = await serviceApi("PUT", "/config", payload);
-      const next = { ...EMPTY, ...data.config, appSecret: "", llm: { ...EMPTY.llm, ...data.config.llm, apiKey: "" } };
+      const next = {
+        ...EMPTY, ...data.config, appSecret: "",
+        llm: { ...EMPTY.llm, ...data.config.llm, apiKey: "" },
+        summary: { ...EMPTY.summary, ...data.config.summary },
+      };
       setDraft(next); setSaved(next); setStatus(data.status); setServiceDown(false);
       toast(enabled ? tr("配置已保存，飞书采集已启动") : tr("配置已保存"));
     } catch (error) { toast(error.message, "error"); } finally { setBusy(""); }
@@ -200,15 +213,38 @@ function FeishuCollectorTab({ ctx }) {
       : testResult.error),
 
     h("div", { className: "cfg-panel-title" }, tr("AI 摘要（可选）")),
-    h(Field, { label: tr("启用模型摘要"), hint: tr("支持 OpenAI 兼容接口；失败时自动降级为页面摘要或规则摘要，不阻塞保存。") },
-      h("button", { type: "button", className: `cfg-switch${draft.llm.enabled ? " on" : ""}`, onClick: () => set("llm.enabled", !draft.llm.enabled) })),
-    draft.llm.enabled && [
-      h(Field, { key: "baseUrl", label: tr("接口地址") }, h("input", { className: "cfg-input", value: draft.llm.baseUrl, onChange: (event) => set("llm.baseUrl", event.target.value.trim()), placeholder: "https://api.openai.com/v1" })),
-      h(Field, { key: "model", label: tr("模型名称") }, h("input", { className: "cfg-input", value: draft.llm.model, onChange: (event) => set("llm.model", event.target.value.trim()) })),
-      h(Field, { key: "apiKey", label: "API Key", hint: saved.llm?.hasApiKey ? tr("密钥已保存；留空表示不修改。") : tr("仅保存在本机。") },
-        h("input", { className: "cfg-input", type: "password", value: draft.llm.apiKey, onChange: (event) => set("llm.apiKey", event.target.value), autoComplete: "new-password" })),
-      h(Field, { key: "timeout", label: tr("超时（秒）") }, h("input", { className: "cfg-input", type: "number", min: "5", max: "120", value: draft.llm.timeoutSecs, onChange: (event) => set("llm.timeoutSecs", Number(event.target.value)) })),
-    ],
+    // 新内核（有模型中心）：摘要走内核 LLM 网关——绑模型即可，密钥只存在于内核
+    llmModels
+      ? [
+        h(Field, { key: "summaryEnabled", label: tr("启用模型摘要"), hint: tr("经内核网关调用，API Key 在「模型中心」配置，不经过本插件；失败时自动降级为规则摘要，不阻塞保存。") },
+          h("button", { type: "button", className: `cfg-switch${draft.summary.enabled ? " on" : ""}`, onClick: () => set("summary.enabled", !draft.summary.enabled) })),
+        draft.summary.enabled && [
+          h(Field, { key: "summaryModel", label: tr("模型") },
+            h("select", {
+              className: "cfg-input",
+              value: draft.summary.model ? `${draft.summary.model.provider}/${draft.summary.model.model}` : "",
+              onChange: (event) => {
+                const [provider, model] = event.target.value.split("/");
+                set("summary.model", provider && model ? { provider, model } : null);
+              },
+            },
+              h("option", { value: "" }, tr("请选择模型（先到模型中心添加）")),
+              (llmModels.models || []).map((item) => h("option", { key: `${item.provider}/${item.id}`, value: `${item.provider}/${item.id}` }, `${item.label || item.provider} · ${item.id}`)))),
+          h(Field, { key: "summaryTimeout", label: tr("超时（秒）") }, h("input", { className: "cfg-input", type: "number", min: "5", max: "120", value: draft.summary.timeoutSecs, onChange: (event) => set("summary.timeoutSecs", Number(event.target.value)) })),
+        ],
+      ]
+      // 旧内核（无 /api/llm/*）：保留直连表单，行为与升级前一致
+      : [
+        h(Field, { label: tr("启用模型摘要"), hint: tr("支持 OpenAI 兼容接口；失败时自动降级为页面摘要或规则摘要，不阻塞保存。") },
+          h("button", { type: "button", className: `cfg-switch${draft.llm.enabled ? " on" : ""}`, onClick: () => set("llm.enabled", !draft.llm.enabled) })),
+        draft.llm.enabled && [
+          h(Field, { key: "baseUrl", label: tr("接口地址") }, h("input", { className: "cfg-input", value: draft.llm.baseUrl, onChange: (event) => set("llm.baseUrl", event.target.value.trim()), placeholder: "https://api.openai.com/v1" })),
+          h(Field, { key: "model", label: tr("模型名称") }, h("input", { className: "cfg-input", value: draft.llm.model, onChange: (event) => set("llm.model", event.target.value.trim()) })),
+          h(Field, { key: "apiKey", label: "API Key", hint: saved.llm?.hasApiKey ? tr("密钥已保存；留空表示不修改。") : tr("仅保存在本机。") },
+            h("input", { className: "cfg-input", type: "password", value: draft.llm.apiKey, onChange: (event) => set("llm.apiKey", event.target.value), autoComplete: "new-password" })),
+          h(Field, { key: "timeout", label: tr("超时（秒）") }, h("input", { className: "cfg-input", type: "number", min: "5", max: "120", value: draft.llm.timeoutSecs, onChange: (event) => set("llm.timeoutSecs", Number(event.target.value)) })),
+        ],
+      ],
 
     h("div", { className: "cfg-actions" },
       h("button", { type: "button", className: "bn-btn primary", disabled: Boolean(busy) || !dirty, onClick: () => save() }, busy === "save" ? tr("保存中…") : tr("保存配置")),

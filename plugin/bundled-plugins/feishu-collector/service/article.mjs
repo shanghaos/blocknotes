@@ -253,11 +253,15 @@ export function ruleSummary(article) {
   return sentences.join("。");
 }
 
+export function summaryPrompt(article) {
+  return `请用中文总结以下公众号文章。输出格式：\n一句话结论：……\n要点：\n- ……（3 到 5 条）\n不要编造，不要超过 500 字。\n标题：${article.title}\n公众号：${article.account}\n正文：\n${truncateChars(article.markdown, 24000)}`;
+}
+
 export async function summarize(article, config, fetchImpl = globalThis.fetch) {
   const llm = config?.llm || {};
   if (!llm.enabled) return ruleSummary(article);
   const endpoint = `${String(llm.baseUrl || "").trim().replace(/\/+$/, "")}/chat/completions`;
-  const prompt = `请用中文总结以下公众号文章。输出格式：\n一句话结论：……\n要点：\n- ……（3 到 5 条）\n不要编造，不要超过 500 字。\n标题：${article.title}\n公众号：${article.account}\n正文：\n${truncateChars(article.markdown, 24000)}`;
+  const prompt = summaryPrompt(article);
   try {
     const response = await fetchImpl(endpoint, {
       method: "POST",

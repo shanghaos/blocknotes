@@ -8,7 +8,7 @@ import path from "node:path";
 import { LarkWsClient } from "./lark-ws.mjs";
 import { sendText } from "./feishu-api.mjs";
 import { kernel } from "./kernel.mjs";
-import { extractUrls, messageText, parseArticle, parserRuntime, renderMarkdown, renderTitle, ruleSummary, summarize, truncateChars, urlHash } from "./article.mjs";
+import { extractUrls, messageText, parseArticle, parserRuntime, renderMarkdown, renderTitle, ruleSummary, summarize, summaryPrompt, truncateChars, urlHash } from "./article.mjs";
 
 const SEEN_CAP = 2000;
 const SEEN_KEEP = 1000;
@@ -26,6 +26,9 @@ export const DEFAULT_CONFIG = {
   document: { titleTemplate: "{{title}}", addSourceHeader: true, tags: ["飞书收藏", "公众号"] },
   deduplication: { strategy: "skip", recordFile: true },
   llm: { enabled: false, baseUrl: "https://api.openai.com/v1", apiKey: "", model: "", timeoutSecs: 45 },
+  // M4 §3.3：摘要改走内核 LLM 网关（model 为 { provider, model } 绑定，密钥只存在于内核）。
+  // llm 段保留作旧内核（<0.3.0，无 /api/llm/*）回退直连路径；迁移成功后其 apiKey 清空。
+  summary: { enabled: false, model: null, timeoutSecs: 45 },
 };
 
 function textOf(value) { return typeof value === "string" ? value.trim() : ""; }
@@ -88,6 +91,22 @@ function mergeConfig(previous, patch) {
     const timeout = Number(llmPatch.timeoutSecs);
     if (Number.isFinite(timeout)) next.llm.timeoutSecs = Math.min(120, Math.max(5, Math.trunc(timeout)));
   }
+  // summary（M4 §3.3）：内核网关路径；model 为 { provider, model } 或 null（清空）
+  const summaryPatch = patch.summary ?? {};
+  if (has(summaryPatch, "enabled")) next.summary.enabled = boolOf(summaryPatch.enabled, next.summary.enabled);
+  if (has(summaryPatch, "model")) {
+    if (summaryPatch.model === null) next.summary.model = null;
+    else if (summaryPatch.model && typeof summaryPatch.model === "object") {
+      const provider = textOf(summaryPatch.model.provider);
+      const model = textOf(summaryPatch.model.model);
+      if (!provider || !model) throw new Error("summary.model 需要 provider 与 model");
+      next.summary.model = { provider: truncateChars(provider, 128), model: truncateChars(model, 128) };
+    }
+  }
+  if (has(summaryPatch, "timeoutSecs")) {
+    const timeout = Number(summaryPatch.timeoutSecs);
+    if (Number.isFinite(timeout)) next.summary.timeoutSecs = Math.min(120, Math.max(5, Math.trunc(timeout)));
+  }
   return next;
 }
 
@@ -105,6 +124,7 @@ export function toPublicConfig(config) {
     document: { titleTemplate: config.document.titleTemplate, addSourceHeader: config.document.addSourceHeader, tags: config.document.tags },
     deduplication: { strategy: config.deduplication.strategy, recordFile: config.deduplication.recordFile },
     llm: { enabled: config.llm.enabled, baseUrl: config.llm.baseUrl, apiKey: "", hasApiKey: Boolean(config.llm.apiKey), model: config.llm.model, timeoutSecs: config.llm.timeoutSecs },
+    summary: { enabled: config.summary.enabled, model: config.summary.model, timeoutSecs: config.summary.timeoutSecs },
   };
 }
 
@@ -115,9 +135,11 @@ function todayLocal() {
 }
 
 export class Collector {
-  constructor({ dataDir, pluginDir }) {
+  constructor({ dataDir, pluginDir, kernelClient } = {}) {
     this.storageDir = path.join(dataDir, "siyuan-storage", "petal", "feishu-collector");
     this.pluginDir = pluginDir;
+    // 内核客户端可注入（单测用假实现）；生产用 kernel.mjs（读 BLOCKNOTES_KERNEL_PORT）
+    this.kernelApi = kernelClient || kernel;
     this.config = this.loadConfig();
     this.client = null;
     this.connectionState = "stopped";
@@ -190,6 +212,10 @@ export class Collector {
       try { url = new URL(config.llm.baseUrl); } catch { throw new Error("模型接口地址不是合法 URL"); }
       if (!/^https?:$/.test(url.protocol) || !url.hostname) throw new Error("模型接口地址必须是 http(s) URL");
       if (!config.llm.apiKey) throw new Error("启用模型摘要前请填写 API Key");
+    }
+    // summary 走内核网关（M4 §3.3）：只需要绑定模型，密钥在模型中心配置
+    if (config.summary.enabled && !(config.summary.model?.provider && config.summary.model?.model)) {
+      throw new Error("启用模型摘要前请先在下方选择提供方与模型（密钥到模型中心配置）");
     }
     return notebook;
   }
@@ -296,12 +322,67 @@ export class Collector {
     }
   }
 
+  /**
+   * 摘要编排（M4 §3.3）：内核网关（summary 绑定）优先——密钥不出内核；网关失败或
+   * 未绑定而旧 llm 直连配置可用时（旧内核 <0.3.0），回落直连；再回落规则摘要。
+   */
+  async summarize(article, fetchImpl = globalThis.fetch) {
+    const config = this.config;
+    const summary = config.summary || {};
+    if (summary.enabled && summary.model?.provider && summary.model?.model) {
+      try {
+        const data = await this.kernelApi.llmComplete({
+          model: `${summary.model.provider}/${summary.model.model}`,
+          messages: [{ role: "user", content: summaryPrompt(article) }],
+        });
+        const text = String(data?.text || "").trim();
+        if (text) return truncateChars(text, 2000);
+      } catch { /* 网关不可用：回落 */ }
+    }
+    const llm = config.llm || {};
+    if (llm.enabled && llm.baseUrl && llm.model && llm.apiKey) return summarize(article, config, fetchImpl);
+    return ruleSummary(article);
+  }
+
+  /**
+   * 一次性迁移（M4 §3.3，幂等）：旧 llm 直连配置的 Key 导入内核模型中心
+   * （「飞书采集（迁移）」），成功后清掉本地 Key 并把 summary.model 指向新提供方。
+   * 内核 <0.3.0（端点 404）时保持原行为：不迁移、不清 Key、不报错。
+   */
+  async migrateLlmToGateway(kernelClient = this.kernelApi) {
+    const llm = this.config.llm || {};
+    if (!llm.apiKey || !llm.baseUrl || !llm.model) return false;
+    let providerId = "";
+    try {
+      const data = await kernelClient.createProvider({
+        label: "飞书采集（迁移）",
+        protocol: "openai",
+        baseUrl: llm.baseUrl,
+        models: [{ id: llm.model }],
+        maxTokens: 4096,
+      });
+      providerId = String(data?.id || data?.provider?.id || "");
+    } catch (error) {
+      if (String(error?.code) === "404") return false; // 旧内核：保持原行为
+      throw error;
+    }
+    if (!providerId) return false;
+    this.config.summary = {
+      enabled: Boolean(this.config.summary?.enabled || llm.enabled),
+      model: { provider: providerId, model: llm.model },
+      timeoutSecs: llm.timeoutSecs || this.config.summary?.timeoutSecs || 45,
+    };
+    this.config.llm.apiKey = ""; // Key 已进内核密钥库，本地副本清掉（成功才清）
+    this.persistConfig();
+    return true;
+  }
+
   /** 解析 → 摘要 → 保存 → 去重记录；返回回复文本（文案与旧版内核一致） */
   async collect(url) {
     const config = this.config;
     const { article, engine } = await parseArticle(url, { pythonCommand: config.pythonCommand });
     this.lastParser = engine;
-    const summary = config.llm.enabled ? await summarize(article, config) : ruleSummary(article);
+    const summary = config.summary.enabled || config.llm.enabled ? await this.summarize(article) : ruleSummary(article);
     const collectedAt = todayLocal();
     const title = renderTitle(config.document.titleTemplate, article, collectedAt);
     const markdown = renderMarkdown(article, summary, config);

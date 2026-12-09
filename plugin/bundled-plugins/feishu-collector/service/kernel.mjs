@@ -26,4 +26,7 @@ export const kernel = {
   notebooks: () => request("GET", "/api/notebooks"),
   docs: () => request("GET", "/api/docs"),
   importMarkdown: (payload) => request("POST", "/api/docs-import", payload),
+  // LLM 网关（M4 §3.3）：模型中心 CRUD 与非流式单次补全——密钥只存在于内核
+  createProvider: (payload) => request("POST", "/api/llm/providers", payload),
+  llmComplete: (payload) => request("POST", "/api/llm/complete", payload),
 };

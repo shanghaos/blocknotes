@@ -623,6 +623,14 @@ async fn handle(State(state): State<SharedState>, req: axum::extract::Request) -
         };
         return handle_llm_embed(&state, &bytes).await;
     }
+    // 非流式单次补全（§3.3 首个消费者 feishu-collector 的摘要）：长正文可达数十秒，同样不计门禁
+    if path == "/api/llm/complete" && method == Method::POST {
+        let bytes = match axum::body::to_bytes(body, 64 * 1024 * 1024).await {
+            Ok(bytes) => bytes,
+            Err(error) => return error_response(AppError::new("OPERATION_FAILED", format!("请求体读取失败：{error}"))),
+        };
+        return handle_llm_complete(&state, &bytes).await;
+    }
     // 门禁与计数先于 body 读取：挂起的请求体也算「在途」，与 server.mjs handleApi 一致。
     let is_health = path == "/api/health" && method == Method::GET;
     let _scope = match enter_api(&parts, &method, is_health).await {
@@ -918,6 +926,28 @@ async fn handle_llm_chat(state: &SharedState, bytes: &Bytes) -> Response {
             Ok(value) => json_response(StatusCode::OK, value),
             Err(error) => llm_error_response(error),
         }
+    }
+}
+
+/// POST /api/llm/complete：非流式单次补全（伴生服务消费，如采集插件摘要）。
+/// 强制 stream:false，响应恒为 JSON `{ text, usage, … }`。不计门禁（handle 前置分流）。
+async fn handle_llm_complete(state: &SharedState, bytes: &Bytes) -> Response {
+    let mut body = match json_body(bytes) {
+        Ok(body) => body,
+        Err(error) => return error_response(error),
+    };
+    if let Some(object) = body.as_object_mut() { object.insert("stream".into(), json!(false)); }
+    let models = state.lock().await.models.clone();
+    // llm 缝转发同 chat：提供方接管时先试，失败回落内置网关
+    if let Some((name, port)) = llm_seam_provider(state).await {
+        if let Ok(response) = crate::llm::provider_chat(port, &body).await {
+            return crate::llm::provider_chat_response(&name, response).await;
+        }
+        tracing::warn!("[llm] 缝提供方「{name}」complete 转发失败，回落内置网关");
+    }
+    match crate::llm::chat_once(&models, &body).await {
+        Ok(value) => json_response(StatusCode::OK, value),
+        Err(error) => llm_error_response(error),
     }
 }
 

@@ -10,7 +10,7 @@
     "zh_CN": "接收飞书应用机器人消息，解析微信公众号文章并保存到当前笔记空间。以伴生服务运行，需要本机安装 Node.js（≥ 22）。",
     "en_US": "Receive Feishu bot messages, parse WeChat Official Account articles, and save them into the current space. Runs as a companion service (Node.js ≥ 22 required)."
   },
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "blocknotes",
   "api": "blocknotes",
   "engines": {

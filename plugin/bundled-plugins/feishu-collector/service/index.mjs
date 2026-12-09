@@ -32,13 +32,20 @@ if (!dataDir) {
 
 const collector = new Collector({ dataDir, pluginDir });
 
+// 一次性迁移（M4 §3.3，幂等）：旧 llm 直连配置的 Key 导入内核模型中心，摘要改走网关。
+// 旧内核（无 /api/llm/*）保持原行为；失败不阻塞健康检查，下次启动再试。
+const migrated = collector.migrateLlmToGateway().catch((error) => {
+  console.error(`[feishu-collector] llm 配置迁移失败：${error?.message || error}`);
+  return false;
+});
+
 // 配置里 enabled=true 且服务刚被拉起（进程重启场景，如崩溃恢复/空间切换）：
 // 自动恢复长连接，失败不阻塞健康检查（错误经 /config 透出，可回设置页看）
 if (collector.config.enabled) {
-  collector.start({ persist: false }).catch((error) => {
+  migrated.then(() => collector.start({ persist: false }).catch((error) => {
     collector.lastError = error?.message || String(error);
     console.error(`[feishu-collector] 自动恢复连接失败：${collector.lastError}`);
-  });
+  }));
 }
 
 // ---------- 父进程看门狗 ----------

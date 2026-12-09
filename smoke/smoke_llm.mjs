@@ -291,6 +291,9 @@ try {
   r = await api(appPort, "POST", "/api/llm/chat", { model: "default", stream: false, messages: [{ role: "user", content: "你好" }] });
   check("非流式返回归一结果", r.status === 200 && r.data.text === "你好" && r.data.finishReason === "stop" && r.data.usage?.inputTokens === 4, JSON.stringify(r.data));
   check("非流式响应不含 Key", !JSON.stringify(r.data).includes("sk-fixture-secret"));
+  // 非流式单次补全（M4 §3.3 首个消费者 feishu-collector 的摘要端点）：恒 JSON、忽略 stream:true
+  r = await api(appPort, "POST", "/api/llm/complete", { model: "default", stream: true, messages: [{ role: "user", content: "你好" }] });
+  check("/api/llm/complete 恒为非流式 JSON", r.status === 200 && r.data.text === "你好" && r.data.finishReason === "stop", JSON.stringify(r.data));
 
   // ---------- 取消：客户端断开后夹具上游的连接被关闭 ----------
   console.log("[R8] 取消");
