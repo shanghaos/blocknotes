@@ -783,6 +783,8 @@ impl ServiceManager {
             provides: Vec<Value>,
             /// hooks 声明摘要（M5 §3.6 审批弹窗展示）
             hooks: Vec<Value>,
+            /// agent 声明摘要（M5 §3.7 审批弹窗展示）
+            agent: Option<Value>,
         }
         let mut desired: Vec<Desired> = Vec::new();
         for installed in state.siyuan.list_installed() {
@@ -805,6 +807,9 @@ impl ServiceManager {
             // M5 §3.6：决断钩子声明同进审批展示
             let hooks = crate::hooks::parse_hooks_lenient(&installed.manifest).0.iter()
                 .map(|entry| entry.to_json()).collect::<Vec<_>>();
+            // M5 §3.7：agent 声明同进审批展示
+            let agent = crate::bazaar::parse_agent_decl(&installed.manifest).ok().flatten()
+                .map(|decl| json!({ "protocol": decl.protocol, "ui": decl.ui }));
             desired.push(Desired {
                 name: installed.name.clone(),
                 config: RunConfig {
@@ -817,6 +822,7 @@ impl ServiceManager {
                 bundled_source,
                 provides,
                 hooks,
+                agent,
             });
         }
         {
@@ -858,6 +864,7 @@ impl ServiceManager {
                             "specSummary": item.config.spec.summary(),
                             "provides": item.provides,
                             "hooks": item.hooks,
+                            "agent": item.agent,
                             "approvedAt": previous_grant.as_ref().map(|grant| Value::String(grant.approved_at.clone())).unwrap_or(Value::Null),
                             "previousVersion": previous_grant.as_ref().map(|grant| Value::String(grant.plugin_version.clone())).unwrap_or(Value::Null),
                         });

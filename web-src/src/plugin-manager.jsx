@@ -76,6 +76,12 @@ function hookLines(list, t) {
     .map((event) => t("注册决断钩子：{event}", { event }));
 }
 
+// agent 声明（M5 §3.7）：审批界面一行人话
+function agentLine(decl, t) {
+  if (!decl || typeof decl !== "object") return "";
+  return t("将作为 Agent 运行，可读取全部笔记与对话");
+}
+
 function serviceRuntimeLabel(service) {
   if (!service || typeof service !== "object") return "";
   return `${service.runtime || ""}${service.minRuntimeVersion ? ` ≥${service.minRuntimeVersion}` : ""}`;
@@ -405,6 +411,7 @@ export function PluginsTab({ app }) {
           entry.service.mcpTools ? t("将注册 MCP 工具（可被 AI 助手调用）") : "",
           ...providesLines(entry.provides, t),
           ...hookLines(entry.hooks, t),
+          agentLine(entry.agent, t),
           t("作者：{author}", { author: entry.author || "—" }),
           entry.repo ? t("仓库：{repo}", { repo: entry.repo }) : "",
           entry.sha256 ? t("SHA-256：按目录登记值校验") : "",
@@ -458,6 +465,7 @@ export function PluginsTab({ app }) {
         Array.isArray(plugin.capabilities) && plugin.capabilities.length > 0 ? t("能力声明：{caps}", { caps: plugin.capabilities.join(", ") }) : "",
         ...providesLines(svc?.trustInfo?.provides, t),
         ...hookLines(svc?.trustInfo?.hooks, t),
+        agentLine(svc?.trustInfo?.agent, t),
         origin.pinned === false ? t("来源未校验哈希（仓库直装），请格外确认来源可信") : "",
         t("指纹：{fp}", { fp: fingerprint.replace(/^sha256:/, "").slice(0, 12) }),
         t("目录内容变动后服务会再次冻结，需要重新批准。"),
@@ -860,6 +868,11 @@ export function PluginsTab({ app }) {
               )}
               {plugin.hooksIssue && (
                 <div className="cfg-desc" data-hooks-issue="">{t("决断钩子声明有问题：{issue}", { issue: plugin.hooksIssue })}</div>
+              )}
+              {plugin.agent && (
+                <div className="cfg-desc" data-agent-decl={plugin.agent.protocol}>
+                  {t("Agent 协议版本")} v{plugin.agent.protocol} · {plugin.agent.ui === "custom" ? t("自定义界面") : t("内置聊天面板")}
+                </div>
               )}
               {awaitingTrust && (
                 <div className="cfg-trust-hint" data-trust-reason={svc.trustInfo?.reason || "first_run"}>

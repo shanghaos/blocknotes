@@ -1384,6 +1384,10 @@ const EN_MESSAGES = {
   // 无界面插件（M5 §3.8）
   "后台插件": "Headless plugin",
   "无界面插件：只参与后台服务、能力缝与 MCP 聚合，没有设置页": "Headless: participates in background services, seams and MCP aggregation only; no settings page",
+  // Agent 声明（M5 §3.7）
+  "Agent 协议版本": "Agent protocol",
+  "自定义界面": "Custom UI",
+  "内置聊天面板": "Built-in chat panel",
   // 决断钩子（M5 §3.6）
   "注册决断钩子：{event}": "Will register a decision hook: {event}",
   "决断钩子": "Decision hooks",

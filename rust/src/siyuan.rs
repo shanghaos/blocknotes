@@ -86,6 +86,12 @@ impl SiyuanCompat {
                 let (entries, issue) = crate::hooks::parse_hooks_lenient(&plugin.manifest);
                 (entries, issue)
             } else { (Vec::new(), None) };
+            // M5 agent 声明（§3.7）：面板核对协议版本用
+            let agent_decl = if is_native {
+                crate::bazaar::parse_agent_decl(&plugin.manifest).ok().flatten()
+                    .map(|agent| json!({ "protocol": agent.protocol, "ui": agent.ui }))
+                    .unwrap_or(Value::Null)
+            } else { Value::Null };
             json!({
                 "name": plugin.name, "displayName": display, "description": description, "author": author, "url": url, "version": version,
                 "iconOnly": plugin.icon_only, "enabled": !self.is_plugin_disabled(store, &plugin.name, plugin.icon_only),
@@ -105,6 +111,8 @@ impl SiyuanCompat {
                 // M5 决断钩子声明（§3.6）：同上透出
                 "hooks": hooks_entries.iter().map(|entry| entry.to_json()).collect::<Vec<_>>(),
                 "hooksIssue": hooks_issue,
+                // M5 agent 声明（§3.7）：面板核对协议版本；非法声明为 null（集市侧已拒）
+                "agent": agent_decl,
             })
         }).collect()
     }
