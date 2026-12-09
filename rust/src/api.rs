@@ -1404,7 +1404,11 @@ async fn dispatch_api(state: &mut AppState, method: &Method, uri: &Uri, path: &s
             if resolved.provider != "builtin" {
                 if let Some(port) = state.services.proxy_port(&resolved.provider) {
                     if let Some(provider_models) = crate::llm::provider_models(port).await {
-                        overview["providerModels"] = json!({ "provider": resolved.provider, "models": provider_models });
+                        // 提供方约定回 { models: [...] }（裸数组也兼容）；掩码照常兜底
+                        let models = provider_models.get("models").cloned().unwrap_or(provider_models);
+                        if !serde_json::to_string(&models).unwrap_or_default().contains("api_key") {
+                            overview["providerModels"] = json!({ "provider": resolved.provider, "models": models });
+                        }
                     }
                 }
             }

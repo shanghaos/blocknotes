@@ -30,6 +30,15 @@ function check(name, cond, extra = "") {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+async function waitFor(fn, timeoutMs = 20000, interval = 250) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try { if (await fn()) return true; } catch { /* 重试 */ }
+    await sleep(interval);
+  }
+  return false;
+}
+
 function freePort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -330,6 +339,82 @@ try {
   check("GET providers 不含 Key", !JSON.stringify(r.data).includes("sk-fixture-secret") && !JSON.stringify(r.data).includes("ak-fixture-secret"));
   const allText = JSON.stringify(r.data) + JSON.stringify((await api(appPort, "GET", "/api/llm/models")).data);
   check("合并读响应不含 Key", !allText.includes("sk-fixture-secret") && !allText.includes("ak-fixture-secret"));
+
+  // ---------- llm 缝：伴生服务提供方替换与回落（M4 §3.2 验收） ----------
+  console.log("[R11] llm 缝提供方替换");
+  // 手动放入一个 provides:["llm"] 的原生插件（伴生服务回声机）
+  const seamDir = path.join(dataDir, "siyuan-plugins", "llm-fixture");
+  fs.mkdirSync(seamDir, { recursive: true });
+  fs.writeFileSync(path.join(seamDir, "plugin.json"), JSON.stringify({
+    name: "llm-fixture", api: "blocknotes", version: "0.1.0", main: "index.js",
+    provides: ["llm"],
+    service: { runtime: "node", entry: "service.mjs", health: "/health", readyTimeoutMs: 10000 },
+  }));
+  fs.writeFileSync(path.join(seamDir, "index.js"), "export default null;\n");
+  fs.writeFileSync(path.join(seamDir, "service.mjs"), `import { createServer } from "node:http";
+const argIndex = process.argv.indexOf("--port");
+const port = Number(process.env.BLOCKNOTES_SERVICE_PORT || (argIndex > 0 ? process.argv[argIndex + 1] : 0));
+const server = createServer((req, res) => {
+  const json = (status, value) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(value)); };
+  if (req.url === "/health") return json(200, { ok: true });
+  let raw = "";
+  req.on("data", (chunk) => { raw += chunk; });
+  req.on("end", () => {
+    if (req.url === "/llm/chat" && req.method === "POST") {
+      const body = raw ? JSON.parse(raw) : {};
+      const messages = Array.isArray(body.messages) ? body.messages : [];
+      const last = messages.length ? String(messages[messages.length - 1]?.content ?? "") : "";
+      return json(200, { text: "seam-echo:" + last, model: body.model || "", finishReason: "stop", provider: "llm-fixture" });
+    }
+    if (req.url === "/llm/models") return json(200, { models: [{ id: "seam-model" }] });
+    if (req.url === "/llm/embed" && req.method === "POST") return json(200, { embeddings: [[0.1, 0.2, 0.3]] });
+    json(404, { error: { message: "not found" } });
+  });
+});
+server.listen(port, "127.0.0.1");
+`);
+  const seamSvc = () => api(appPort, "GET", "/api/services").then(({ data }) => (data?.services || []).find((s) => s.name === "llm-fixture"));
+  await api(appPort, "PATCH", "/api/siyuan/plugins/llm-fixture", { enabled: true });
+  // T2 手动放入不预授信：先冻结，再按指纹批准
+  check("缝夹具服务冻结在 awaiting_trust", await waitFor(async () => (await seamSvc())?.status === "awaiting_trust"));
+  await api(appPort, "POST", "/api/services/llm-fixture/trust", { fingerprint: (await seamSvc())?.trustInfo?.fingerprint || "" });
+  check("缝夹具服务拉起", await waitFor(async () => (await seamSvc())?.status === "running"));
+
+  // 提供方运行即接管（选择规则：候选按 (priority, 名) 取第一个 running）
+  r = await api(appPort, "GET", "/api/seams");
+  const seamLlm = r.data?.seams?.llm;
+  check("GET /api/seams 显示 llm 缝候选与接管", seamLlm?.provider === "llm-fixture"
+    && seamLlm?.candidates?.some((candidate) => candidate.name === "llm-fixture" && candidate.status === "running")
+    && seamLlm?.builtinAvailable === true, JSON.stringify(seamLlm));
+  // chat 原样转发到提供方（回声机带出最后一条消息内容）
+  r = await api(appPort, "POST", "/api/llm/chat", { stream: false, messages: [{ role: "user", content: "缝测试" }] });
+  check("请求被转发到提供方（响应透传）", r.status === 200 && r.data?.text === "seam-echo:缝测试" && r.data?.provider === "llm-fixture", JSON.stringify(r.data));
+  // 模型清单合并：providerModels 带提供方自报清单
+  r = await api(appPort, "GET", "/api/llm/models");
+  check("models 合并提供方自报清单", r.data?.providerModels?.provider === "llm-fixture"
+    && (r.data?.providerModels?.models || []).some((model) => model.id === "seam-model"), JSON.stringify(r.data?.providerModels));
+
+  // 用户覆盖指回内置：生效立即回到内置网关
+  r = await api(appPort, "PUT", "/api/seams/llm", { provider: "builtin" });
+  check("PUT 覆盖指回内置", r.status === 200 && r.data?.provider === "builtin", JSON.stringify(r.data));
+  r = await api(appPort, "POST", "/api/llm/chat", { stream: false, model: "default", messages: [{ role: "user", content: "缝测试" }] });
+  check("覆盖后走内置网关（脚本化回声）", r.status === 200 && r.data?.text === "你好" && r.data?.provider !== "llm-fixture", JSON.stringify(r.data));
+  // 非法提供方被拒
+  r = await api(appPort, "PUT", "/api/seams/llm", { provider: "no-such-plugin" });
+  check("PUT 未知提供方被拒", r.status === 400, JSON.stringify(r.data));
+  await api(appPort, "PUT", "/api/seams/llm", { provider: "llm-fixture" });
+  r = await api(appPort, "POST", "/api/llm/chat", { stream: false, messages: [{ role: "user", content: "缝测试" }] });
+  check("覆盖指回提供方再次接管", r.data?.text === "seam-echo:缝测试", JSON.stringify(r.data));
+
+  // 停用插件：服务退出，下一次 resolve 自动回落内置（覆盖仍在，给回落说明）
+  await api(appPort, "PATCH", "/api/siyuan/plugins/llm-fixture", { enabled: false });
+  check("停用后服务退出", await waitFor(async () => (await seamSvc())?.status !== "running"));
+  r = await api(appPort, "POST", "/api/llm/chat", { stream: false, model: "default", messages: [{ role: "user", content: "缝测试" }] });
+  check("提供方停用后新请求回落内置", r.status === 200 && r.data?.text === "你好" && r.data?.provider !== "llm-fixture", JSON.stringify(r.data));
+  r = await api(appPort, "GET", "/api/seams");
+  check("seams 如实显示回落与覆盖保留", r.data?.seams?.llm?.provider === "builtin"
+    && r.data?.seams?.llm?.override === "llm-fixture"
+    && Boolean(r.data?.seams?.llm?.overrideIssue), JSON.stringify(r.data?.seams?.llm));
 } finally {
   try { server.kill(); } catch { /* 尽力而为 */ }
   openaiUpstream.server.close();

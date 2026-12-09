@@ -152,7 +152,6 @@ pub fn override_of(state: &crate::api::AppState, seam: &str) -> Option<String> {
 pub fn resolve(state: &crate::api::AppState, seam: &str) -> SeamStatus {
     let override_provider = override_of(state, seam);
     let mut candidates: Vec<Candidate> = Vec::new();
-    let mut override_issue = None;
     for installed in state.siyuan.list_installed() {
         if installed.icon_only { continue; }
         if installed.manifest.get("api").and_then(Value::as_str) != Some("blocknotes") { continue; }
@@ -166,9 +165,6 @@ pub fn resolve(state: &crate::api::AppState, seam: &str) -> SeamStatus {
         let status = state.services.get(&installed.name)
             .map(|runtime| runtime.snapshot()["status"].as_str().unwrap_or("stopped").to_string())
             .unwrap_or_else(|| "stopped".to_string());
-        if override_provider.as_deref() == Some(installed.name.as_str()) && status != "running" {
-            override_issue = Some(format!("服务状态 {status}，覆盖暂不生效，已按规则回落"));
-        }
         candidates.push(Candidate { name: installed.name, priority: entry.priority, status });
     }
     candidates.sort_by(|left, right| left.priority.cmp(&right.priority).then(left.name.cmp(&right.name)));
@@ -179,6 +175,22 @@ pub fn resolve(state: &crate::api::AppState, seam: &str) -> SeamStatus {
         Some(name) if candidates.iter().any(|candidate| candidate.name == name && candidate.status == "running") => name.to_string(),
         _ => first_running.unwrap_or_else(|| if builtin_available(seam) { "builtin".to_string() } else { String::new() }),
     };
+    // 覆盖指向的提供方当前不可用 → 如实给回落原因（覆盖仍在，可用时自动恢复生效）：
+    // 候选里但没运行 → 服务状态；不是候选 → 未安装/已停用/不满足候选条件（引擎、声明无效等）
+    let override_issue = override_provider.as_deref().and_then(|name| {
+        if name == "builtin" { return None; }
+        match candidates.iter().find(|candidate| candidate.name == name) {
+            Some(candidate) if candidate.status != "running" => Some(format!("服务状态 {0}，覆盖暂不生效，已按规则回落", candidate.status)),
+            Some(_) => None,
+            None => match state.siyuan.get_installed(name) {
+                None => Some("覆盖指向的插件未安装，已按规则回落".to_string()),
+                Some(installed) if state.siyuan.is_plugin_disabled(&state.store, &installed.name, false) => {
+                    Some("覆盖指向的插件已停用，已按规则回落".to_string())
+                }
+                Some(_) => Some("覆盖指向的插件当前不满足候选条件（引擎不符或声明无效），已按规则回落".to_string()),
+            },
+        }
+    });
     SeamStatus {
         seam: SEAMS.iter().find(|item| **item == seam).copied().unwrap_or(""),
         provider,
