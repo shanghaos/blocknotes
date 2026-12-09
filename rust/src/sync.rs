@@ -931,6 +931,16 @@ fn op_failed<E: std::fmt::Display>(error: E) -> AppError {
 mod tests {
     use super::*;
 
+    // 伴生服务缓存目录（M4 §3.13）：点前缀整目录不进同步——向量索引这类可重建缓存
+    // 不该跟着笔记走，回归断言防有人把它加进同步范围。
+    #[test]
+    fn plugin_cache_dir_is_excluded_from_sync() {
+        assert!(excluded(".plugin-cache"));
+        assert!(excluded(".plugin-cache/search-vector"));
+        assert!(excluded(".plugin-cache/search-vector/index.bin"));
+        assert!(excluded("notebooks/.plugin-cache/x"), "嵌在受管目录下也排除");
+    }
+
     #[test]
     fn baseline_resets_on_namespace_change() {
         let count = std::cell::Cell::new(0);

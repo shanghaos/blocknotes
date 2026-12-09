@@ -283,6 +283,7 @@ const server = createServer((req, res) => {
     pluginDir: process.env.BLOCKNOTES_PLUGIN_DIR || "",
     pluginName: process.env.BLOCKNOTES_PLUGIN_NAME || "",
     kernelPid: process.env.BLOCKNOTES_KERNEL_PID || "",
+    cacheDir: process.env.BLOCKNOTES_CACHE_DIR || "",
   });
   if (req.url === "/mcp/tools") return json(200, { tools: [{ name: "echo_info", description: "echo kernel port", inputSchema: { type: "object" }, readOnly: true }] });
   if (req.url === "/mcp/call" && req.method === "POST") return json(200, { echo: true, kernelPort: process.env.BLOCKNOTES_KERNEL_PORT || "" });
@@ -333,6 +334,9 @@ server.listen(port, "127.0.0.1");
   check("环境变量透传 data_dir", result.data?.dataDir === dataDir, JSON.stringify(result.data));
   check("环境变量透传 kernel_port", result.data?.kernelPort === String(kernelPort));
   check("环境变量透传 plugin_dir/plugin_name/kernel_pid", result.data?.pluginDir === fixtureDir && result.data?.pluginName === "svc-fixture" && Number(result.data?.kernelPid) > 0);
+  // 缓存目录约定（M4 §3.13）：BLOCKNOTES_CACHE_DIR 指向 <空间>/.plugin-cache/<插件名>/，内核拉起前已创建
+  check("缓存目录环境变量（BLOCKNOTES_CACHE_DIR）", result.data?.cacheDir === path.join(dataDir, ".plugin-cache", "svc-fixture"), JSON.stringify(result.data));
+  check("缓存目录由内核在拉起前创建", fs.existsSync(path.join(dataDir, ".plugin-cache", "svc-fixture")));
   // 占位符参数也到位：服务能起来本身就证明 {port}/{plugin_dir} 渲染正确（声明式形态内核拼装命令行）
 
   // ---------- 2a. 流式反代（M4 §3.4）：SSE 逐块透传、门禁豁免、停用即断 ----------

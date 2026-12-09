@@ -709,6 +709,22 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    // 伴生服务缓存目录（M4 §3.13）：不进快照（白名单未列入）——可重建缓存不占快照体积
+    #[test]
+    fn plugin_cache_dir_is_not_managed() {
+        assert!(!MANAGED_ENTRIES.contains(&".plugin-cache"), "MANAGED_ENTRIES 不含 .plugin-cache");
+        let dir = temp_dir("plugin-cache");
+        fs::write(dir.join("docs").join("a.md"), "# A\n内容一\n").unwrap();
+        let manager = SnapshotManager::new(&dir).unwrap();
+        let first = manager.create(Some("首"), false).unwrap();
+        fs::create_dir_all(dir.join(".plugin-cache").join("search-vector")).unwrap();
+        fs::write(dir.join(".plugin-cache").join("search-vector").join("index.bin"), b"vectors").unwrap();
+        let second = manager.create(None, false).unwrap();
+        assert!(!second.created, "缓存目录变动不触发新快照");
+        manager.delete(&first.id).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn tags_memo_and_corrupt_index() {
         let dir = temp_dir("tags");

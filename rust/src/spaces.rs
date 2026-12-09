@@ -361,6 +361,25 @@ mod tests {
         let _ = fs::remove_dir_all(&target_dir);
     }
 
+    // 伴生服务缓存目录（M4 §3.13）：空间迁移不拷贝（白名单未列入）——可重建缓存留在原地
+    #[test]
+    fn migrate_leaves_plugin_cache_behind() {
+        let root = temp_dir("migrate-cache");
+        let target_dir = temp_dir("migrate-cache-target");
+        let mut manager = SpaceManager::new(&root).unwrap();
+        let target = manager.create(&json!({ "name": "目标", "path": target_dir.to_string_lossy() })).unwrap();
+        sidecar_root(&root);
+        fs::create_dir_all(root.join(".plugin-cache").join("search-vector")).unwrap();
+        fs::write(root.join(".plugin-cache").join("search-vector").join("index.bin"), b"vectors").unwrap();
+
+        manager.migrate(&json!({ "fromId": "default", "toId": target["id"], "mode": "copy" })).unwrap();
+        assert!(target_dir.join("databases").exists(), "受管数据照常拷贝");
+        assert!(!target_dir.join(".plugin-cache").exists(), "缓存目录不拷贝");
+        assert!(root.join(".plugin-cache").exists(), "copy 也不清源缓存");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&target_dir);
+    }
+
     // 删除自定义路径空间：应用数据（含 databases/）搬走清理，用户文件夹不残留
     #[test]
     fn delete_custom_space_removes_database_sidecars() {

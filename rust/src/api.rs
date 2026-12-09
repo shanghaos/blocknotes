@@ -1281,8 +1281,9 @@ async fn dispatch_api(state: &mut AppState, method: &Method, uri: &Uri, path: &s
             let keep_data = query(uri, "keepData").as_deref() != Some("0");
             let space_id = state.spaces.registry["activeId"].as_str().unwrap_or("default").to_string();
             bazaar::uninstall(&state.siyuan, &mut state.store, &parts[3], keep_data)?;
-            // 卸载连带撤销本机信任（重装同名插件也要重新走审批/指纹比对）
+            // 卸载连带撤销本机信任（重装同名插件也要重新走审批/指纹比对），并清理缓存目录（M4 §3.13）
             let _ = state.trust.revoke(&space_id, &parts[3]);
+            let _ = fs::remove_dir_all(state.store.data_dir.join(".plugin-cache").join(&parts[3]));
             let _ = state.icons.refresh();
             state.services.reconcile(state).await;
             return Ok(json_response(StatusCode::OK, json!({ "plugins": state.siyuan.list_managed(&state.store) })));

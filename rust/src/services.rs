@@ -166,7 +166,7 @@ pub fn manifest_declares_service(manifest: &Value) -> bool {
     matches!(parse_service_spec(manifest), Some(_))
 }
 
-/// 占位符展开：{port} {kernel_port} {kernel_pid} {data_dir} {plugin_dir} {plugin_name}
+/// 占位符展开：{port} {kernel_port} {kernel_pid} {data_dir} {plugin_dir} {plugin_name} {cache_dir}
 pub fn render_placeholders(template: &str, values: &HashMap<&str, String>) -> String {
     let mut output = template.to_string();
     for (key, value) in values {
@@ -340,6 +340,9 @@ struct RunConfig {
     spec: ServiceSpec,
     plugin_dir: PathBuf,
     data_dir: PathBuf,
+    /// 缓存目录（M4 §3.13）：`<空间>/.plugin-cache/<插件名>/`，拉起前创建；
+    /// 缓存不得写进插件目录——信任指纹按插件目录内容算，写一下就会冻结服务
+    cache_dir: PathBuf,
     plugin_name: String,
     kernel_port: u16,
     kernel_pid: u32,
@@ -628,7 +631,7 @@ const CHILD_ENV_WHITELIST: &[&str] = &["PATH", "SystemRoot", "ComSpec", "TEMP", 
 const CHILD_ENV_WHITELIST: &[&str] = &["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR"];
 const PROXY_ENV_VARS: &[&str] = &["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"];
 
-/// 子进程最终环境（纯函数，供测试）：白名单系统/代理变量 + 6 个 BLOCKNOTES_* 业务变量。
+/// 子进程最终环境（纯函数，供测试）：白名单系统/代理变量 + 7 个 BLOCKNOTES_* 业务变量。
 fn child_env_pairs(values: &HashMap<&str, String>) -> Vec<(String, String)> {
     let mut pairs: Vec<(String, String)> = CHILD_ENV_WHITELIST.iter().chain(PROXY_ENV_VARS.iter())
         .filter_map(|key| std::env::var(key).ok().map(|value| ((*key).to_string(), value)))
@@ -640,6 +643,7 @@ fn child_env_pairs(values: &HashMap<&str, String>) -> Vec<(String, String)> {
         ("BLOCKNOTES_DATA_DIR", "data_dir"),
         ("BLOCKNOTES_PLUGIN_DIR", "plugin_dir"),
         ("BLOCKNOTES_PLUGIN_NAME", "plugin_name"),
+        ("BLOCKNOTES_CACHE_DIR", "cache_dir"),
     ] {
         pairs.push((key.to_string(), values[name].clone()));
     }
@@ -660,6 +664,7 @@ fn build_command(config: &RunConfig, port: u16) -> Result<(tokio::process::Comma
         ("data_dir", config.data_dir.to_string_lossy().into_owned()),
         ("plugin_dir", config.plugin_dir.to_string_lossy().into_owned()),
         ("plugin_name", config.plugin_name.clone()),
+        ("cache_dir", config.cache_dir.to_string_lossy().into_owned()),
     ]);
     let (program, base_args) = match &spec.mode {
         ServiceMode::LegacyCommand { command, args } => {
@@ -790,7 +795,10 @@ impl ServiceManager {
             desired.push(Desired {
                 name: installed.name.clone(),
                 config: RunConfig {
-                    spec, plugin_dir: installed.dir, data_dir: data_dir.clone(),
+                    spec, plugin_dir: installed.dir,
+                    // 缓存目录（M4 §3.13）：<空间>/.plugin-cache/<插件名>/，随空间走
+                    cache_dir: data_dir.join(".plugin-cache").join(&installed.name),
+                    data_dir: data_dir.clone(),
                     plugin_name: installed.name, kernel_port: state.http_port, kernel_pid: std::process::id(),
                 },
                 bundled_source,
@@ -820,7 +828,13 @@ impl ServiceManager {
             }
             match state.trust.check(&space_id, &item.name, &item.config.plugin_dir, item.bundled_source.as_deref()) {
                 Ok(trust_state) => match trust_state {
-                    crate::service_trust::TrustState::BundledVerified | crate::service_trust::TrustState::Trusted => runtime.start(item.config),
+                    crate::service_trust::TrustState::BundledVerified | crate::service_trust::TrustState::Trusted => {
+                        // 缓存目录（M4 §3.13）：拉起前创建，服务经 BLOCKNOTES_CACHE_DIR / {cache_dir} 取得
+                        if let Err(error) = std::fs::create_dir_all(&item.config.cache_dir) {
+                            tracing::warn!("[services] {} 缓存目录创建失败：{error}", item.name);
+                        }
+                        runtime.start(item.config);
+                    }
                     crate::service_trust::TrustState::AwaitingTrust { reason, fingerprint, previous_grant } => {
                         // 行为声明摘要（M4 §3.2 安装确认展示）：provides 一行人话由前端渲染
                         let provides = item.provides.clone();
@@ -979,8 +993,10 @@ mod tests {
             ("port", "1234".to_string()),
             ("data_dir", "D:\\data".to_string()),
             ("plugin_dir", "D:\\data\\siyuan-plugins\\demo".to_string()),
+            ("cache_dir", "D:\\data\\.plugin-cache\\demo".to_string()),
         ]);
         assert_eq!(render_placeholders("{plugin_dir}/svc.mjs --port {port} --data {data_dir}", &values), "D:\\data\\siyuan-plugins\\demo/svc.mjs --port 1234 --data D:\\data");
+        assert_eq!(render_placeholders("--db {cache_dir}/index.sqlite", &values), "--db D:\\data\\.plugin-cache\\demo/index.sqlite");
         assert_eq!(render_placeholders("no {missing} here", &values), "no {missing} here");
     }
 
@@ -997,13 +1013,15 @@ mod tests {
             ("data_dir", "D:\\data".to_string()),
             ("plugin_dir", "D:\\plugins\\demo".to_string()),
             ("plugin_name", "demo".to_string()),
+            ("cache_dir", "D:\\data\\.plugin-cache\\demo".to_string()),
         ]);
         let pairs = child_env_pairs(&values);
         let by_key: HashMap<&str, &str> = pairs.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
         assert_eq!(by_key.get("BLOCKNOTES_SERVICE_PORT"), Some(&"9000"));
         assert_eq!(by_key.get("BLOCKNOTES_KERNEL_PID"), Some(&"42"));
         assert_eq!(by_key.get("BLOCKNOTES_PLUGIN_NAME"), Some(&"demo"));
-        assert_eq!(pairs.iter().filter(|(key, _)| key.starts_with("BLOCKNOTES_")).count(), 6, "业务变量恰 6 个");
+        assert_eq!(by_key.get("BLOCKNOTES_CACHE_DIR"), Some(&"D:\\data\\.plugin-cache\\demo"), "缓存目录进环境（M4 §3.13）");
+        assert_eq!(pairs.iter().filter(|(key, _)| key.starts_with("BLOCKNOTES_")).count(), 7, "业务变量恰 7 个");
         assert!(CHILD_ENV_WHITELIST.contains(&"PATH"), "PATH 进白名单");
         assert!(!by_key.contains_key("BUDDY_BLOCKNOTES_GITHUB_TOKEN"), "宿主敏感变量不透传");
         assert!(!by_key.contains_key("BN_TEST_HOST_SECRET"), "白名单外的变量一律不透传");
