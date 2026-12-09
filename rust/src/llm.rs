@@ -400,8 +400,13 @@ pub fn parse_chat_params(body: &Value) -> Result<wire::ChatParams, AppError> {
 
 /// 发送厂商请求（含超时），返回 reqwest 响应；非 2xx 归一为 LLM_UPSTREAM（message 带状态码与厂商原文截断）。
 async fn send_vendor(provider: &Provider, body: &Value, header_timeout: u64) -> Result<reqwest::Response, Value> {
+    send_vendor_to(provider, &wire::endpoint(provider.protocol, &provider.base_url), body, header_timeout).await
+}
+
+/// 指定厂商端点的发送（embed 走 /embeddings，chat 走 /chat/completions）。
+async fn send_vendor_to(provider: &Provider, url: &str, body: &Value, header_timeout: u64) -> Result<reqwest::Response, Value> {
     let client = crate::services::stream_client();
-    let mut request = client.post(wire::endpoint(provider.protocol, &provider.base_url)).json(body);
+    let mut request = client.post(url).json(body);
     for (key, value) in wire::headers(provider.protocol, &provider.api_key) {
         request = request.header(key, value);
     }
@@ -535,7 +540,7 @@ pub async fn embed(store: &Arc<ModelStore>, body: &Value) -> Result<Value, Value
         return Err(error_response_value("LLM_EMBED_UNSUPPORTED", "Anthropic 协议的提供方没有嵌入端点，请在模型中心改用 OpenAI 协议提供方"));
     }
     let vendor_body = json!({ "model": model, "input": input });
-    let response = tokio::time::timeout(std::time::Duration::from_millis(NON_STREAM_TOTAL_TIMEOUT_MS), send_vendor(&provider, &vendor_body, STREAM_HEADER_TIMEOUT_MS)).await
+    let response = tokio::time::timeout(std::time::Duration::from_millis(NON_STREAM_TOTAL_TIMEOUT_MS), send_vendor_to(&provider, &wire::embed_endpoint(provider.protocol, &provider.base_url), &vendor_body, STREAM_HEADER_TIMEOUT_MS)).await
         .map_err(|_| error_response_value("LLM_TIMEOUT", format!("厂商响应超时（{} ms）", NON_STREAM_TOTAL_TIMEOUT_MS)))??;
     let raw: Value = response.json().await.map_err(|error| error_response_value("LLM_UPSTREAM", format!("厂商响应不是合法 JSON：{}", error.without_url())))?;
     let vectors: Vec<Vec<f64>> = raw.get("data").and_then(Value::as_array).cloned().unwrap_or_default()
@@ -631,6 +636,26 @@ pub async fn provider_chat_response(name: &str, response: reqwest::Response) -> 
         response.headers_mut().insert(axum::http::header::CONTENT_TYPE, value);
     }
     response
+}
+
+/// 转发检索请求到 search 缝提供方（M6 §3.9）：POST /search，10 秒超时。
+/// 提供方按现有结果形状回 { query, results, total }。
+pub async fn provider_search(port: u16, body: &Value) -> Result<Value, String> {
+    let bytes = serde_json::to_vec(body).map_err(|error| error.to_string())?;
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("application/json"));
+    let future = crate::services::forward_to_port(port, &axum::http::Method::POST, "/search", &headers, &bytes);
+    // 10 秒：提供方的混合检索 = 查询向量化 + 词法旁路调用 + 余弦，3 秒在冷缓存下不够
+    let response = tokio::time::timeout(std::time::Duration::from_secs(10), future).await
+        .map_err(|_| "检索提供方超时（10 秒）".to_string())?
+        .map_err(|error| error.message)?;
+    let status = response.status();
+    let raw: Value = response.json().await.map_err(|error| format!("响应不是合法 JSON：{}", error.without_url()))?;
+    if !status.is_success() {
+        let message = raw.get("error").and_then(|error| error.get("message")).and_then(Value::as_str).unwrap_or("检索提供方失败");
+        return Err(message.to_string());
+    }
+    Ok(raw)
 }
 
 /// 转发 embed 请求到缝提供方（可选端点）。未实现（404）或失败时由调用方回落内置。

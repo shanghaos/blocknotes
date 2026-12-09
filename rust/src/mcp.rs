@@ -159,6 +159,26 @@ pub async fn invoke(spaces: &mut SpaceManager, store: &mut NotesStore, name: &st
     if name.contains("__") {
         return Err(AppError::new("SERVICE_UNAVAILABLE", format!("工具 {name} 没有正在运行的伴生服务提供（内核未运行、插件未启用或 engines 不满足）")));
     }
+    if name == "notes_search" {
+        // M6 检索缝（§3.9）：与聚合工具同一个降级口径——内核在运行就走内核的
+        // /api/search（吃缝与回落），否则词法检索
+        if let Some(kernel) = kernel_base(spaces) {
+            let q = urlencoding_like_encode(args.get("q").and_then(Value::as_str).unwrap_or(""));
+            let type_filter = args.get("type").and_then(Value::as_str).unwrap_or("");
+            let notebook = args.get("notebookId").and_then(Value::as_str).unwrap_or("");
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50);
+            let url = format!("{kernel}/api/search?q={q}&limit={limit}{}", if type_filter.is_empty() { String::new() } else { format!("&type={}", urlencoding_like_encode(type_filter)) }, );
+            let url = if notebook.is_empty() { url } else { format!("{url}&notebook={}", urlencoding_like_encode(notebook)) };
+            if let Ok(response) = list_client().get(&url).send().await {
+                if response.status().is_success() {
+                    if let Ok(value) = response.json::<Value>().await {
+                        return Ok(value);
+                    }
+                }
+            }
+        }
+        return call_tool(store, name, args).await;
+    }
     if tool_is_read_only(name) {
         return call_tool(store, name, args).await;
     }
@@ -190,6 +210,18 @@ async fn dispatch(spaces: &mut SpaceManager, store: &mut NotesStore, message: &V
         "ping" => Ok(json!({})),
         method => Err(AppError::new("METHOD_NOT_FOUND", format!("未知方法：{method}"))),
     }
+}
+
+/// 极简 URL 查询编码（检索词用；只编码会破坏 URL 的字符）。
+fn urlencoding_like_encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
 }
 
 fn merge_json(base: Value, other: Value) -> Value {

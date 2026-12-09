@@ -1,0 +1,40 @@
+{
+  "name": "search-vector",
+  "displayName": {
+    "default": "Vector Search",
+    "zh_CN": "向量检索",
+    "en_US": "Vector Search"
+  },
+  "description": {
+    "default": "Search seam provider: block-chunked vector index (brute-force cosine, zero deps) with hybrid RRF fusion against the kernel lexical search. Needs an embedding model in Model Center. Vector cache lives in the plugin cache dir.",
+    "zh_CN": "检索缝提供方：按块切分的向量索引（暴力余弦，零依赖），与内核词法检索做 RRF 混合。需要在模型中心配置嵌入模型；向量索引是可重建缓存，放在插件缓存目录。",
+    "en_US": "Search seam provider: block-chunked vector index (brute-force cosine, zero deps) with hybrid RRF fusion against the kernel lexical search. Needs an embedding model in Model Center. Vector cache lives in the plugin cache dir."
+  },
+  "version": "0.1.0",
+  "author": "blocknotes",
+  "api": "blocknotes",
+  "engines": {
+    "blocknotes": ">=0.5.0"
+  },
+  "capabilities": [
+    "notes:read",
+    "llm",
+    "storage",
+    "net"
+  ],
+  "service": {
+    "runtime": "node",
+    "entry": "service/index.mjs",
+    "health": "/health",
+    "readyTimeoutMs": 15000
+  },
+  "provides": [
+    "search"
+  ],
+  "frontends": [
+    "all"
+  ],
+  "backends": [
+    "all"
+  ]
+}

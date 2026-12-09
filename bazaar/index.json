@@ -248,6 +248,35 @@
       "provides": [
         "agent"
       ]
+    },
+    {
+      "name": "search-vector",
+      "displayName": {
+        "default": "Vector Search",
+        "zh_CN": "向量检索",
+        "en_US": "Vector Search"
+      },
+      "description": {
+        "default": "Search seam provider: block-chunked vector index (brute-force cosine, zero deps) with hybrid RRF fusion against the kernel lexical search. Needs an embedding model in Model Center.",
+        "zh_CN": "检索缝提供方：按块切分的向量索引（暴力余弦，零依赖），与内核词法检索做 RRF 混合。需要在模型中心配置嵌入模型。"
+      },
+      "version": "0.1.0",
+      "author": "blocknotes",
+      "category": "官方",
+      "keywords": [
+        "search",
+        "vector",
+        "embedding",
+        "检索"
+      ],
+      "compat": "verified",
+      "package": {
+        "type": "local",
+        "path": "plugin/bundled-plugins/search-vector"
+      },
+      "provides": [
+        "search"
+      ]
     }
   ]
 }

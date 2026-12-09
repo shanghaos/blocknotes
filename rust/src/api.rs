@@ -626,6 +626,57 @@ async fn handle(State(state): State<SharedState>, req: axum::extract::Request) -
         };
         return handle_llm_embed(&state, &bytes).await;
     }
+    // M6 检索缝（§3.9）：内核只做转发；词法兜底。**必须在锁外**——提供方的混合
+    // 检索会回调内核（词法旁路 /api/search?lexical=1 与 /api/llm/embed），持锁转发
+    // 会与回调自锁（同 LLM 网关与反代的锁纪律）。lexical=1 强制词法（防自环）。
+    if path == "/api/search" && method == Method::GET {
+        let q_owned = query(&uri, "q").unwrap_or_default();
+        let type_owned = query(&uri, "type").unwrap_or_default();
+        let notebook_owned = query(&uri, "notebook").unwrap_or_default();
+        let q = q_owned.as_str();
+        let type_filter = if type_owned.is_empty() { None } else { Some(type_owned.as_str()) };
+        let notebook = if notebook_owned.is_empty() { None } else { Some(notebook_owned.as_str()) };
+        let limit = query(&uri, "limit").and_then(|v| v.parse().ok()).unwrap_or(50);
+        let use_seam = query(&uri, "lexical").as_deref() != Some("1");
+        let (provider, port) = {
+            let state = state.lock().await;
+            let resolved = crate::seams::resolve(&state, "search");
+            if use_seam && resolved.provider != "builtin" && !resolved.provider.is_empty() {
+                let name = resolved.provider.clone();
+                let port = state.services.proxy_port(&name);
+                (name, port)
+            } else {
+                (String::new(), None)
+            }
+        };
+        if let Some(port) = port {
+            let body = json!({ "q": q, "limit": limit, "notebookId": notebook, "type": type_filter });
+            match crate::llm::provider_search(port, &body).await {
+                Ok(mut payload) => {
+                    // 提供方自行降级（如嵌入模型未配置，返回词法透传）也如实标注
+                    let fell_back = payload.get("fallback").and_then(Value::as_bool).unwrap_or(false);
+                    payload["provider"] = json!(provider);
+                    if fell_back { payload["fallback"] = json!(true); }
+                    return json_response(StatusCode::OK, payload);
+                }
+                Err(error) => {
+                    // 转发失败回落词法：标 fallback（不标 provider——结果不是提供方出的）
+                    tracing::warn!("[search] 缝提供方「{provider}」转发失败，回落词法：{error}");
+                }
+            }
+        }
+        let lexical_result = {
+            let state = state.lock().await;
+            state.store.search(q, type_filter, notebook, limit)
+        };
+        let mut payload = match lexical_result {
+            Ok(value) => value,
+            Err(error) => return error_response(error),
+        };
+        payload["provider"] = json!("builtin");
+        return json_response(StatusCode::OK, payload);
+    }
+
     // 非流式单次补全（§3.3 首个消费者 feishu-collector 的摘要）：长正文可达数十秒，同样不计门禁
     if path == "/api/llm/complete" && method == Method::POST {
         let bytes = match axum::body::to_bytes(body, 64 * 1024 * 1024).await {
@@ -1655,7 +1706,6 @@ async fn dispatch_api(state: &mut AppState, method: &Method, uri: &Uri, path: &s
 
     if path == "/api/docs-import" && method == Method::POST { return Ok(json_response(StatusCode::CREATED, state.store.import_markdown(&json_body(bytes)?)?)); }
     if path == "/api/daily-note" && method == Method::POST { return Ok(json_response(StatusCode::CREATED, state.store.daily_note(&json_body(bytes)?)?)); }
-    if path == "/api/search" && method == Method::GET { return Ok(json_response(StatusCode::OK, state.store.search(query(uri, "q").as_deref().unwrap_or(""), query(uri, "type").as_deref(), query(uri, "notebook").as_deref(), query(uri, "limit").and_then(|v| v.parse().ok()).unwrap_or(50))?)); }
     if path == "/api/tags" && method == Method::GET { return Ok(json_response(StatusCode::OK, json!({ "tags": state.store.tags_index()? }))); }
     if path == "/api/bookmarks" && method == Method::GET { return Ok(json_response(StatusCode::OK, json!({ "bookmarks": state.store.bookmarks_index()? }))); }
     if parts.get(1).map(String::as_str) == Some("backlinks") && parts.len() == 3 && method == Method::GET { return Ok(json_response(StatusCode::OK, state.store.backlinks_of(&parts[2])?)); }

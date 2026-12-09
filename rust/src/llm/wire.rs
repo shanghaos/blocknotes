@@ -57,10 +57,19 @@ pub struct ChatResult {
 
 /// 厂商端点路径（baseUrl 形如 https://host/v4 或 https://host）。
 pub fn endpoint(protocol: Protocol, base_url: &str) -> String {
+    vendor_url(protocol, base_url, "/chat/completions", "/v1/messages")
+}
+
+/// 嵌入端点（OpenAI 兼容 /embeddings；Anthropic 无嵌入端点，resolve_embed 已拦）。
+pub fn embed_endpoint(protocol: Protocol, base_url: &str) -> String {
+    vendor_url(protocol, base_url, "/embeddings", "/v1/messages")
+}
+
+fn vendor_url(protocol: Protocol, base_url: &str, openai_path: &str, anthropic_path: &str) -> String {
     let base = base_url.trim().trim_end_matches('/');
     match protocol {
-        Protocol::OpenAi => format!("{base}/chat/completions"),
-        Protocol::Anthropic => format!("{base}/v1/messages"),
+        Protocol::OpenAi => format!("{base}{openai_path}"),
+        Protocol::Anthropic => format!("{base}{anthropic_path}"),
     }
 }
 

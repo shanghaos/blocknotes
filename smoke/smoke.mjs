@@ -679,7 +679,7 @@ async function mcpSmoke() {
     r = await rpc("tools/list", {});
     const tools = r.result.tools;
     // 内置工具按 notes_ 前缀计数——伴生服务聚合工具（§3.8）会追加在后面
-    check("内置工具清单 30 个", tools.filter((tool) => String(tool.name).startsWith("notes_")).length === 30, `got ${tools.map((tool) => tool.name).join(",")}`);
+    check("内置工具清单 31 个", tools.filter((tool) => String(tool.name).startsWith("notes_")).length === 31, `got ${tools.map((tool) => tool.name).join(",")}`);
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
     check("读类 readOnlyHint", byName.notes_search.annotations.readOnlyHint === true);
     check("删除 destructiveHint", byName.notes_delete_blocks.annotations.destructiveHint === true);
