@@ -595,6 +595,12 @@ async fn handle(State(state): State<SharedState>, req: axum::extract::Request) -
     let uri = meta.uri.clone();
     let headers = meta.headers.clone();
     let path = percent_decode(uri.path()).unwrap_or_else(|| uri.path().to_string());
+    // M6 工坊预览（§3.11）：草稿的只读静态伺服；带 service/hooks 的草稿不提供预览。
+    // 在 /api 之外的静态分流前处理（需要 async 锁）。
+    if let Some(rest) = path.strip_prefix("/plugins-dev/") {
+        let state = state.lock().await;
+        return serve_draft_static(&state, rest);
+    }
     if !path.starts_with("/api/") {
         let state = state.lock().await;
         return handle_static(&state, &method, &uri, &path, &headers);
@@ -1161,6 +1167,30 @@ fn serve_file(path: &Path) -> Response {
 
 /// `/plugins/<名>/<相对路径>`：原生插件包内资源伺服。图标包（icon.json 形态）与
 /// 思源方言（经 loadPetals 内联）不走这里；未安装、停用或越界路径一律 404。
+/// 工坊草稿预览静态伺服（§3.11）：URL 前缀 /plugins-dev/<名>/<文件>；与
+/// serve_plugin_static 同一套扩展名白名单与越界检查；no-store；只服务可预览
+/// 的草稿（无 service、无 hooks）。
+fn serve_draft_static(state: &AppState, rest: &str) -> Response {
+    let not_found = || json_response(StatusCode::NOT_FOUND, json!({ "error": { "code": "NOT_FOUND", "message": "草稿资源不存在" } }));
+    let (name, relative) = match rest.split_once('/') {
+        Some(pair) => pair,
+        None => return not_found(),
+    };
+    let Ok(dir) = crate::studio::draft_dir(&state.store.data_dir, name) else { return not_found(); };
+    if !dir.is_dir() { return not_found(); }
+    let Some(manifest) = crate::util::read_json(&dir.join("plugin.json")) else { return not_found(); };
+    if !crate::studio::previewable(&manifest) { return not_found(); }
+    let Some(relative) = safe_relative_path(relative) else { return not_found(); };
+    const DRAFT_FILE_EXTS: [&str; 11] = ["js", "mjs", "cjs", "css", "json", "svg", "png", "jpg", "webp", "md", "html"];
+    let allowed = relative.extension().and_then(|ext| ext.to_str()).map(|ext| DRAFT_FILE_EXTS.contains(&ext)).unwrap_or(false);
+    if !allowed { return not_found(); }
+    let file = dir.join(&relative);
+    match fs::read(file) {
+        Ok(data) => bytes_response(data, mime_for_path(&relative), "no-store"),
+        Err(_) => not_found(),
+    }
+}
+
 fn serve_plugin_static(state: &AppState, rest: &str) -> Response {
     let not_found = || json_response(StatusCode::NOT_FOUND, json!({ "error": { "code": "NOT_FOUND", "message": "插件资源不存在" } }));
     let (name, relative) = match rest.split_once('/') {
@@ -1449,6 +1479,25 @@ async fn dispatch_api(state: &mut AppState, method: &Method, uri: &Uri, path: &s
         }
     }
 
+    // M6 插件工坊（§3.11）：草稿区 CRUD 与安装（CRUD 只碰 .plugin-studio 目录）
+    if parts.get(1).map(String::as_str) == Some("studio") && parts.get(2).map(String::as_str) == Some("drafts") {
+        let data_dir = state.store.data_dir.clone();
+        if parts.len() == 3 && method == Method::GET {
+            return Ok(json_response(StatusCode::OK, crate::studio::list_drafts(&data_dir)));
+        }
+        if parts.len() == 3 && method == Method::POST {
+            let body = json_body(bytes)?;
+            return Ok(json_response(StatusCode::CREATED, crate::studio::write_draft(&data_dir, &body)?));
+        }
+        if parts.len() == 4 && method == Method::GET {
+            return Ok(json_response(StatusCode::OK, crate::studio::read_draft(&data_dir, &parts[3])?));
+        }
+        if parts.len() == 4 && method == Method::DELETE {
+            crate::studio::delete_draft(&data_dir, &parts[3])?;
+            return Ok(json_response(StatusCode::OK, json!({ "deleted": true })));
+        }
+    }
+
     // M6 扩展自省目录（§3.10）：封闭集单一出处；?format=markdown 给提示词用
     if parts.get(1).map(String::as_str) == Some("extensions") && parts.get(2).map(String::as_str) == Some("catalog") && method == Method::GET {
         if query(uri, "format").as_deref() == Some("markdown") {
@@ -1705,6 +1754,13 @@ async fn dispatch_api(state: &mut AppState, method: &Method, uri: &Uri, path: &s
     }
 
     if path == "/api/docs-import" && method == Method::POST { return Ok(json_response(StatusCode::CREATED, state.store.import_markdown(&json_body(bytes)?)?)); }
+    // M6 插件工坊：安装草稿（移入 siyuan-plugins、前端默认停用；带 service 的随后 reconcile）
+    if parts.get(1).map(String::as_str) == Some("studio") && parts.get(2).map(String::as_str) == Some("drafts") && parts.len() == 5 && parts[4] == "install" && method == Method::POST {
+        let result = crate::studio::install_draft(&state.siyuan, &mut state.store, &parts[3])?;
+        // 带伴生服务的草稿需要对齐（不是集市条目也没有授信 → 冻结在 awaiting_trust）
+        state.services.reconcile(state).await;
+        return Ok(json_response(StatusCode::CREATED, result));
+    }
     if path == "/api/daily-note" && method == Method::POST { return Ok(json_response(StatusCode::CREATED, state.store.daily_note(&json_body(bytes)?)?)); }
     if path == "/api/tags" && method == Method::GET { return Ok(json_response(StatusCode::OK, json!({ "tags": state.store.tags_index()? }))); }
     if path == "/api/bookmarks" && method == Method::GET { return Ok(json_response(StatusCode::OK, json!({ "bookmarks": state.store.bookmarks_index()? }))); }

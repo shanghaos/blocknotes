@@ -383,6 +383,21 @@ async fn call_tool(store: &mut NotesStore, name: &str, args: &Value) -> Result<V
         "notes_backlinks" => Ok(store.backlinks_of(args.get("blockId").and_then(Value::as_str).unwrap_or(""))?),
         "notes_export_markdown" => { let doc_id = args.get("docId").and_then(Value::as_str).unwrap_or(""); let exported = store.export_doc_markdown(doc_id, args.get("kramdown").and_then(Value::as_bool).unwrap_or(false))?; Ok(json!({ "docId": doc_id, "title": exported["title"], "markdown": exported["markdown"] })) }
         "notes_agent_context" => { let doc_id = args.get("docId").and_then(Value::as_str).unwrap_or(""); store.get_doc(doc_id)?; Ok(json!({ "docId": doc_id, "context": store.get_context(doc_id)? })) }
+        "notes_plugin_draft_write" => {
+            // M6 §3.11：草稿写进 .plugin-studio（点前缀不进同步）；返回 issues 供 Agent 修正
+            let data_dir = store.data_dir.clone();
+            crate::studio::write_draft(&data_dir, args)
+        }
+        "notes_plugin_draft_install" => {
+            // 写工具，参数须显式 confirm:true；安装后前端部分停用（放入但停用，无需 MCP 审批通道）
+            if args.get("confirm").and_then(Value::as_bool) != Some(true) {
+                return Err(AppError::invalid("安装草稿须显式带 confirm: true（安装即改写用户笔记空间）"));
+            }
+            let name = args.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+            let data_dir = store.data_dir.clone();
+            let siyuan = crate::siyuan::SiyuanCompat::new(&data_dir)?;
+            crate::studio::install_draft(&siyuan, store, &name)
+        }
         "notes_extension_catalog" => {
             // M6 §3.10：封闭集单一出处，Agent 据此为印记写插件
             let catalog = crate::extcatalog::catalog_payload(&state_version());
@@ -432,6 +447,8 @@ pub fn tool_defs() -> Vec<Value> {
         tool("notes_export_markdown", "导出 Markdown / Export Markdown", json!({ "type": "object", "properties": { "docId": { "type": "string" }, "kramdown": { "type": "boolean" } }, "required": ["docId"] }), true, false),
         tool("notes_agent_context", "读取协作上下文 / Read agent context", json!({ "type": "object", "properties": { "docId": { "type": "string" } }, "required": ["docId"] }), true, false),
         tool("notes_extension_catalog", "扩展自省目录（缝/钩子/贡献点/占位符/REST 族，写插件前先读）/ Extension self-describing catalog", json!({ "type": "object", "properties": { "section": { "type": "string", "enum": ["", "seams", "hooks", "contributions", "appEvents", "capabilities", "service", "manifestFields", "rest"] } } }), true, false),
+        tool("notes_plugin_draft_write", "把生成的插件草稿写进草稿区（files: { 相对路径: 内容 }，必须含 plugin.json）/ Write a plugin draft", json!({ "type": "object", "properties": { "name": { "type": "string" }, "files": { "type": "object" } }, "required": ["name", "files"] }), false, false),
+        tool("notes_plugin_draft_install", "安装草稿为本地插件（须 confirm:true；前端部分默认停用，伴生服务停在待批准）/ Install a draft", json!({ "type": "object", "properties": { "name": { "type": "string" }, "confirm": { "type": "boolean" } }, "required": ["name", "confirm"] }), false, false),
     ]
 }
 

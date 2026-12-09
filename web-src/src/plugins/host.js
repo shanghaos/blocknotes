@@ -11,8 +11,9 @@ import {
   SiyuanPlugin, SiyuanDialog, SiyuanEventBus,
   showMessage, hideMessage, confirm,
 } from "../siyuan/shim.js";
+import { api } from "../api.js";
 import { contextShape, createPluginContext } from "./context.js";
-import { commandsRegistry, docKindsRegistry, docksRegistry, topbarRegistry, ENVELOPE_LANG } from "./registry.js";
+import { blockRenderRegistry, commandsRegistry, docKindsRegistry, docksRegistry, topbarRegistry, ENVELOPE_LANG } from "./registry.js";
 
 const JSON_HEADERS = { "content-type": "application/json" };
 
@@ -260,6 +261,51 @@ class PluginHost {
       this.emit();
     }
   }
+
+  // ---------- 工坊草稿预览（M6 §3.11） ----------
+  // 与 mountNative 同一条链路（清单校验 → import() → activate(ctx)）；差异只有
+  // URL 前缀 /plugins-dev/ 与 owner=草稿名。unloadDraft 随时可整体撤销。
+  async mountDraft(name) {
+    const data = await api("GET", `/api/studio/drafts/${encodeURIComponent(name)}`);
+    const manifest = data?.manifest;
+    if (!manifest) throw new Error("草稿缺少 plugin.json");
+    if (data.previewable === false) throw new Error("带伴生服务或决断钩子的草稿不提供页面预览");
+    const main = manifest.main || "index.js";
+    const css = manifest.css || "";
+    if (css) {
+      const link = document.createElement("link");
+      link.id = `bn-draft-style-${name}`;
+      link.rel = "stylesheet";
+      link.href = `/plugins-dev/${encodeURIComponent(name)}/${css}`;
+      document.head.appendChild(link);
+      this.pluginStyles.push(link);
+    }
+    const entry = { name, version: manifest.version || "0.0.0", displayName: manifest.displayName || name, i18n: {}, css };
+    const ctx = createPluginContext({ host: this, entry });
+    const url = `/plugins-dev/${encodeURIComponent(name)}/${main}`;
+    const mod = await import(/* @vite-ignore */ url);
+    const exported = mod?.default;
+    const plugin = typeof exported === "function" ? exported(ctx) : exported;
+    if (!plugin || typeof plugin.activate !== "function") throw new Error("入口默认导出缺少 activate(ctx)");
+    const cleanup = await plugin.activate(ctx);
+    this.draftUndos = this.draftUndos || {};
+    this.draftUndos[name] = {
+      cleanup: typeof cleanup === "function" ? cleanup : null,
+      style: document.getElementById(`bn-draft-style-${name}`),
+    };
+    this.emit();
+  }
+
+  unloadDraft(name) {
+    const undo = this.draftUndos?.[name];
+    if (!undo) return;
+    if (typeof undo.cleanup === "function") { try { undo.cleanup(); } catch { /* 尽力而为 */ } }
+    undo.style?.remove();
+    delete this.draftUndos[name];
+    this.emit();
+  }
+
+  get draftNames() { return Object.keys(this.draftUndos || {}); }
 
   // ---------- dock（两种方言共用同一张表） ----------
 
@@ -548,5 +594,6 @@ if (typeof window !== "undefined") {
   window.__pluginHost = pluginHost;
 // 只读探针（M6 §3.10）：给运行时对照冒烟读 ctx 真实形状
 window.__pluginHost.contextShape = () => contextShape();
+window.__pluginHost.registryProbe = () => ({ envelopes: blockRenderRegistry.all().map((entry) => entry.id) });
   window.__siyuanHost = pluginHost;
 }
