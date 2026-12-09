@@ -1,0 +1,608 @@
+//! 模型与工具之间的循环（§3.8）：每轮从会话存储重新渲染消息列表（循环内不保留
+//! 消息数组——崩溃恢复与压缩因此简单）；工具失败一律是带回模型的 is_error 结果，
+//! 循环不中断，只有取消才中断；同轮只读工具并行、写工具串行；一轮里首次改写某篇
+//! 文档之前先建「Agent 修改前」历史快照（循环自动做，模型不知道也不需要知道）。
+//!
+//! 模型通道走内核 LLM 网关（§3.3 归一 SSE）：start / thinking.delta / text.delta /
+//! toolcall.delta / usage / done / error。
+
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::sync::Arc;
+use tokio::sync::Mutex as AsyncMutex;
+
+use super::perm::{decide, evaluate_hook, Decision, Mode};
+use super::prompt;
+use super::sessions::{RunningTurn, Session, SessionStore};
+use super::tools::{self, ASK_USER, OPEN_DOC};
+use super::{now_millis, random_id, AgentConfig, CancelToken, EMPTY_RESPONSE_RETRIES, MAX_TOOL_ITERATIONS, TRUNCATION_CONTINUATIONS};
+
+/// 循环的全部依赖（agent-serve 启动时构建）。
+pub struct TurnContext {
+    pub config: Arc<AgentConfig>,
+    pub sessions: Arc<SessionStore>,
+    pub spaces: Arc<AsyncMutex<crate::spaces::SpaceManager>>,
+    pub notes: Arc<AsyncMutex<crate::store::NotesStore>>,
+}
+
+/// 一轮的模型回复（网关归一后的形态）。
+struct ModelReply {
+    text: String,
+    thinking: String,
+    tool_calls: Vec<Value>, // { id, name, arguments: Value }
+    input_tokens: u64,
+    output_tokens: u64,
+    finish_reason: String,
+}
+
+/// 调内核网关（流式）。`on_delta` 逐事件回调（面板的 message.delta 转发）。
+async fn call_model(
+    ctx: &TurnContext,
+    model: &str,
+    messages: &[Value],
+    catalog: &[Value],
+    mut on_delta: impl FnMut(&str, &str),
+) -> Result<ModelReply, String> {
+    let body = json!({
+        "model": if model.is_empty() { Value::Null } else { json!(model) },
+        "messages": messages,
+        "tools": catalog,
+        "stream": true,
+    });
+    let response = reqwest::Client::new()
+        .post(format!("{}/api/llm/chat", ctx.config.kernel_base()))
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(330))
+        .send().await
+        .map_err(|error| format!("模型通道不可达：{}", error.without_url()))?;
+    let status = response.status();
+    if !status.is_success() {
+        let raw: Value = response.json().await.unwrap_or(Value::Null);
+        let message = raw.get("error").and_then(|error| error.get("message")).and_then(Value::as_str).unwrap_or("模型网关返回错误");
+        return Err(message.to_string());
+    }
+    use futures::StreamExt;
+    let mut stream = response.bytes_stream();
+    let mut buffer = String::new();
+    let mut reply = ModelReply { text: String::new(), thinking: String::new(), tool_calls: Vec::new(), input_tokens: 0, output_tokens: 0, finish_reason: String::new() };
+    let mut pending_calls: std::collections::HashMap<usize, (String, String, String)> = std::collections::HashMap::new(); // index → (id, name, arguments)
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|error| format!("模型流中断：{error}"))?;
+        buffer.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(at) = buffer.find("\n\n") {
+            let frame = buffer[..at].to_string();
+            buffer.drain(..at + 2);
+            for line in frame.lines() {
+                let Some(payload) = line.strip_prefix("data: ") else { continue };
+                let Ok(event) = serde_json::from_str::<Value>(payload) else { continue };
+                match event.get("type").and_then(Value::as_str).unwrap_or("") {
+                    "thinking.delta" => {
+                        let text = event.get("text").and_then(Value::as_str).unwrap_or("");
+                        reply.thinking.push_str(text);
+                        on_delta("thinking", text);
+                    }
+                    "text.delta" => {
+                        let text = event.get("text").and_then(Value::as_str).unwrap_or("");
+                        reply.text.push_str(text);
+                        on_delta("text", text);
+                    }
+                    "toolcall.delta" => {
+                        let index = event.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let entry = pending_calls.entry(index).or_insert_with(|| (
+                            event.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+                            event.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                            String::new(),
+                        ));
+                        if entry.0.is_empty() { entry.0 = event.get("id").and_then(Value::as_str).unwrap_or("").to_string(); }
+                        if entry.1.is_empty() { entry.1 = event.get("name").and_then(Value::as_str).unwrap_or("").to_string(); }
+                        entry.2.push_str(event.get("argumentsDelta").and_then(Value::as_str).unwrap_or(""));
+                    }
+                    "usage" => {
+                        reply.input_tokens = event.get("inputTokens").and_then(Value::as_u64).unwrap_or(reply.input_tokens);
+                        reply.output_tokens = event.get("outputTokens").and_then(Value::as_u64).unwrap_or(reply.output_tokens);
+                    }
+                    "done" => {
+                        reply.finish_reason = event.get("finishReason").and_then(Value::as_str).unwrap_or("stop").to_string();
+                    }
+                    "error" => {
+                        return Err(event.get("message").and_then(Value::as_str).unwrap_or("模型返回错误").to_string());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    for (_, (id, name, arguments)) in pending_calls {
+        let arguments = if arguments.trim().is_empty() { json!({}) } else { serde_json::from_str(&arguments).unwrap_or(json!({})) };
+        reply.tool_calls.push(json!({ "id": id, "name": name, "arguments": arguments }));
+    }
+    Ok(reply)
+}
+
+/// 非流式单次补全（压缩用，§3.8）。
+async fn complete_once(ctx: &TurnContext, model: &str, messages: &[Value]) -> Result<String, String> {
+    let body = json!({
+        "model": if model.is_empty() { Value::Null } else { json!(model) },
+        "messages": messages,
+        "stream": false,
+    });
+    let response = reqwest::Client::new()
+        .post(format!("{}/api/llm/complete", ctx.config.kernel_base()))
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(330))
+        .send().await
+        .map_err(|error| format!("模型通道不可达：{}", error.without_url()))?;
+    let raw: Value = response.json().await.map_err(|error| error.to_string())?;
+    Ok(raw.get("text").and_then(Value::as_str).unwrap_or("").to_string())
+}
+
+/// 把会话消息渲染成网关消息数组（OpenAI 归一形态；§3.8：每轮重渲染）。
+/// `context_once` 只在本轮第一次调用时给（面板贡献的上下文不重复计费）。
+fn render_model_messages(session: &Session, context_once: Option<&Value>) -> Vec<Value> {
+    let mut out = vec![prompt::system_message()];
+    for message in &session.messages {
+        match message.get("role").and_then(Value::as_str).unwrap_or("") {
+            "user" => out.push(json!({ "role": "user", "content": message["text"].as_str().unwrap_or("") })),
+            "summary" => out.push(json!({ "role": "user", "content": format!("[历史摘要]\n{}", message["text"].as_str().unwrap_or("")) })),
+            "assistant" => {
+                let mut rendered = json!({ "role": "assistant" });
+                let text = message["text"].as_str().unwrap_or("");
+                if !text.is_empty() { rendered["content"] = json!(text); }
+                let calls: Vec<Value> = message.get("toolCalls").and_then(Value::as_array).cloned().unwrap_or_default()
+                    .into_iter().map(|call| json!({
+                        "id": call["id"], "type": "function",
+                        "function": { "name": call["name"], "arguments": serde_json::to_string(&call["arguments"]).unwrap_or_default() },
+                    })).collect();
+                if !calls.is_empty() { rendered["tool_calls"] = json!(calls); }
+                out.push(rendered);
+            }
+            "tool" => out.push(json!({ "role": "tool", "tool_call_id": message["toolCallId"], "content": message["content"].as_str().unwrap_or("") })),
+            _ => {}
+        }
+    }
+    if let Some(context) = context_once {
+        if let Some(message) = prompt::context_message(context) { out.push(message); }
+    }
+    out
+}
+
+/// 目录里的只读标注（聚合工具的 annotations.readOnlyHint）。
+fn catalog_read_only(catalog: &[Value], name: &str) -> bool {
+    catalog.iter().find(|tool| tool["name"] == json!(name))
+        .and_then(|tool| tool["annotations"]["readOnlyHint"].as_bool())
+        .unwrap_or(false)
+}
+
+/// 工具执行的单条结果。
+struct ToolOutcome {
+    ok: bool,
+    content: String,
+    summary: String,
+    /// 本调用改写过的文档（写工具带 docId 时）
+    docs: Vec<String>,
+    decided_by: &'static str, // mode | hook | user
+}
+
+/// 一轮的入口（§3.7 POST /agent/sessions/:id/turns 的执行体）。返回 turnId。
+/// 同一会话同时只跑一轮由 http.rs 以 session.running 保证。
+pub async fn run_turn(
+    ctx: Arc<TurnContext>,
+    session_arc: Arc<AsyncMutex<Session>>,
+    turn_id: &str,
+    cancel: Arc<CancelToken>,
+    body: &Value,
+) -> Result<(), String> {
+    let input = body.get("input").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if input.is_empty() { return Err("input 不能为空".to_string()); }
+    let mode = Mode::parse(body.get("permissionMode").and_then(Value::as_str).unwrap_or("ask"));
+    let model = body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
+    let context = body.get("context").cloned().unwrap_or(Value::Null);
+    let turn_id = turn_id.to_string();
+    let attachments: Vec<Value> = body.get("attachments").and_then(Value::as_array).cloned().unwrap_or_default();
+
+    // 用户消息落会话（附件名记入面板可见形态；上下文只在第一轮渲染时带上）
+    {
+        let mut session = session_arc.lock().await;
+        let mut user_message = json!({ "id": random_id("m"), "role": "user", "text": input, "at": now_millis() });
+        if !attachments.is_empty() {
+            user_message["attachments"] = json!(attachments.iter().map(|a| a.get("name").cloned().unwrap_or_default()).collect::<Vec<_>>());
+        }
+        if !context.is_null() { user_message["context"] = context.clone(); }
+        session.messages.push(user_message.clone());
+        session.emit(json!({ "type": "message.completed", "message": user_message }));
+        session.meta["status"] = json!("running");
+        session.running = Some(RunningTurn { turn_id: turn_id.clone(), cancel: cancel.clone() });
+        session.emit(json!({ "type": "turn.started", "turnId": turn_id }));
+        if let Err(error) = ctx.sessions.persist_session(&session) {
+            session.meta["status"] = json!("idle");
+            session.running = None;
+            return Err(error);
+        }
+    }
+
+    let catalog = {
+        let mut spaces = ctx.spaces.lock().await;
+        tools::tool_catalog(&spaces).await
+    };
+    let mut usage_total = (0u64, 0u64);
+    let mut snapshot_done_docs: HashSet<String> = HashSet::new();
+    let mut changed_docs: HashSet<String> = HashSet::new();
+    let mut finish_reason = "stop".to_string();
+    let mut turn_error = String::new();
+    let mut context_once: Option<&Value> = Some(&context);
+    let mut continuations = 0usize;
+
+    for _iteration in 0..MAX_TOOL_ITERATIONS {
+        if cancel.is_cancelled() { finish_reason = "cancelled".to_string(); break; }
+        // 每轮重新渲染（§3.8）：压缩可能已改写历史
+        let messages = {
+            let session = session_arc.lock().await;
+            render_model_messages(&session, context_once.take())
+        };
+        maybe_compact(&ctx, &session_arc, &model, &messages).await;
+        let messages = {
+            // 压缩后重渲染一次（压缩改写了历史）
+            let session = session_arc.lock().await;
+            render_model_messages(&session, None)
+        };
+
+        // —— 模型调用（流式；增量转发 message.delta）——
+        let delta_session = session_arc.clone();
+        let reply = call_model(&ctx, &model, &messages, &catalog, |part, text| {
+            // 流式期间主任务不持会话锁，try_lock 几乎总能成功；偶发失败只丢增量，
+            // 面板仍以 message.completed 为准
+            if let Ok(mut session) = delta_session.try_lock() {
+                session.emit(json!({ "type": "message.delta", "part": part, "text": text }));
+            }
+        }).await;
+        let mut reply = match reply {
+            Ok(reply) => reply,
+            Err(error) => { finish_reason = "error".to_string(); turn_error = error; break; }
+        };
+        usage_total.0 += reply.input_tokens;
+        usage_total.1 += reply.output_tokens;
+
+        // 空响应重试（§3.8：最多 2 次）
+        let mut retries = 0;
+        while reply.text.trim().is_empty() && reply.tool_calls.is_empty() && retries < EMPTY_RESPONSE_RETRIES {
+            retries += 1;
+            let rendered = {
+                let session = session_arc.lock().await;
+                render_model_messages(&session, None)
+            };
+            reply = match call_model(&ctx, &model, &rendered, &catalog, |_, _| {}).await {
+                Ok(reply) => reply,
+                Err(error) => { finish_reason = "error".to_string(); turn_error = error; break; }
+            };
+            usage_total.0 += reply.input_tokens;
+            usage_total.1 += reply.output_tokens;
+        }
+        if reply.text.trim().is_empty() && reply.tool_calls.is_empty() {
+            finish_reason = "error".to_string();
+            turn_error = "模型连续返回空响应".to_string();
+            break;
+        }
+
+        // —— 助手消息定稿 ——
+        {
+            let mut session = session_arc.lock().await;
+            let message = json!({
+                "id": random_id("m"), "role": "assistant",
+                "text": reply.text, "thinking": reply.thinking,
+                "toolCalls": reply.tool_calls, "finishReason": reply.finish_reason, "at": now_millis(),
+            });
+            session.messages.push(message.clone());
+            session.emit(json!({ "type": "message.completed", "message": message }));
+            if let Err(error) = ctx.sessions.persist_session(&session) { finish_reason = "error".to_string(); turn_error = error; break; }
+        }
+
+        // 无工具调用：轮次自然结束（截断续写除外）
+        if reply.tool_calls.is_empty() {
+            if reply.finish_reason == "length" && continuations < TRUNCATION_CONTINUATIONS {
+                continuations += 1;
+                let mut session = session_arc.lock().await;
+                session.messages.push(json!({ "id": random_id("m"), "role": "user", "text": "（上一条回复被截断，请从中断处继续，不要重复已写内容。）" }));
+                let _ = ctx.sessions.persist_session(&session);
+                continue;
+            }
+            break;
+        }
+
+        // —— 工具执行（只读并行、写串行；§3.8）——
+        let is_read_of = |call: &Value| {
+            let name = call["name"].as_str().unwrap_or("");
+            if name.contains("__") { catalog_read_only(&catalog, name) } else { tools::tool_is_read_only(name) }
+        };
+        let all_read_only = reply.tool_calls.iter().all(|call| is_read_of(call));
+        if all_read_only {
+            let reads: Vec<(String, Value)> = reply.tool_calls.iter()
+                .map(|call| (call["name"].as_str().unwrap_or("").to_string(), call["arguments"].clone())).collect();
+            let outcomes = futures::future::join_all(reads.iter().map(|(name, args)| {
+                let ctx = ctx.clone();
+                let session_arc = session_arc.clone();
+                let cancel = cancel.clone();
+                let turn_id = turn_id.clone();
+                let catalog = catalog.clone();
+                let name = name.clone();
+                async move { execute_one(&ctx, &session_arc, &turn_id, &cancel, &catalog, mode, &name, args).await }
+            })).await;
+            for ((name, args), outcome) in reads.iter().zip(outcomes) {
+                record_tool_result(ctx.clone(), session_arc.clone(), &reply.tool_calls, name, args, outcome).await;
+            }
+        } else {
+            for call in &reply.tool_calls {
+                if cancel.is_cancelled() { finish_reason = "cancelled".to_string(); break; }
+                let name = call["name"].as_str().unwrap_or("").to_string();
+                let args = call["arguments"].clone();
+                let read_only = is_read_of(call);
+                // 一轮里首次改写某篇文档之前先建「Agent 修改前」快照（§3.8）
+                if !read_only {
+                    if let Some(doc_id) = args.get("docId").and_then(Value::as_str).filter(|d| !d.is_empty()) {
+                        if snapshot_done_docs.insert(doc_id.to_string()) {
+                            let _ = reqwest::Client::new()
+                                .post(format!("{}/api/docs/{}/history", ctx.config.kernel_base(), doc_id))
+                                .json(&json!({ "label": "Agent 修改前" }))
+                                .timeout(std::time::Duration::from_secs(10))
+                                .send().await;
+                        }
+                    }
+                }
+                let outcome = execute_one(&ctx, &session_arc, &turn_id, &cancel, &catalog, mode, &name, &args).await;
+                for doc in &outcome.docs { changed_docs.insert(doc.clone()); }
+                record_tool_result(ctx.clone(), session_arc.clone(), &reply.tool_calls, &name, &args, outcome).await;
+            }
+        }
+    }
+    if cancel.is_cancelled() { finish_reason = "cancelled".to_string(); }
+
+    // —— 收尾：usage / docs.changed / turn.completed ——
+    let changed: Vec<String> = changed_docs.into_iter().collect();
+    let mut session = session_arc.lock().await;
+    session.meta["status"] = json!("idle");
+    session.running = None;
+    session.drain_pending_denied();
+    session.emit(json!({ "type": "turn.usage", "inputTokens": usage_total.0, "outputTokens": usage_total.1, "cachedTokens": 0 }));
+    if !changed.is_empty() { session.emit(json!({ "type": "docs.changed", "docIds": changed })); }
+    session.emit(json!({
+        "type": "turn.completed", "turnId": turn_id, "finishReason": finish_reason,
+        "error": if turn_error.is_empty() { Value::Null } else { json!(turn_error) },
+    }));
+    let _ = ctx.sessions.persist_session(&session);
+    Ok(())
+}
+
+/// 执行单个工具：钩子 → 模式门 → 审批 → 执行（§3.7 决断顺序）。
+async fn execute_one(
+    ctx: &Arc<TurnContext>,
+    session_arc: &Arc<AsyncMutex<Session>>,
+    turn_id: &str,
+    _cancel: &Arc<CancelToken>,
+    catalog: &[Value],
+    mode: Mode,
+    name: &str,
+    args: &Value,
+) -> ToolOutcome {
+    let external = name.contains("__");
+    let read_only = if external { catalog_read_only(catalog, name) } else { tools::tool_is_read_only(name) };
+    let call_id = tools::new_call_id();
+    let doc_id = args.get("docId").and_then(Value::as_str).unwrap_or("").to_string();
+
+    // —— 决断钩子（只读工具也不例外：只读同样可能把内容带去外部服务，§3.6）——
+    let hook = {
+        let session = session_arc.lock().await;
+        let payload = json!({
+            "sessionId": session.meta["id"], "turnId": turn_id,
+            "tool": { "name": name, "source": tools::tool_source(name), "input": args, "readOnly": read_only },
+            "context": { "docId": if doc_id.is_empty() { Value::Null } else { json!(doc_id) } },
+        });
+        evaluate_hook(&ctx.config.kernel_base(), &payload).await
+    };
+    let always_allowed = session_arc.lock().await.always_allow.iter().any(|item| item == name);
+    let decision = decide(mode, read_only, external, always_allowed, hook.as_ref().map(|(verdict, _)| *verdict), hook.as_ref().and_then(|(_, message)| message.clone()));
+
+    // —— 钩子拒绝：is_error 带回模型，循环不中断 ——
+    if let Decision::DeniedByHook { message } = &decision {
+        return ToolOutcome {
+            ok: false, content: format!("被决断钩子拒绝：{message}"),
+            summary: format!("钩子拒绝：{message}"), docs: vec![], decided_by: "hook",
+        };
+    }
+
+    // —— 审批卡（§3.7）：不持有会话锁等待回答 ——
+    let mut approval_rx = None;
+    let mut approval_id = String::new();
+    if let Decision::Approval { reason } = &decision {
+        approval_id = random_id("ap");
+        let event = json!({
+            "type": "approval.required", "approvalId": approval_id, "callId": call_id,
+            "name": name, "input": args, "reason": reason,
+        });
+        approval_rx = {
+            let mut session = session_arc.lock().await;
+            session.emit(event.clone());
+            session.register_pending(&approval_id, "approval", event)
+        };
+    }
+
+    let mut decided_by = if hook.is_some() { "hook" } else { "mode" };
+    if let Some(rx) = approval_rx {
+        // 等回答（轮次取消时 drain_pending_denied 以 deny 唤醒）
+        let answer = rx.await.unwrap_or_else(|_| json!({ "decision": "deny" }));
+        let text = answer.get("decision").and_then(Value::as_str).unwrap_or("deny").to_string();
+        session_arc.lock().await.emit(json!({ "type": "approval.resolved", "approvalId": approval_id, "decision": text }));
+        match text.as_str() {
+            "allow" | "always" => {
+                decided_by = "user";
+                if text == "always" {
+                    let mut session = session_arc.lock().await;
+                    if !session.always_allow.iter().any(|item| item == name) { session.always_allow.push(name.to_string()); }
+                    let _ = ctx.sessions.persist_session(&session);
+                }
+            }
+            _ => {
+                return ToolOutcome { ok: false, content: "用户拒绝执行该工具".to_string(), summary: "用户拒绝".to_string(), docs: vec![], decided_by: "user" };
+            }
+        }
+    }
+
+    // —— 执行 ——
+    let outcome = match name {
+        OPEN_DOC => {
+            let mut session = session_arc.lock().await;
+            let result = tools::open_doc(&mut session, args);
+            let ok = result["ok"] == json!(true);
+            ToolOutcome {
+                ok,
+                content: serde_json::to_string(&result).unwrap_or_default(),
+                summary: if ok { format!("已打开文档 {doc_id}") } else { "打开失败：缺少 docId".to_string() },
+                docs: vec![],
+                decided_by,
+            }
+        }
+        ASK_USER => {
+            let Some(input) = tools::parse_ask_user(args) else {
+                return ToolOutcome { ok: false, content: "ask_user 需要 question 字段".to_string(), summary: "提问格式错误".to_string(), docs: vec![], decided_by };
+            };
+            let request_id = random_id("q");
+            let event = json!({
+                "type": "ui.request", "requestId": request_id, "kind": "question",
+                "input": { "question": input.question, "options": input.options },
+            });
+            let rx = {
+                let mut session = session_arc.lock().await;
+                session.emit(event.clone());
+                session.register_pending(&request_id, "request", event)
+            };
+            let answer = match rx {
+                Some(rx) => rx.await.unwrap_or_else(|_| json!({ "ok": false, "error": "已取消" })),
+                None => json!({ "ok": false, "error": "请求 id 冲突" }),
+            };
+            if answer["ok"] == json!(true) {
+                let value = answer.get("value").cloned().unwrap_or(json!(""));
+                ToolOutcome {
+                    ok: true,
+                    content: value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string()),
+                    summary: "用户已回答".to_string(),
+                    docs: vec![], decided_by,
+                }
+            } else {
+                let error = answer.get("error").and_then(Value::as_str).unwrap_or("用户未回答").to_string();
+                ToolOutcome { ok: false, content: format!("用户未回答：{error}"), summary: "提问未回答".to_string(), docs: vec![], decided_by }
+            }
+        }
+        other => {
+            let result = {
+                let mut spaces = ctx.spaces.lock().await;
+                let mut notes = ctx.notes.lock().await;
+                tools::execute_notes_tool(&mut spaces, &mut notes, other, args).await
+            };
+            match result {
+                Ok(value) => ToolOutcome {
+                    ok: true,
+                    content: tools::govern_output(&value),
+                    summary: summarize_ok(other, &value),
+                    docs: vec![doc_id].into_iter().filter(|d| !d.is_empty()).collect(),
+                    decided_by,
+                },
+                Err(error) => ToolOutcome {
+                    ok: false,
+                    content: serde_json::to_string(&json!({ "ok": false, "error": { "code": error.code, "message": error.message, "currentVersion": error.current_version } })).unwrap_or_default(),
+                    summary: format!("失败：{}", error.message),
+                    docs: vec![], decided_by,
+                },
+            }
+        }
+    };
+    outcome
+}
+
+/// tool.started / tool.finished 事件 + 结果作为 role:"tool" 消息落会话。
+async fn record_tool_result(
+    ctx: Arc<TurnContext>,
+    session_arc: Arc<AsyncMutex<Session>>,
+    calls: &[Value],
+    name: &str,
+    args: &Value,
+    outcome: ToolOutcome,
+) {
+    let call_id = calls.iter().find(|call| call["name"] == json!(name))
+        .and_then(|call| call["id"].as_str()).unwrap_or("").to_string();
+    let read_only = tools::tool_is_read_only(name) && !name.contains("__");
+    let mut session = session_arc.lock().await;
+    session.emit(json!({
+        "type": "tool.started", "callId": call_id, "name": name,
+        "source": tools::tool_source(name), "input": args,
+        "readOnly": read_only, "decidedBy": outcome.decided_by,
+    }));
+    session.emit(json!({
+        "type": "tool.finished", "callId": call_id, "ok": outcome.ok,
+        "summary": outcome.summary, "docs": outcome.docs,
+    }));
+    let message = json!({
+        "id": random_id("m"), "role": "tool", "toolCallId": call_id, "name": name,
+        "ok": outcome.ok, "content": outcome.content, "at": now_millis(),
+    });
+    session.messages.push(message.clone());
+    session.emit(json!({ "type": "message.completed", "message": message }));
+    let _ = ctx.sessions.persist_session(&session);
+}
+
+/// 给人看的短摘要（§3.7 tool.finished.summary，上限 4 KB）。
+fn summarize_ok(name: &str, value: &Value) -> String {
+    let short = match name {
+        "notes_search" => format!("找到 {} 条结果", value.get("results").and_then(Value::as_array).map(|list| list.len()).unwrap_or(0)),
+        "notes_read_doc" => format!("已读《{}》", value.get("title").and_then(Value::as_str).unwrap_or("?")),
+        "notes_create_doc" => format!("已新建《{}》", value.get("title").and_then(Value::as_str).unwrap_or("?")),
+        "notes_insert_blocks" | "notes_update_block" | "notes_delete_blocks" | "notes_move_block" => "已修改文档".to_string(),
+        OPEN_DOC => "已跳转".to_string(),
+        _ => "完成".to_string(),
+    };
+    if short.len() > 4 * 1024 { short[..4 * 1024].to_string() } else { short }
+}
+
+/// 上下文压缩（§3.8）：估算超过阈值时把较早的轮次压成一段摘要存进会话。
+/// 保留最后一段完整轮次（以 user 消息为界）不动；摘要经同一模型（非流式）生成。
+async fn maybe_compact(ctx: &Arc<TurnContext>, session_arc: &Arc<AsyncMutex<Session>>, model: &str, messages: &[Value]) {
+    // 模型带发现的上下文窗口时按窗口六成定（§3.3/§3.8）
+    let overview = match reqwest::Client::new()
+        .get(format!("{}/api/llm/models", ctx.config.kernel_base()))
+        .timeout(std::time::Duration::from_secs(5))
+        .send().await
+    {
+        Ok(response) => response.json::<Value>().await.ok(),
+        Err(_) => None,
+    };
+    let window = overview
+        .and_then(|payload| payload.get("models").and_then(Value::as_array).cloned())
+        .and_then(|models| {
+            let short = model.rsplit('/').next().unwrap_or("");
+            models.iter().find(|entry| model.is_empty() || entry["id"] == json!(short))
+                .and_then(|entry| entry.get("contextWindow").and_then(Value::as_u64))
+        });
+    let threshold = prompt::compaction_threshold(window);
+    let estimate = prompt::estimate_messages(messages);
+    if estimate <= threshold { return; }
+    let candidates: Vec<&Value> = messages.iter()
+        .filter(|message| matches!(message.get("role").and_then(Value::as_str), Some("user" | "assistant" | "tool")))
+        .collect();
+    if candidates.len() <= 6 { return; }
+    // 压缩段以 user 消息为界收口，避免孤儿 tool 结果（厂商会拒收）
+    let Some(last_user) = candidates[..candidates.len() - 4].iter().rposition(|message| message["role"] == "user") else { return };
+    let transcript = serde_json::to_string(&candidates[..=last_user]).unwrap_or_default();
+    let Ok(summary) = complete_once(ctx, model, &[
+        json!({ "role": "user", "content": format!("把以下笔记助手对话历史压缩成一段可以继续工作的摘要（保留未完成任务、已改动的文档与关键决定，500 字以内）：\n{transcript}") }),
+    ]).await else { return; };
+    let mut session = session_arc.lock().await;
+    // 替换会话里被压缩的消息（按渲染消息的首条 user id 定位边界）
+    let Some(boundary) = candidates[..=last_user].iter().find(|message| message["role"] == "user").and_then(|message| message.get("id").cloned()) else { return };
+    let Some(cut) = session.messages.iter().position(|message| message.get("id") == Some(&boundary)) else { return };
+    // 边界那条 user 消息本身也被压缩掉；其后第一条保留
+    let next = cut + 1;
+    if next > session.messages.len() { return; }
+    let summary_message = json!({ "id": random_id("m"), "role": "summary", "text": summary, "at": now_millis() });
+    let mut rebuilt = Vec::new();
+    rebuilt.push(summary_message);
+    rebuilt.extend(session.messages[next.min(session.messages.len())..].iter().cloned());
+    session.messages = rebuilt;
+    let _ = ctx.sessions.persist_session(&session);
+}

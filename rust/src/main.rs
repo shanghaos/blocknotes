@@ -1,3 +1,4 @@
+mod agent;
 mod api;
 mod bazaar;
 mod block;
@@ -43,7 +44,7 @@ fn parse_args() -> Args {
     let mut iter = std::env::args().skip(1);
     while let Some(arg) = iter.next() {
         match arg.as_str() {
-            "serve" | "mcp" => args.command = Some(arg),
+            "serve" | "mcp" | "agent-serve" => args.command = Some(arg),
             "--port" => args.port = iter.next(),
             "--data" => args.data = iter.next(),
             "--host" => args.host = iter.next(),
@@ -99,6 +100,8 @@ async fn main() {
     let data = args.data.clone().map(PathBuf::from).unwrap_or_else(default_data_dir);
     let result = match args.command.as_deref().unwrap_or("serve") {
         "mcp" => mcp::run(data).await,
+        // M5 §3.8：内置 Agent 参考实现（agent 插件经 {kernel_exe} 拉起，参数走 env/args）
+        "agent-serve" => agent::serve().await,
         _ => api::serve(args, data).await,
     };
     if let Err(error) = result {

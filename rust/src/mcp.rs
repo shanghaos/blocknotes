@@ -176,34 +176,7 @@ async fn dispatch(spaces: &mut SpaceManager, store: &mut NotesStore, message: &V
             // 宿主无关（buddy / workbuddy / Claude Desktop 等任意 MCP 宿主经 stdio 调用）
             "serverInfo": { "name": "blocknotes", "version": "0.1.0" },
         })),
-        "tools/list" => {
-            let mut tools = tool_defs();
-            let mut seen: std::collections::HashSet<String> = tools.iter()
-                .filter_map(|tool| tool.get("name").and_then(Value::as_str).map(str::to_string)).collect();
-            if let Some(kernel) = kernel_base(spaces) {
-                // 各提供方的 /mcp/tools 并行拉取（单方挂起不拖累其余；超时由 list_client 兜底）
-                let names = mcp_service_names(&kernel).await;
-                let fetches = names.iter().map(|plugin| {
-                    let url = format!("{kernel}/api/plugins/{plugin}/api/mcp/tools");
-                    let client = list_client();
-                    async move {
-                        let Ok(response) = client.get(&url).send().await else { return Vec::new() };
-                        if !response.status().is_success() { return Vec::new(); }
-                        let Ok(body) = response.json::<Value>().await else { return Vec::new(); };
-                        body.get("tools").and_then(Value::as_array).cloned().unwrap_or_default()
-                    }
-                });
-                for (plugin, declared) in names.iter().zip(futures::future::join_all(fetches).await) {
-                    for raw in declared {
-                        if let Some(tool) = aggregate_tool(plugin, &raw) {
-                            let name = tool["name"].as_str().unwrap_or("").to_string();
-                            if seen.insert(name) { tools.push(tool); }
-                        }
-                    }
-                }
-            }
-            Ok(json!({ "tools": tools }))
-        }
+        "tools/list" => Ok(json!({ "tools": tool_catalog(spaces).await })),
         "tools/call" => {
             // 路由逻辑在 invoke（M5 §3.8 抽取）：切空间检测、聚合工具经内核、写锁——
             // stdio 与 Agent 循环共用同一入口
@@ -229,6 +202,36 @@ fn merge_json(base: Value, other: Value) -> Value {
 /// pub（M5 §3.8）：Agent 循环按它决定「同轮只读并行、写工具串行」。
 pub fn tool_is_read_only(name: &str) -> bool {
     matches!(name, "notes_list_notebooks" | "notes_list_docs" | "notes_read_doc" | "notes_get_block" | "notes_search" | "notes_whiteboard_inspect" | "notes_database_inspect" | "notes_database_query" | "notes_plugin_doc_read" | "notes_backlinks" | "notes_export_markdown" | "notes_agent_context")
+}
+
+/// 完整工具目录（M5 §3.8 起 pub）：内置 notes_* + 聚合的伴生服务工具。
+/// stdio tools/list 与 Agent 的工具目录共用——「零重复定义」。
+pub async fn tool_catalog(spaces: &SpaceManager) -> Vec<Value> {
+    let mut tools = tool_defs();
+    let mut seen: std::collections::HashSet<String> = tools.iter()
+        .filter_map(|tool| tool.get("name").and_then(Value::as_str).map(str::to_string)).collect();
+    if let Some(kernel) = kernel_base(spaces) {
+        let names = mcp_service_names(&kernel).await;
+        let fetches = names.iter().map(|plugin| {
+            let url = format!("{kernel}/api/plugins/{plugin}/api/mcp/tools");
+            let client = list_client();
+            async move {
+                let Ok(response) = client.get(&url).send().await else { return Vec::new() };
+                if !response.status().is_success() { return Vec::new(); }
+                let Ok(body) = response.json::<Value>().await else { return Vec::new() };
+                body.get("tools").and_then(Value::as_array).cloned().unwrap_or_default()
+            }
+        });
+        for (plugin, declared) in names.iter().zip(futures::future::join_all(fetches).await) {
+            for raw in declared {
+                if let Some(tool) = aggregate_tool(plugin, &raw) {
+                    let name = tool["name"].as_str().unwrap_or("").to_string();
+                    if seen.insert(name) { tools.push(tool); }
+                }
+            }
+        }
+    }
+    tools
 }
 
 async fn call_tool(store: &mut NotesStore, name: &str, args: &Value) -> Result<Value, AppError> {

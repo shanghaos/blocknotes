@@ -1,0 +1,225 @@
+//! 服务端点（§3.7）：服务侧路径，经内核反代时前缀是 `/api/plugins/<名>/api/`。
+//! SSE 按会话开：连接建立先推 snapshot，Last-Event-ID 重连同样先推 snapshot
+//! （面板以它为准覆盖本地，不靠逐条回放）。
+
+use axum::extract::{Path, State};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::IntoResponse;
+use axum::routing::{delete, get, patch, post};
+use axum::Json;
+use futures::stream::Stream;
+use futures::StreamExt;
+use serde_json::{json, Value};
+use std::convert::Infallible;
+use std::sync::Arc;
+use tokio::sync::Mutex as AsyncMutex;
+
+use super::sessions::{RunningTurn, Session, SessionStore};
+use super::turn::{run_turn, TurnContext};
+use super::{random_id, AgentConfig, AGENT_PROTOCOL, MAX_TOOL_ITERATIONS};
+
+/// agent-serve 的 HTTP 状态（§3.7 权限模式等常量在 info 里如实报出）。
+pub struct HttpState {
+    pub config: Arc<AgentConfig>,
+    pub sessions: Arc<SessionStore>,
+    pub ctx: Arc<TurnContext>,
+}
+
+pub fn router(state: Arc<HttpState>) -> axum::Router {
+    axum::Router::new()
+        .route("/health", get(health))
+        .route("/agent/info", get(info))
+        .route("/agent/sessions", get(list_sessions).post(create_session))
+        .route("/agent/sessions/:id", get(get_session).patch(patch_session).delete(delete_session))
+        .route("/agent/sessions/:id/turns", post(start_turn))
+        .route("/agent/turns/:id/cancel", post(cancel_turn))
+        .route("/agent/sessions/:id/events", get(events))
+        .route("/agent/sessions/:id/approvals", get(list_approvals))
+        .route("/agent/approvals/:id", post(resolve_approval))
+        .route("/agent/requests/:id", post(resolve_request))
+        .with_state(state)
+}
+
+async fn health() -> Json<Value> {
+    Json(json!({ "ok": true, "pid": std::process::id() }))
+}
+
+async fn info(State(state): State<Arc<HttpState>>) -> Json<Value> {
+    Json(json!({
+        "protocol": AGENT_PROTOCOL,
+        "name": state.config.plugin_name,
+        "features": ["thinking", "compaction", "approvals", "ui.request"],
+        "permissionModes": ["ask", "acceptEdits", "auto"],
+        "maxToolIterations": MAX_TOOL_ITERATIONS,
+    }))
+}
+
+async fn list_sessions(State(state): State<Arc<HttpState>>) -> Json<Value> {
+    Json(json!({ "sessions": state.sessions.list().await }))
+}
+
+async fn create_session(State(state): State<Arc<HttpState>>, Json(body): Json<Value>) -> axum::response::Response {
+    let session = state.sessions.create(&body).await;
+    let value = session.lock().await.meta.clone();
+    (axum::http::StatusCode::CREATED, Json(value)).into_response()
+}
+
+async fn get_session(State(state): State<Arc<HttpState>>, Path(id): Path<String>) -> axum::response::Response {
+    let Some(session_arc) = state.sessions.get(&id).await else {
+        return (axum::http::StatusCode::NOT_FOUND, Json(json!({ "error": { "message": "会话不存在" } }))).into_response();
+    };
+    let session = session_arc.lock().await;
+    Json(json!({
+        "session": session.meta,
+        "messages": session.messages,
+        "approvals": session.pending_approvals(),
+        "seq": session.seq,
+    })).into_response()
+}
+
+async fn patch_session(State(state): State<Arc<HttpState>>, Path(id): Path<String>, Json(body): Json<Value>) -> axum::response::Response {
+    let Some(session_arc) = state.sessions.get(&id).await else {
+        return (axum::http::StatusCode::NOT_FOUND, Json(json!({ "error": { "message": "会话不存在" } }))).into_response();
+    };
+    let mut session = session_arc.lock().await;
+    if let Some(title) = body.get("title").and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
+        session.meta["title"] = json!(title.trim());
+    }
+    if body.get("docId").is_some() {
+        session.meta["docId"] = body["docId"].clone();
+    }
+    session.meta["updatedAt"] = json!(super::now_millis());
+    let _ = state.sessions.persist_session(&session);
+    Json(session.meta.clone()).into_response()
+}
+
+async fn delete_session(State(state): State<Arc<HttpState>>, Path(id): Path<String>) -> Json<Value> {
+    if let Some(session_arc) = state.sessions.get(&id).await {
+        session_arc.lock().await.running.as_ref().map(|turn| turn.cancel.cancel());
+    }
+    Json(json!({ "deleted": state.sessions.delete(&id).await }))
+}
+
+async fn start_turn(State(state): State<Arc<HttpState>>, Path(id): Path<String>, Json(body): Json<Value>) -> axum::response::Response {
+    let Some(session_arc) = state.sessions.get(&id).await else {
+        return (axum::http::StatusCode::NOT_FOUND, Json(json!({ "error": { "message": "会话不存在" } }))).into_response();
+    };
+    let turn_id = random_id("t");
+    let cancel = Arc::new(super::CancelToken::new());
+    // 同一会话同时只跑一轮：在锁内原子占位（重复发起回 409）
+    let reserved = {
+        let mut session = session_arc.lock().await;
+        if session.running.is_some() {
+            None
+        } else {
+            session.running = Some(RunningTurn { turn_id: turn_id.clone(), cancel: cancel.clone() });
+            Some(())
+        }
+    };
+    if reserved.is_none() {
+        return (axum::http::StatusCode::CONFLICT, Json(json!({ "error": { "code": "TURN_RUNNING", "message": "同一会话同时只跑一轮，请先等待或取消当前轮次" } }))).into_response();
+    }
+    let ctx = state.ctx.clone();
+    let body = body.clone();
+    let spawned_id = turn_id.clone();
+    tokio::spawn(async move {
+        // run_turn 复用占位的 turn_id/cancel；失败时它会自行清 running 并置 idle
+        if let Err(error) = run_turn(ctx, session_arc.clone(), &spawned_id, cancel, &body).await {
+            let mut session = session_arc.lock().await;
+            session.meta["status"] = json!("idle");
+            session.running = None;
+            session.emit(json!({ "type": "turn.completed", "turnId": spawned_id, "finishReason": "error", "error": error }));
+        }
+    });
+    (axum::http::StatusCode::ACCEPTED, Json(json!({ "turnId": turn_id }))).into_response()
+}
+
+async fn cancel_turn(State(state): State<Arc<HttpState>>, Path(id): Path<String>) -> Json<Value> {
+    // 幂等：轮次不存在/已结束也返回 ok
+    for session_arc in state.sessions.all().await {
+        let session = session_arc.lock().await;
+        if session.running.as_ref().map(|turn| turn.turn_id.clone()) == Some(id.clone()) {
+            session.running.as_ref().map(|turn| turn.cancel.cancel());
+            break;
+        }
+    }
+    Json(json!({ "ok": true }))
+}
+
+async fn list_approvals(State(state): State<Arc<HttpState>>, Path(id): Path<String>) -> axum::response::Response {
+    let Some(session_arc) = state.sessions.get(&id).await else {
+        return (axum::http::StatusCode::NOT_FOUND, Json(json!({ "error": { "message": "会话不存在" } }))).into_response();
+    };
+    Json(json!({ "approvals": session_arc.lock().await.pending_approvals() })).into_response()
+}
+
+async fn resolve_approval(State(state): State<Arc<HttpState>>, Path(id): Path<String>, Json(body): Json<Value>) -> axum::response::Response {
+    // 审批 id 挂在事件里；这里逐会话查找（审批数极少，线性找即可）
+    let decision = body.get("decision").and_then(Value::as_str).unwrap_or("deny").to_string();
+    if !["allow", "deny", "always"].contains(&decision.as_str()) {
+        return (axum::http::StatusCode::BAD_REQUEST, Json(json!({ "error": { "message": "decision 只能是 allow、deny 或 always" } }))).into_response();
+    }
+    for session_arc in state.sessions.all().await {
+        if session_arc.lock().await.resolve_pending(&id, json!({ "decision": decision })) {
+            return Json(json!({ "ok": true })).into_response();
+        }
+    }
+    (axum::http::StatusCode::NOT_FOUND, Json(json!({ "error": { "message": "审批不存在或已处理" } }))).into_response()
+}
+
+async fn resolve_request(State(state): State<Arc<HttpState>>, Path(id): Path<String>, Json(body): Json<Value>) -> axum::response::Response {
+    for session_arc in state.sessions.all().await {
+        if session_arc.lock().await.resolve_pending(&id, body.clone()) {
+            return Json(json!({ "ok": true })).into_response();
+        }
+    }
+    (axum::http::StatusCode::NOT_FOUND, Json(json!({ "error": { "message": "请求不存在或已处理" } }))).into_response()
+}
+
+/// SSE（§3.7）：先 snapshot（含待决审批卡），再实时事件；Last-Event-ID 不回放——
+/// 重连语义就是 snapshot 覆盖。
+async fn events(State(state): State<Arc<HttpState>>, Path(id): Path<String>) -> axum::response::Response {
+    let Some(session_arc) = state.sessions.get(&id).await else {
+        return (axum::http::StatusCode::NOT_FOUND, Json(json!({ "error": { "message": "会话不存在" } }))).into_response();
+    };
+    let (snapshot, rx) = {
+        let session = session_arc.lock().await;
+        (session.snapshot(), session.sender.subscribe())
+    };
+    let stream = sse_stream(session_arc.clone(), snapshot, rx);
+    Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
+}
+
+fn sse_stream(session: Arc<AsyncMutex<Session>>, snapshot: Value, rx: tokio::sync::broadcast::Receiver<Value>) -> impl Stream<Item = Result<Event, Infallible>> {
+    let initial = futures::stream::once(async move {
+        Ok(Event::default().event("snapshot").id(snapshot["seq"].as_i64().unwrap_or(0).to_string()).data(snapshot.to_string()))
+    });
+    let updates = futures::stream::unfold((session, rx), |(session, mut rx)| async move {
+        match rx.recv().await {
+            Ok(event) => {
+                let kind = event.get("type").and_then(Value::as_str).unwrap_or("message").to_string();
+                let seq = event.get("seq").and_then(Value::as_i64).unwrap_or(0).to_string();
+                Some((Ok(Event::default().event(kind).id(seq).data(event.to_string())), (session, rx)))
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                // 跟不上就重发当前全量（面板以 snapshot 为准覆盖本地）
+                let snapshot = session.lock().await.snapshot();
+                Some((Ok(Event::default().event("snapshot").data(snapshot.to_string())), (session, rx)))
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
+        }
+    });
+    initial.chain(updates)
+}
+
+// SessionStore::all：cancel/approval 路由需要遍历内存里的全部会话
+impl SessionStore {
+    pub async fn all(&self) -> Vec<Arc<AsyncMutex<Session>>> {
+        let ids = self.ids().await;
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some(session) = self.get(&id).await { out.push(session); }
+        }
+        out
+    }
+}
