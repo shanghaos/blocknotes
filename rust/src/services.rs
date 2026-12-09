@@ -766,6 +766,8 @@ impl ServiceManager {
             config: RunConfig,
             /// T0 内置条目的随包源目录（plugin/bundled-plugins/<名>），用于随包指纹比对
             bundled_source: Option<PathBuf>,
+            /// provides 声明摘要（M4 §3.2 审批弹窗展示）
+            provides: Vec<Value>,
         }
         let mut desired: Vec<Desired> = Vec::new();
         for installed in state.siyuan.list_installed() {
@@ -783,6 +785,8 @@ impl ServiceManager {
                 },
                 _ => None,
             };
+            let provides = crate::seams::parse_provides_lenient(&installed.manifest).0.iter()
+                .map(|entry| entry.to_json()).collect::<Vec<_>>();
             desired.push(Desired {
                 name: installed.name.clone(),
                 config: RunConfig {
@@ -790,6 +794,7 @@ impl ServiceManager {
                     plugin_name: installed.name, kernel_port: state.http_port, kernel_pid: std::process::id(),
                 },
                 bundled_source,
+                provides,
             });
         }
         {
@@ -817,11 +822,14 @@ impl ServiceManager {
                 Ok(trust_state) => match trust_state {
                     crate::service_trust::TrustState::BundledVerified | crate::service_trust::TrustState::Trusted => runtime.start(item.config),
                     crate::service_trust::TrustState::AwaitingTrust { reason, fingerprint, previous_grant } => {
+                        // 行为声明摘要（M4 §3.2 安装确认展示）：provides 一行人话由前端渲染
+                        let provides = item.provides.clone();
                         let trust_info = json!({
                             "state": "awaiting_trust",
                             "reason": reason,
                             "fingerprint": fingerprint,
                             "specSummary": item.config.spec.summary(),
+                            "provides": provides,
                             "approvedAt": previous_grant.as_ref().map(|grant| Value::String(grant.approved_at.clone())).unwrap_or(Value::Null),
                             "previousVersion": previous_grant.as_ref().map(|grant| Value::String(grant.plugin_version.clone())).unwrap_or(Value::Null),
                         });

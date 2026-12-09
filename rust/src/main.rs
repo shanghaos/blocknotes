@@ -11,6 +11,7 @@ mod markdown;
 mod mcp;
 mod plugin_docs;
 mod s3;
+mod seams;
 mod service_trust;
 mod snapshots;
 mod siyuan;

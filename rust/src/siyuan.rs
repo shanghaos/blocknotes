@@ -77,6 +77,10 @@ impl SiyuanCompat {
             let is_native = plugin.manifest.get("api").and_then(Value::as_str) == Some("blocknotes");
             // M3 伴生服务声明（管理页打标用）：service 保持布尔兼容，serviceInfo 带声明式形态明细
             let parsed_service = crate::services::parse_service_spec(&plugin.manifest);
+            let (provides_entries, provides_issue) = if is_native {
+                let (entries, issue) = crate::seams::parse_provides_lenient(&plugin.manifest);
+                (entries, issue)
+            } else { (Vec::new(), None) };
             json!({
                 "name": plugin.name, "displayName": display, "description": description, "author": author, "url": url, "version": version,
                 "iconOnly": plugin.icon_only, "enabled": !self.is_plugin_disabled(store, &plugin.name, plugin.icon_only),
@@ -88,6 +92,9 @@ impl SiyuanCompat {
                 "capabilities": if is_native { plugin.manifest.get("capabilities").cloned().unwrap_or(json!([])) } else { json!([]) },
                 "service": parsed_service.is_some(),
                 "serviceInfo": parsed_service.and_then(|parsed| parsed.ok()).map(|spec| spec.describe()).unwrap_or(Value::Null),
+                // M4 能力缝声明（§3.2）：合法条目透出；非法/未知缝给原因（本地放入的忽略并如实展示）
+                "provides": provides_entries.iter().map(|entry| entry.to_json()).collect::<Vec<_>>(),
+                "providesIssue": provides_issue,
             })
         }).collect()
     }
@@ -108,6 +115,12 @@ impl SiyuanCompat {
                     if let Some(value) = read_json(entry.path()) { i18n[stem] = value; }
                 }
             }
+            // M4 能力缝声明（§3.2）：合法条目透出；非法/未知缝给原因
+            let (provides_entries, provides_issue) = crate::seams::parse_provides_lenient(&plugin.manifest);
+            let provides_payload = json!({
+                "entries": provides_entries.iter().map(|entry| entry.to_json()).collect::<Vec<_>>(),
+                "issue": provides_issue,
+            });
             let engines = plugin.manifest.get("engines").cloned().unwrap_or(Value::Null);
             let required = engines.get("blocknotes").and_then(Value::as_str).unwrap_or("");
             let (loadable, reason) = if required.is_empty() {
@@ -127,6 +140,7 @@ impl SiyuanCompat {
                 "css": plugin.manifest.get("css").and_then(Value::as_str).unwrap_or(""),
                 "capabilities": plugin.manifest.get("capabilities").cloned().unwrap_or(json!([])),
                 "engines": engines,
+                "provides": provides_payload,
                 "i18n": i18n,
                 "loadable": loadable,
                 "reason": reason,

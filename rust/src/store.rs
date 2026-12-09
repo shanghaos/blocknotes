@@ -711,6 +711,20 @@ impl NotesStore {
 
     pub fn settings_path(&self) -> PathBuf { self.data_dir.join("settings.json") }
 
+    /// seams 覆盖对象：只收已知缝，值为 "builtin" 或插件名；非法键值丢弃（宁可回落内置）。
+    fn parse_seams(value: Option<&Value>) -> Value {
+        let mut out = serde_json::Map::new();
+        if let Some(object) = value.and_then(Value::as_object) {
+            for (seam, item) in object {
+                if !crate::seams::SEAMS.contains(&seam.as_str()) { continue; }
+                let Some(text) = item.as_str().map(str::trim).filter(|text| !text.is_empty() && text.len() <= 128) else { continue };
+                if text != "builtin" && !regex(crate::siyuan::FILENAME_RE).is_match(text) { continue; }
+                out.insert(seam.clone(), json!(text));
+            }
+        }
+        Value::Object(out)
+    }
+
     pub fn load_settings(&self) -> Result<Value, AppError> {
         let Some(raw) = read_json(self.settings_path()) else { return Ok(default_settings()) };
         let disabled = |key: &str| raw.get(key).and_then(|v| v.get("disabled")).and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>()).unwrap_or_default();
@@ -720,6 +734,9 @@ impl NotesStore {
             "siyuanPlugins": { "disabled": disabled("siyuanPlugins") },
             "dailyNote": { "notebookId": raw.get("dailyNote").and_then(|v| v.get("notebookId")).and_then(Value::as_str).map(|v| v.trim()).filter(|v| !v.is_empty() && v.len() <= 128).unwrap_or("") },
             "bazaar": parse_bazaar(raw.get("bazaar")),
+            // M4 能力缝覆盖（§3.2）：偏好随设置同步；信任不跨设备，指向的插件在新设备
+            // 停在 awaiting_trust 时不满足候选条件，resolve 自动回落内置
+            "seams": Self::parse_seams(raw.get("seams")),
             "sync": parse_sync(raw.get("sync").unwrap_or(&Value::Null))?,
             // 旧版内核飞书采集的设置原样透传（services::migrate_legacy_collector 在启动期
             // 把它搬进插件私有存储并删除此键；迁移后这里恒为空对象）
@@ -815,6 +832,24 @@ impl NotesStore {
                     clean.push(json!({ "label": truncate_chars(label.trim(), 64), "url": truncate_chars(url.trim(), 512) }));
                 }
                 self.settings["bazaar"]["sources"] = Value::Array(clean);
+            }
+            self.write_settings()?;
+        }
+        if let Some(seams) = patch.get("seams") {
+            let obj = seams.as_object().ok_or_else(|| AppError::invalid("settings.seams 必须是对象"))?;
+            for (seam, value) in obj {
+                if !crate::seams::SEAMS.contains(&seam.as_str()) {
+                    return Err(AppError::invalid(format!("settings.seams 含未知缝「{seam}」（合法取值：{}）", crate::seams::SEAMS.join("、"))));
+                }
+                let text = value.as_str().ok_or_else(|| AppError::invalid(format!("settings.seams.{seam} 必须是字符串（\"builtin\" 或插件名）")))?;
+                let trimmed = text.trim();
+                if trimmed.is_empty() || trimmed.len() > 128 {
+                    return Err(AppError::invalid(format!("settings.seams.{seam} 必须是 1-128 字符")));
+                }
+                if trimmed != "builtin" && !regex(crate::siyuan::FILENAME_RE).is_match(trimmed) {
+                    return Err(AppError::invalid(format!("settings.seams.{seam} 不是合法插件名：{trimmed}")));
+                }
+                self.settings["seams"][seam] = json!(trimmed);
             }
             self.write_settings()?;
         }

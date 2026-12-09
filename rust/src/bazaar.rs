@@ -261,6 +261,13 @@ pub struct CatalogServiceInfo {
     pub mcp_tools: bool,
 }
 
+/// 目录条目的行为声明摘要（M4 §3.2）：非内置条目登记了就必须与包内一致。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogProvides {
+    pub seam: String,
+    pub priority: i64,
+}
+
 /// 目录里通过校验的一个条目。
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -270,6 +277,8 @@ pub struct Entry {
     pub package: PackageSpec,
     /// 条目声明的伴生服务摘要；未声明为 None。
     pub service: Option<CatalogServiceInfo>,
+    /// 条目声明的 provides 摘要；未声明为 None（M4 §3.2）。
+    pub provides: Option<Vec<CatalogProvides>>,
     /// 除 package 外的原始字段（展示用，含 displayName / description / author / compat 等）。
     pub raw: Value,
 }
@@ -325,6 +334,33 @@ fn parse_catalog_service(item: &Value, name: &str) -> Result<Option<CatalogServi
     Ok(Some(CatalogServiceInfo { runtime, min_runtime_version, entry, mcp_tools }))
 }
 
+/// 解析目录条目的 provides 摘要（M4 §3.2）：缺失/null 视为未声明；声明了就必须是
+/// 合法条目列表（与包内清单的 parse_provides 同一闭集）。
+fn parse_catalog_provides(item: &Value, name: &str) -> Result<Option<Vec<CatalogProvides>>, String> {
+    let Some(raw) = item.get("provides") else { return Ok(None) };
+    if raw.is_null() { return Ok(None); }
+    let list = raw.as_array().ok_or_else(|| format!("{name}：provides 必须是数组"))?;
+    let mut entries = Vec::new();
+    for entry in list {
+        let (seam, priority) = match entry {
+            Value::String(text) => (text.trim().to_string(), crate::seams::DEFAULT_PRIORITY),
+            Value::Object(_) => {
+                let priority = match entry.get("priority") {
+                    None | Some(Value::Null) => crate::seams::DEFAULT_PRIORITY,
+                    Some(value) => value.as_i64().ok_or_else(|| format!("{name}：provides.priority 必须是整数"))?,
+                };
+                (entry.get("seam").and_then(Value::as_str).unwrap_or("").trim().to_string(), priority)
+            }
+            _ => return Err(format!("{name}：provides 条目必须是字符串或对象")),
+        };
+        if !crate::seams::SEAMS.contains(&seam.as_str()) {
+            return Err(format!("{name}：未知的缝「{seam}」（合法取值：{}）", crate::seams::SEAMS.join("、")));
+        }
+        entries.push(CatalogProvides { seam, priority });
+    }
+    Ok(Some(entries))
+}
+
 fn parse_entry(item: &Value, builtin: bool, base: &Base, root: &Path) -> Result<Entry, String> {
     let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
     let name = text("name");
@@ -337,6 +373,7 @@ fn parse_entry(item: &Value, builtin: bool, base: &Base, root: &Path) -> Result<
     let version = text("version");
     if version.is_empty() || version.len() > 32 { return Err(format!("{name}：version 缺失或过长")); }
     let service = parse_catalog_service(item, &name)?;
+    let provides = parse_catalog_provides(item, &name)?;
     let package = item.get("package").and_then(Value::as_object).ok_or_else(|| format!("{name}：缺少 package"))?;
     let digest = package.get("sha256").and_then(Value::as_str).map(|value| value.trim().to_ascii_lowercase()).filter(|value| is_sha256(value));
     let size = package.get("size").and_then(Value::as_u64);
@@ -381,7 +418,7 @@ fn parse_entry(item: &Value, builtin: bool, base: &Base, root: &Path) -> Result<
         map.insert("kind".into(), json!(kind));
         map.insert("version".into(), json!(version));
     }
-    Ok(Entry { name, version, builtin, package: spec, service, raw })
+    Ok(Entry { name, version, builtin, package: spec, service, provides, raw })
 }
 
 // ---------- 任务 ----------
@@ -1257,6 +1294,9 @@ fn validate_payload(payload: &Path, expected_name: Option<&str>) -> Result<Manif
             ensure_file("css", css)?;
         }
     }
+    // M4 能力缝声明（§3.2）：provides 是闭集、必须带伴生服务——集市侧对未知缝与
+    // 非法声明一律拒收（BAZAAR_PACKAGE）；本地手工放入的没有这道闸，管理页给原因。
+    crate::seams::parse_provides(&value)?;
     let version = version_text(&value);
     let _ = fs::remove_file(root.join(MARKER_FILE));
     let parsed_service = crate::services::parse_service_spec(&value);
@@ -1337,6 +1377,18 @@ pub fn validate_remote_service(manifest: &Manifest, catalog_entry: Option<&Entry
                 };
                 if catalog.runtime != *runtime || catalog.entry != *entry || catalog.mcp_tools != spec.mcp_tools {
                     return Err(AppError::new("BAZAAR_SERVICE_MISMATCH", "目录条目登记的 service 摘要与包内 plugin.json 不一致，已拒绝安装"));
+                }
+                // M4 §3.2：目录条目登记了 provides 摘要就必须与包内一致（BAZAAR_BEHAVIOR_MISMATCH）
+                if let Some(catalog_provides) = item.provides.as_ref() {
+                    let package_provides = crate::seams::parse_provides(&value)
+                        .map_err(|error| AppError::new("BAZAAR_PACKAGE", error.message))?;
+                    let normalized: Vec<crate::seams::ProvidesEntry> = package_provides;
+                    let expected: Vec<crate::seams::ProvidesEntry> = catalog_provides.iter()
+                        .map(|entry| crate::seams::ProvidesEntry { seam: entry.seam.clone(), priority: entry.priority })
+                        .collect();
+                    if normalized != expected {
+                        return Err(AppError::new("BAZAAR_BEHAVIOR_MISMATCH", "目录条目登记的 provides 摘要与包内 plugin.json 不一致，已拒绝安装"));
+                    }
                 }
             }
             Ok(())
@@ -1547,6 +1599,31 @@ mod tests {
     }
 
     /// 构造一个非内置的目录条目（validate_remote_service 的一致性校验用）。
+    #[test]
+    fn catalog_provides_summary_must_match_package() {
+        // 包内声明 provides=["llm"] 且带 service；目录条目登记同样摘要 → 通过
+        let dir = temp_dir("provides-match");
+        fs::write(dir.join("plugin.json"), json!({
+            "name": "p1", "api": "blocknotes",
+            "service": { "runtime": "node", "entry": "svc.mjs" },
+            "provides": ["llm", { "seam": "search", "priority": 10 }],
+        }).to_string().as_bytes()).unwrap();
+        fs::write(dir.join("svc.mjs"), b"export default {};").unwrap();
+        fs::write(dir.join("index.js"), b"export default {};").unwrap();
+        let manifest = validate_payload(&dir, Some("p1")).unwrap();
+        let mut entry = catalog_entry("p1", Some(CatalogServiceInfo { runtime: "node".into(), min_runtime_version: String::new(), entry: "svc.mjs".into(), mcp_tools: false }));
+        entry.provides = Some(vec![CatalogProvides { seam: "llm".into(), priority: 100 }, CatalogProvides { seam: "search".into(), priority: 10 }]);
+        assert!(validate_remote_service(&manifest, Some(&entry)).is_ok());
+        // 目录摘要与包内不一致 → BAZAAR_BEHAVIOR_MISMATCH
+        entry.provides = Some(vec![CatalogProvides { seam: "search".into(), priority: 100 }]);
+        let error = validate_remote_service(&manifest, Some(&entry)).unwrap_err();
+        assert_eq!(error.code, "BAZAAR_BEHAVIOR_MISMATCH");
+        // 未登记 provides 的目录条目不拦（单向校验）
+        entry.provides = None;
+        assert!(validate_remote_service(&manifest, Some(&entry)).is_ok());
+        let _ = fs::remove_dir_all(dir);
+    }
+
     fn catalog_entry(name: &str, service: Option<CatalogServiceInfo>) -> Entry {
         Entry {
             name: name.to_string(),
@@ -1554,6 +1631,7 @@ mod tests {
             builtin: false,
             package: PackageSpec::Url { url: format!("packages/{name}.zip"), sha256: "a".repeat(64), size: None },
             service,
+            provides: None,
             raw: json!({ "name": name }),
         }
     }
