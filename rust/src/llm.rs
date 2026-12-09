@@ -603,6 +603,64 @@ pub async fn discover_provider(store: &Arc<ModelStore>, id: &str) -> Result<Valu
     Ok(json!({ "ok": true, "provider": masked }))
 }
 
+// ---------- llm 缝提供方转发（§3.2/§3.3） ----------
+
+/// 转发 chat 请求到缝提供方（提供方协议即本模块的归一协议，不需要懂厂商差异）。
+/// 连接失败 / 响应头超时返回 Err，由调用方回落内置网关（§3.2 回落规则）。
+pub async fn provider_chat(port: u16, body: &Value) -> Result<reqwest::Response, String> {
+    let bytes = serde_json::to_vec(body).map_err(|error| error.to_string())?;
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("application/json"));
+    crate::services::forward_to_port(port, &axum::http::Method::POST, "/llm/chat", &headers, &bytes)
+        .await.map_err(|error| error.message)
+}
+
+/// 提供方 chat 响应 → 客户端响应：SSE 逐块透传（空闲看门狗 120 秒），否则整体透传。
+/// 提供方应答的错误（含非 2xx 与业务错误 JSON）原样透传——提供方在应答，不回落。
+pub async fn provider_chat_response(name: &str, response: reqwest::Response) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let status = axum::http::StatusCode::from_u16(response.status().as_u16()).unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    let content_type = response.headers().get(axum::http::header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).map(str::to_string).unwrap_or_else(|| "application/json".into());
+    if content_type.trim().to_ascii_lowercase().starts_with("text/event-stream") {
+        return crate::api::stream_response(status, &content_type, crate::api::sse_passthrough(format!("llm 缝提供方 {name}"), response));
+    }
+    let body = response.bytes().await.unwrap_or_default();
+    let mut response = (status, body).into_response();
+    response.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+    if let Ok(value) = axum::http::HeaderValue::from_str(&content_type) {
+        response.headers_mut().insert(axum::http::header::CONTENT_TYPE, value);
+    }
+    response
+}
+
+/// 转发 embed 请求到缝提供方（可选端点）。未实现（404）或失败时由调用方回落内置。
+pub async fn provider_embed(port: u16, body: &Value) -> Result<Value, String> {
+    let response = provider_chat_for(port, "/llm/embed", body).await?;
+    let status = response.status();
+    let raw: Value = response.json().await.map_err(|error| format!("响应不是合法 JSON：{}", error.without_url()))?;
+    if !status.is_success() {
+        let message = raw.get("error").and_then(|error| error.get("message")).and_then(Value::as_str).unwrap_or("提供方 embed 失败");
+        return Err(message.to_string());
+    }
+    Ok(raw)
+}
+
+/// 提供方自报的模型清单（GET /llm/models，可选端点）。失败返回 None，调用方只出内置清单。
+pub async fn provider_models(port: u16) -> Option<Value> {
+    let headers = axum::http::HeaderMap::new();
+    let response = crate::services::forward_to_port(port, &axum::http::Method::GET, "/llm/models", &headers, &[]).await.ok()?;
+    if !response.status().is_success() { return None; }
+    response.json::<Value>().await.ok()
+}
+
+async fn provider_chat_for(port: u16, path: &str, body: &Value) -> Result<reqwest::Response, String> {
+    let bytes = serde_json::to_vec(body).map_err(|error| error.to_string())?;
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("application/json"));
+    crate::services::forward_to_port(port, &axum::http::Method::POST, path, &headers, &bytes)
+        .await.map_err(|error| error.message)
+}
+
 // 供 llm.rs 测试与网关使用的公开小工具
 pub use wire::ChatParams;
 

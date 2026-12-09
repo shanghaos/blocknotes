@@ -835,7 +835,7 @@ async fn proxy_to_service(state: &SharedState, method: &Method, uri: &Uri, parts
 
 /// 流式响应外壳（M4 §3.4）：透传状态与 Content-Type，补 no-store 与
 /// `X-Accel-Buffering: no`（有反向代理时不缓冲）；不透传 Content-Length/Content-Encoding。
-fn stream_response(status: StatusCode, content_type: &str, body: axum::body::Body) -> Response {
+pub(crate) fn stream_response(status: StatusCode, content_type: &str, body: axum::body::Body) -> Response {
     let mut response = Response::new(body);
     *response.status_mut() = status;
     if let Ok(value) = header::HeaderValue::from_str(content_type) {
@@ -855,7 +855,7 @@ const SERVICE_STREAM_IDLE_SECS: u64 = 120;
 /// 上游 SSE 逐块透传（M4 §3.4）：每块之间最多等 120 秒，超时或上游读错误时补一帧
 /// `event: error` 再收尾，客户端能区分「正常结束」与「异常中断」。客户端断开时响应
 /// 体被丢弃，上游连接随之关闭，服务以 request.on("close") 感知并取消本轮（§3.7）。
-fn sse_passthrough(name: String, response: reqwest::Response) -> axum::body::Body {
+pub(crate) fn sse_passthrough(name: String, response: reqwest::Response) -> axum::body::Body {
     use futures::StreamExt;
     let idle = std::time::Duration::from_secs(SERVICE_STREAM_IDLE_SECS);
     let prefix = format!("伴生服务「{name}」");
@@ -891,6 +891,13 @@ async fn handle_llm_chat(state: &SharedState, bytes: &Bytes) -> Response {
         Err(error) => return error_response(error),
     };
     let models = state.lock().await.models.clone();
+    // llm 缝：提供方插件接管时先试转发，转发失败回落内置（§3.2 回落规则）
+    if let Some((name, port)) = llm_seam_provider(state).await {
+        if let Ok(response) = crate::llm::provider_chat(port, &body).await {
+            return crate::llm::provider_chat_response(&name, response).await;
+        }
+        tracing::warn!("[llm] 缝提供方「{name}」转发失败，回落内置网关");
+    }
     if body.get("stream").and_then(Value::as_bool).unwrap_or(true) {
         match crate::llm::chat_stream(&models, &body).await {
             Ok(body) => {
@@ -921,10 +928,26 @@ async fn handle_llm_embed(state: &SharedState, bytes: &Bytes) -> Response {
         Err(error) => return error_response(error),
     };
     let models = state.lock().await.models.clone();
+    // llm 缝：提供方实现 /llm/embed 时先试转发（可选端点，未实现或失败回落内置）
+    if let Some((name, port)) = llm_seam_provider(state).await {
+        match crate::llm::provider_embed(port, &body).await {
+            Ok(value) => return json_response(StatusCode::OK, value),
+            Err(error) => tracing::warn!("[llm] 缝提供方「{name}」embed 转发失败，回落内置：{error}"),
+        }
+    }
     match crate::llm::embed(&models, &body).await {
         Ok(value) => json_response(StatusCode::OK, value),
         Err(error) => llm_error_response(error),
     }
+}
+
+/// llm 缝当前指向的提供方（插件名 + 服务端口）；内置或缺省时 None。
+async fn llm_seam_provider(state: &SharedState) -> Option<(String, u16)> {
+    let guard = state.lock().await;
+    let resolved = crate::seams::resolve(&guard, "llm");
+    if resolved.provider == "builtin" || resolved.provider.is_empty() { return None; }
+    let name = resolved.provider;
+    guard.services.proxy_port(&name).map(|port| (name, port))
 }
 
 // ---------- 在途请求门禁（对齐 server.mjs 的 activeApiRequests / spaceMutationInProgress） ----------
@@ -1327,10 +1350,34 @@ async fn dispatch_api(state: &mut AppState, method: &Method, uri: &Uri, path: &s
         }
     }
 
+    // M4 能力缝（§3.2）：全部缝的状态与用户覆盖
+    if parts.get(1).map(String::as_str) == Some("seams") {
+        if parts.len() == 2 && method == Method::GET {
+            return Ok(json_response(StatusCode::OK, crate::seams::seams_payload(state)));
+        }
+        if parts.len() == 3 && method == Method::PUT {
+            let body = json_body(bytes)?;
+            let provider = body.get("provider").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            if provider.is_empty() { return Err(AppError::invalid("provider 必须是 \"builtin\" 或插件名")); }
+            let status = crate::seams::set_override(state, &parts[2], &provider)?;
+            return Ok(json_response(StatusCode::OK, status.to_json()));
+        }
+    }
+
     // M4 模型中心 CRUD（§3.3）：写请求过写锁（dispatch 层已串行化）；读响应恒不含 Key
     if parts.get(1).map(String::as_str) == Some("llm") {
         if path == "/api/llm/models" && method == Method::GET {
-            return Ok(json_response(StatusCode::OK, state.models.overview()));
+            let mut overview = state.models.overview();
+            // llm 缝由提供方插件接管时，合并其自报的模型清单（§3.3 可替换）
+            let resolved = crate::seams::resolve(state, "llm");
+            if resolved.provider != "builtin" {
+                if let Some(port) = state.services.proxy_port(&resolved.provider) {
+                    if let Some(provider_models) = crate::llm::provider_models(port).await {
+                        overview["providerModels"] = json!({ "provider": resolved.provider, "models": provider_models });
+                    }
+                }
+            }
+            return Ok(json_response(StatusCode::OK, overview));
         }
         if parts.len() == 3 && parts[2] == "providers" {
             if method == Method::GET {
