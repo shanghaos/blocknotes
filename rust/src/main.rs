@@ -5,6 +5,7 @@ mod services;
 mod database;
 mod error;
 mod icons;
+mod llm;
 mod lock;
 mod markdown;
 mod mcp;

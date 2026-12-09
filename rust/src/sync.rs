@@ -98,7 +98,7 @@ fn now_iso_from(time: std::time::SystemTime) -> String {
     now_iso_from_ms(time.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0))
 }
 
-fn excluded(rel: &str) -> bool {
+pub(crate) fn excluded(rel: &str) -> bool {
     if rel.contains('\\') || rel.contains("..") { return true; } // 远端清单防穿越：反斜杠/上级段一律拒收
     let segments: Vec<&str> = rel.trim_end_matches('/').split('/').collect();
     if EXCLUDE_DIRS.contains(&segments[0]) { return true; }

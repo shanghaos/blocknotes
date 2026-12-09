@@ -33,6 +33,8 @@ pub(crate) struct AppState {
     pub(crate) services: crate::services::ServiceManager,
     /// 本机伴生服务信任账本（2026-12-08 §3.4）：执行侧指纹信任门
     pub(crate) trust: crate::service_trust::TrustStore,
+    /// M4 模型中心（§3.3）：模型密钥只存这里（根数据目录点前缀文件），消费者拿能力不拿钥匙
+    pub(crate) models: Arc<crate::llm::ModelStore>,
     /// 本进程 HTTP 监听端口：伴生服务回调内核 REST 用（启动时绑定后写入）
     pub(crate) http_port: u16,
     web_dir: PathBuf,
@@ -199,6 +201,7 @@ pub async fn serve(args: Args, data_dir: PathBuf) -> crate::Result<()> {
         bazaar,
         services: crate::services::ServiceManager::default(),
         trust: crate::service_trust::TrustStore::new(&data_dir),
+        models: Arc::new(crate::llm::ModelStore::new(&data_dir)),
         http_port: 0,
     }));
     let host = args.host.unwrap_or_else(|| "127.0.0.1".into());
@@ -604,6 +607,22 @@ async fn handle(State(state): State<SharedState>, req: axum::extract::Request) -
         };
         return proxy_to_service(&state, &method, &uri, &parts, &headers, &bytes).await;
     }
+    // M4 LLM 网关（§3.3）：chat 与 embed 不计入门禁——长连接（流式 SSE / 向量化可达数十秒），
+    // 且只在读取模型配置时短暂拿一次状态锁，不碰 store。
+    if path == "/api/llm/chat" && method == Method::POST {
+        let bytes = match axum::body::to_bytes(body, 64 * 1024 * 1024).await {
+            Ok(bytes) => bytes,
+            Err(error) => return error_response(AppError::new("OPERATION_FAILED", format!("请求体读取失败：{error}"))),
+        };
+        return handle_llm_chat(&state, &bytes).await;
+    }
+    if path == "/api/llm/embed" && method == Method::POST {
+        let bytes = match axum::body::to_bytes(body, 64 * 1024 * 1024).await {
+            Ok(bytes) => bytes,
+            Err(error) => return error_response(AppError::new("OPERATION_FAILED", format!("请求体读取失败：{error}"))),
+        };
+        return handle_llm_embed(&state, &bytes).await;
+    }
     // 门禁与计数先于 body 读取：挂起的请求体也算「在途」，与 server.mjs handleApi 一致。
     let is_health = path == "/api/health" && method == Method::GET;
     let _scope = match enter_api(&parts, &method, is_health).await {
@@ -659,6 +678,22 @@ async fn handle(State(state): State<SharedState>, req: axum::extract::Request) -
     }
     // 集市安装 / 直装 / 刷新含网络 I/O：登记任务后立即回包，任务在锁外跑（见 handle_bazaar_jobs）
     if let Some(response) = handle_bazaar_jobs(&state, &method, &parts, &bytes).await { return response; }
+    // M4 模型中心的连通性测试与模型发现：网络 I/O 不进全局锁等待（同 sync/run），计入门禁（§3.3 表）
+    if parts.len() == 5 && parts[1] == "llm" && parts[2] == "providers" && method == Method::POST {
+        let action = parts[4].as_str();
+        if action == "test" || action == "discover" {
+            let models = state.lock().await.models.clone();
+            let result = if action == "test" {
+                crate::llm::test_provider(&models, &parts[3]).await
+            } else {
+                crate::llm::discover_provider(&models, &parts[3]).await
+            };
+            return match result {
+                Ok(value) => json_response(StatusCode::OK, value),
+                Err(error) => llm_error_response(error),
+            };
+        }
+    }
     if path == "/api/services" && method == Method::GET {
         let list = state.lock().await.services.status();
         return json_response(StatusCode::OK, json!({ "services": list }));
@@ -835,6 +870,61 @@ fn sse_passthrough(name: String, response: reqwest::Response) -> axum::body::Bod
         }
     });
     axum::body::Body::from_stream(stream)
+}
+
+// ---------- LLM 网关（M4 §3.3） ----------
+
+/// 网关错误 Value → HTTP 响应：非流式请求回对应的 HTTP 状态加 error.code。
+fn llm_error_response(error: Value) -> Response {
+    let code = error["error"]["code"].as_str().unwrap_or("LLM_UPSTREAM").to_string();
+    let status = match code.as_str() {
+        "INVALID_INPUT" | "LLM_NOT_CONFIGURED" | "LLM_MODEL_NOT_FOUND" | "LLM_EMBED_UNSUPPORTED" => StatusCode::BAD_REQUEST,
+        _ => StatusCode::BAD_GATEWAY,
+    };
+    json_response(status, error)
+}
+
+/// POST /api/llm/chat：流式（SSE）或非流式（stream:false）。不计门禁（handle 前置分流）。
+async fn handle_llm_chat(state: &SharedState, bytes: &Bytes) -> Response {
+    let body = match json_body(bytes) {
+        Ok(body) => body,
+        Err(error) => return error_response(error),
+    };
+    let models = state.lock().await.models.clone();
+    if body.get("stream").and_then(Value::as_bool).unwrap_or(true) {
+        match crate::llm::chat_stream(&models, &body).await {
+            Ok(body) => {
+                let mut response = Response::new(body);
+                *response.status_mut() = StatusCode::OK;
+                response.headers_mut().insert(header::CONTENT_TYPE, header::HeaderValue::from_static("text/event-stream"));
+                response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+                response.headers_mut().insert(
+                    header::HeaderName::from_static("x-accel-buffering"),
+                    header::HeaderValue::from_static("no"),
+                );
+                response
+            }
+            Err(error) => llm_error_response(error),
+        }
+    } else {
+        match crate::llm::chat_once(&models, &body).await {
+            Ok(value) => json_response(StatusCode::OK, value),
+            Err(error) => llm_error_response(error),
+        }
+    }
+}
+
+/// POST /api/llm/embed：批量向量化。不计门禁（一次可达数十秒）。
+async fn handle_llm_embed(state: &SharedState, bytes: &Bytes) -> Response {
+    let body = match json_body(bytes) {
+        Ok(body) => body,
+        Err(error) => return error_response(error),
+    };
+    let models = state.lock().await.models.clone();
+    match crate::llm::embed(&models, &body).await {
+        Ok(value) => json_response(StatusCode::OK, value),
+        Err(error) => llm_error_response(error),
+    }
 }
 
 // ---------- 在途请求门禁（对齐 server.mjs 的 activeApiRequests / spaceMutationInProgress） ----------
@@ -1237,6 +1327,38 @@ async fn dispatch_api(state: &mut AppState, method: &Method, uri: &Uri, path: &s
         }
     }
 
+    // M4 模型中心 CRUD（§3.3）：写请求过写锁（dispatch 层已串行化）；读响应恒不含 Key
+    if parts.get(1).map(String::as_str) == Some("llm") {
+        if path == "/api/llm/models" && method == Method::GET {
+            return Ok(json_response(StatusCode::OK, state.models.overview()));
+        }
+        if parts.len() == 3 && parts[2] == "providers" {
+            if method == Method::GET {
+                return Ok(json_response(StatusCode::OK, json!({ "providers": state.models.overview()["providers"] })));
+            }
+            if method == Method::POST {
+                let body = json_body(bytes)?;
+                let created = state.models.upsert_provider(&body, None)?;
+                return Ok(json_response(StatusCode::CREATED, created));
+            }
+        }
+        if parts.len() == 4 && parts[2] == "providers" {
+            if method == Method::PATCH {
+                let body = json_body(bytes)?;
+                let updated = state.models.upsert_provider(&body, Some(&parts[3]))?;
+                return Ok(json_response(StatusCode::OK, updated));
+            }
+            if method == Method::DELETE {
+                let result = state.models.delete_provider(&parts[3])?;
+                return Ok(json_response(StatusCode::OK, result));
+            }
+        }
+        if path == "/api/llm/defaults" && method == Method::PUT {
+            let body = json_body(bytes)?;
+            let result = state.models.set_defaults(&body)?;
+            return Ok(json_response(StatusCode::OK, result));
+        }
+    }
     if path == "/api/icons/refresh" && method == Method::POST { return Ok(json_response(StatusCode::OK, state.icons.refresh())); }
     if path == "/api/settings" {
         if method == Method::GET { return Ok(json_response(StatusCode::OK, state.store.get_settings())); }
