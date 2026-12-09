@@ -1,0 +1,30 @@
+/* 聊天面板（M5 §3.7/§3.8）：右栏面板槽位里的内核界面 */
+.agent-pane { display: flex; flex-direction: column; gap: 8px; height: 100%; min-height: 0; padding: 10px 12px; font-size: 13px; }
+.agent-empty { align-items: flex-start; gap: 10px; color: var(--fg-mute); }
+.agent-toolbar { display: flex; gap: 6px; align-items: center; }
+.agent-toolbar .cfg-input { min-width: 0; flex: 1 1 auto; }
+.agent-ref-toggle { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--fg-mute); font-size: 12px; }
+.agent-hint { padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--warn); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.agent-messages { flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-height: 60px; }
+.agent-msg { border-radius: 10px; padding: 8px 10px; max-width: 100%; overflow-wrap: anywhere; }
+.agent-msg.user { background: var(--accent-soft); align-self: flex-end; max-width: 92%; }
+.agent-msg.assistant { background: color-mix(in srgb, var(--fg) 4%, transparent); }
+.agent-msg.streaming::after { content: "▍"; animation: agent-caret 1s steps(1) infinite; }
+@keyframes agent-caret { 50% { opacity: 0; } }
+.agent-md { font-size: 13px; line-height: 1.65; }
+.agent-thinking { margin-bottom: 6px; font-size: 12px; color: var(--fg-mute); }
+.agent-thinking pre { white-space: pre-wrap; max-height: 160px; overflow-y: auto; }
+.agent-tool { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.agent-tool-head { display: flex; width: 100%; gap: 6px; align-items: center; padding: 5px 8px; background: none; border: none; cursor: pointer; font-size: 12px; color: var(--fg); text-align: left; }
+.agent-tool-dot { color: var(--ok, #3aaa7f); font-size: 8px; }
+.agent-tool-dot.err { color: var(--warn); }
+.agent-tool-summary { color: var(--fg-mute); flex: 1 1 auto; }
+.agent-badge { border: 1px solid var(--border); border-radius: 6px; padding: 0 5px; font-size: 11px; color: var(--fg-mute); white-space: nowrap; }
+.agent-doc-link { color: var(--sel, #2f6fd8); cursor: pointer; font-size: 12px; white-space: nowrap; }
+.agent-tool-io { margin: 0; padding: 6px 8px; border-top: 1px solid var(--border); background: color-mix(in srgb, var(--fg) 3%, transparent); font-size: 11px; max-height: 200px; overflow: auto; white-space: pre-wrap; }
+.agent-approval { border: 1px solid var(--warn); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.agent-approval-title { font-size: 12px; }
+.agent-approval-actions { display: flex; gap: 6px; }
+.agent-error { color: var(--warn); font-size: 12px; }
+.agent-input { display: flex; gap: 6px; align-items: flex-end; }
+.agent-input textarea { flex: 1 1 auto; min-height: 44px; max-height: 160px; resize: vertical; }

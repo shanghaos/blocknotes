@@ -20,6 +20,7 @@ import { kindEntryFor, PluginDocKindView } from "./plugin-doc-kind.jsx";
 import { pluginHost, siyuanHost } from "./plugins/host.js";
 import { CommandPalette } from "./command-palette.jsx";
 import "./kernel-contribs.js"; // docKinds/commands 内置条目
+import "./agent/kernel-contribs.js"; // 聊天面板入口与上下文贡献（M5 §3.8）
 import { useI18n } from "./i18n.js";
 
 // 媒体查询状态（手机适配）：跨越断点时驱动顶栏/抽屉切换形态

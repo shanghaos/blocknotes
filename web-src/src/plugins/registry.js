@@ -99,6 +99,11 @@ export const commandsRegistry = createRegistry("commands");
 // 设置页：{ id, label, icon, mount(el) }（M1 接线，设置对话框「插件」分组）
 export const settingsPagesRegistry = createRegistry("settingsPages");
 
+// 上下文贡献（M5 §3.8，第十张表，experimental）：
+// { id, label, order, budgetChars, collect({ app, docId }) → Promise<{ label, text } | null> }
+// 面板发送一轮之前并行跑全部贡献者，按 order 分配预算，总量上限 24k 字符。
+export const agentContextRegistry = createRegistry("agentContext");
+
 // 右栏面板槽位（M4 §3.5，第九张表）：
 // { id, title, icon, order, docScoped, minWidth, maxWidth, component, mount, unmount }
 // component 是 React 组件（props: { app, docId, paneId }）；零构建插件用 mount(el, ctx) / unmount()。

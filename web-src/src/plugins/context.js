@@ -8,7 +8,7 @@ import { getLanguage, subscribeLanguage, t as translate } from "../i18n.js";
 import { llmComplete, llmEmbed, llmModels, llmStream } from "../llm/client.js";
 import { promptSecret } from "../secret-prompt.jsx";
 import {
-  blockMenuRegistry, blockRenderRegistry, commandsRegistry, docKindsRegistry,
+  agentContextRegistry, blockMenuRegistry, blockRenderRegistry, commandsRegistry, docKindsRegistry,
   panesRegistry, paneUi, settingsPagesRegistry, slashRegistry, topbarRegistry,
   DOC_KIND_RE, ENVELOPE_LANG,
 } from "./registry.js";
@@ -214,6 +214,24 @@ export function createPluginContext({ host, entry }) {
       complete: (options) => llmComplete(options),
       stream: (options) => llmStream(options),
       embed: (options) => llmEmbed(options),
+    },
+
+    // ---------- 上下文贡献（M5 §3.8，第十张表，experimental） ----------
+    // 页面内插件给聊天面板贡献上下文（收集，不是拦截）：发送一轮之前并行跑全部
+    // 贡献者，按 order 分配预算。检索插件（§3.9）在这里贡献「相关笔记」。
+    agent: {
+      registerContext: (entry) => {
+        const id = entry?.id;
+        if (!id || typeof id !== "string") throw new Error("registerContext 需要 id（字符串）");
+        if (typeof entry.collect !== "function") throw new Error("registerContext 需要 collect 函数");
+        return agentContextRegistry.register({
+          id,
+          label: entry.label || id,
+          order: Number(entry.order) || 100,
+          budgetChars: Math.min(24000, Math.max(200, Number(entry.budgetChars) || 4000)),
+          collect: entry.collect,
+        });
+      },
     },
 
     // ---------- 编辑层接口（M2，设计 §3.5 / §3.6，experimental） ----------
