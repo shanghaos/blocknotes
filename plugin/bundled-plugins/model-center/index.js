@@ -52,7 +52,10 @@ export default definePlugin({
       id: "model-center",
       label: t("模型中心"),
       icon: "🧠",
-      mount(host) { renderPage(host); },
+      mount(host) {
+        disposed = false; // 设置页可反复挂载/卸载：重挂时复位
+        renderPage(host);
+      },
       unmount(host) {
         disposed = true;
         if (refreshTimer) clearTimeout(refreshTimer);
