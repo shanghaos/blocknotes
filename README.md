@@ -262,6 +262,29 @@ ES module 入口 + `definePlugin`；八张贡献点注册表、docKinds、信封
 - **上下文贡献**（第十张注册表，experimental）：`ctx.agent.registerContext`
   给面板贡献上下文（收集而非拦截）；内核自登记「当前文档」与「协作上下文」。
 
+### 检索缝、扩展目录与插件工坊（M6）
+
+设计见 `docs/2026-12-09-blocknotes-ai-native-harness-m4-m6.zh-CN.md` §3.9–§3.11。
+
+- **检索缝**（§3.9）：`/api/search` 内核只做转发——`search` 缝有提供方就
+  `POST <服务>/search`（10 秒超时），结果标 `provider`；提供方自行降级或转发
+  失败时回落词法并标 `fallback`；`?lexical=1` 强制词法（提供方混合检索用，防自环）。
+  MCP `notes_search` 在内核运行时也走缝（同一降级口径）。
+- **search-vector 参考插件**（入目录、不默认安装，需要嵌入模型）：按块切分带
+  标题路径、暴力余弦（零依赖）、与词法 RRF 混合；拉模式同步（30 秒轮询
+  version 增量）；向量索引是可重建缓存，落插件缓存目录。嵌入未配置时如实降级。
+- **扩展自省目录**（§3.10）：`GET /api/extensions/catalog`——贡献点/事件/缝契约/
+  钩子/能力词表/service 占位符/REST 族单一出处，`?format=markdown` 给提示词
+  （8k token 内）；MCP 工具 `notes_extension_catalog`（可选 section）。防漂移：
+  目录直读内核常量 + 宿主探针 `window.__pluginHost.contextShape()`，运行时
+  对照冒烟（`smoke_extension_catalog`）守两边同步。
+- **插件工坊**（§3.11）：对话造插件——Agent 经 MCP `notes_plugin_draft_write`
+  写草稿（`<空间>/.plugin-studio/drafts/`，路径/扩展名/体积护栏）、聊天面板出
+  预览审批卡（`ui.request kind=plugin.preview`）挂载草稿（`/plugins-dev/` 只读
+  伺服；带 service/hooks 的草稿不提供预览）、满意后安装（`notes_plugin_draft_install`
+  须 `confirm:true`；前端默认停用、伴生服务停在 awaiting_trust）。Agent 没有
+  任何能替用户批准的工具或端点。
+
 - **伴生服务缓存目录**：`<空间>/.plugin-cache/<插件名>/`，内核拉起服务前创建，经环境变量
   `BLOCKNOTES_CACHE_DIR` 与占位符 `{cache_dir}` 取得；卸载插件时一并删除。不进同步（点前缀）、
   不进快照与迁移（白名单未列入）。约束：缓存不得写进插件目录——信任指纹按插件目录内容算，
@@ -661,6 +684,12 @@ node smoke/smoke_llm.mjs            # 54 项：LLM 网关与 llm 缝——双协
                                     #        真实 Agent 链路（读笔记→写笔记→docs.changed→审批卡 allow→完成）
 node smoke/smoke_agent.mjs          # 29 项：Agent 插件协议——脚本化夹具 Agent 验证会话/轮次/审批/SSE snapshot 语义/取消幂等，
                                     #        无头 Edge 面板接线与停用回落（§3.7 契约由此守住）
+node smoke/smoke_extension_catalog.mjs # 16 项：扩展自省目录——REST/markdown/MCP 三形态 + 无头 Edge 运行时对照
+                                       #        （注册表名/事件名/ctx 命名空间与目录逐一相等，防漂移验收）
+node smoke/smoke_search_seam.mjs    # 19 项：检索缝——夹具嵌入上游 + 真实 search-vector 全链路（索引/语义近邻/
+                                    #        RRF 标注/lexical 旁路/嵌入未配置降级/停用回落/MCP 吃缝）
+node smoke/smoke_plugin_studio.mjs  # 29 项：插件工坊——草稿校验/预览伺服/无头 Edge（批准后信封块出现/语法错误回显/
+                                    #        安装停用/带 service 装完冻结 awaiting_trust）/MCP 写装与 confirm 门槛
 node smoke/smoke_model_center.mjs   # 15 项：模型中心插件 UI 冒烟——提供方卡片、厂商目录预填、模型发现、连通性测试、
                                     #        密钥弹窗（内核渲染）、停用插件后网关照常可用（无头 Edge）
 ```

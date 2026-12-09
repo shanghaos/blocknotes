@@ -772,7 +772,7 @@ M4 → M5 → M6。每项拆成独立可发布的提交，主题行格式 `type(
 | `smoke_llm.mjs` | — | | | |
 | `smoke_model_center.mjs` | — | | | |
 | `smoke_agent.mjs` | — | | | |
-| `smoke_extension_catalog.mjs`、`smoke_search_seam.mjs`、`smoke_plugin_studio.mjs` | — | | | —（M6） |
+| `smoke_extension_catalog.mjs`、`smoke_search_seam.mjs`、`smoke_plugin_studio.mjs` | — | | | 16 / 19 / 29 |
 | `smoke_plugin_service.mjs` | 104 | | | 114 |
 | `smoke_native_plugin.mjs` | 35 | | | 43 |
 | `smoke.mjs` | 216 | | | |
@@ -781,9 +781,11 @@ M4 → M5 → M6。每项拆成独立可发布的提交，主题行格式 `type(
 | `smoke_plugin_doc_kind.mjs` / `smoke_plugin_block.mjs` / `smoke_host_bare.mjs` | 33 / 27 / 5 | | | |
 | `smoke_siyuan.mjs` / `smoke_database.mjs` | 56 / 27 | | | |
 | feishu-collector 服务单测 | 20 | | | 24 |
-| search-vector 服务单测 | — | | | —（M6） |
+| search-vector 服务单测 | — | | | —（参考插件以内嵌探针冒烟覆盖：smoke_search_seam 19 项走真实服务） |
 
 > **落地记录（2026-12-09，M5 全部完成）**：5.1–5.7 全绿——`cargo test` 122 通过（M4 后 106 + M5 新增 16）；`smoke_agent` 29（协议冒烟+面板）、`smoke_llm` 54（新增 R12 真实 Agent 链路）、`smoke_native_plugin` 43 回归全绿。提交链：`937cabb`（invoke 抽取）→ hooks 总线 → `{kernel_exe}`/无界面插件 → agent-serve 核心 → 外部 MCP 注册表 → 内置 agent 插件与补装（合并了计划的 5.5 与 5.7 前半，校验与补装在 bazaar.rs 交织）→ agent 声明展示 → 聊天面板与第十张表 → 验收冒烟。偏差：① 循环文件名 `turn.rs` 替代 `loop.rs`（loop 是 Rust 关键字）；② 协议客户端的 SSE 未做 Last-Event-ID 断点续传——重连语义本就是 snapshot 覆盖（§3.7 自身的设计），Last-Event-ID 仅作为事件 id 透传；③ `templates/agent-service/` Node 骨架未做（内置 agent-serve 即参考实现，第三方起步协议文档足够，骨架延后到有第一个第三方需求时）；④ agent 路由初版误用 axum 0.7 的 `:id` 语法导致服务卡 starting，验收冒烟抓到后当场修复；⑤ 集市 agent 条目不能带 service 摘要（目录摘要闭集只认 node/python），内置条目本就不需要。
+
+> **落地记录（2026-12-09，M6 全部完成）**：6.1–6.3 全绿——`cargo test` 126 通过（M5 后 122 + studio 新增 4）；冒烟：`smoke_extension_catalog` 16、`smoke_search_seam` 19、`smoke_plugin_studio` 29（均新），全量回归 `smoke` 216、`smoke_bazaar` 110、`smoke_bazaar_ui` 39（S1 适配默认插件非空）、`smoke_webdav` 38、`smoke_siyuan` 56、`smoke_spaces` 45、`smoke_snapshots` 17、`smoke_native_plugin` 43、`smoke_homepage` 21、`smoke_database` 27、`smoke_siyuan_migrate` 25、`smoke_plugin_doc_kind` 33、`smoke_plugin_block` 27、`smoke_merge` 21、`smoke_tab_menu` 15、`smoke_node` 23、`smoke_daily_note` 14、`smoke_llm` 54、`smoke_agent` 29、`smoke_model_center` 15、`smoke_plugin_service` 114、采集服务单测 24。提交链：extcatalog → 检索缝+search-vector → 插件工坊 → 全量回归与文档。偏差与顺带修复：① **检索缝转发死锁**——转发原在 dispatch_api 的状态写锁内，提供方混合检索回调内核（词法旁路与 embed）自锁循环；移到锁前短锁段（LLM 网关/反代同款锁纪律），冒烟对比直连 4ms / 经内核 10 秒超时定位；② **embed 端点缺陷**——`send_vendor` 恒发 `/chat/completions`，嵌入请求 404（M4.3 的 embed 路径从未被真实验证过）；`wire::embed_endpoint` 分流修复；③ 检索转发超时 3 秒在冷缓存下不够，提到 10 秒；④ `/api/search` 统一标 `provider`（词法时 `builtin`），回落标 `fallback`；⑤ MCP 工具 30→31（`notes_extension_catalog`）；⑥ 根版本 0.4.0 → 0.5.0（M6 口径）；⑦ `templates/agent-service/` 与 M6 的 Profile/主题（决策 11 可裁项）未做——Profile/主题按决策裁掉，agent-service 模板延后（同 M5 偏差 ③）。
 
 ### 每期交付后的文档同步
 
