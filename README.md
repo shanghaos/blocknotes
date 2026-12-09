@@ -181,8 +181,8 @@ ES module 入口 + `definePlugin`；八张贡献点注册表、docKinds、信封
 
 - **声明**：原生插件清单加 `service` 字段——
   `{ "command": "node", "args": ["{plugin_dir}/service/index.mjs", "--port", "{port}"], "health": "/health", "readyTimeoutMs": 15000 }`。
-  占位符 `{port}`（内核分配的本机空闲端口）、`{kernel_port}`、`{kernel_pid}`、`{data_dir}`、`{plugin_dir}`、`{plugin_name}`；
-  同名环境变量（`BLOCKNOTES_*`）一并注入。运行时由用户环境提供（如 Node.js ≥ 22），包内不捆绑二进制。
+  占位符 `{port}`（内核分配的本机空闲端口）、`{kernel_port}`、`{kernel_pid}`、`{data_dir}`、`{plugin_dir}`、`{plugin_name}`、
+  `{cache_dir}`（缓存目录，见下）；同名环境变量（`BLOCKNOTES_*`）一并注入。运行时由用户环境提供（如 Node.js ≥ 22），包内不捆绑二进制。
 - **生命周期**（`rust/src/services.rs`）：插件启用且声明 `service` 时内核为当前空间拉起一个服务进程，
   轮询 `GET /health` 直到就绪（超时置 error 并重试）；进程退出自动退避重启；停用、卸载、切换空间（`data_dir`
   变化）时停掉旧进程、按新空间重启。服务侧应监视 `kernel_pid`（父进程消失即自杀退出，避免孤儿进程）。
@@ -190,8 +190,10 @@ ES module 入口 + `definePlugin`；八张贡献点注册表、docKinds、信封
   或重启内核才起来（界面表现为反代 503「伴生服务未运行」），已跑的服务则继续用替换前加载的旧代码。
 - **反代**：`/api/plugins/<名>/api/*` 转发到 `127.0.0.1:<服务端口>/*`（方法/路径/查询串/请求体透传；
   服务未运行回 503 带原因）。`GET /api/services` 看运行状态，`POST /api/services/reconcile` 手动对齐。
-- **护栏**：集市（远端包）声明 `service` 一律拒收——伴生服务只随应用内置（`plugin/bundled-plugins/`）分发，
-  这是对「插件是纯前端资源」护栏与伴生服务冲突的裁决（设计 §3.8）。
+- **护栏**：集市（远端包）声明 `service` 必须同时由目录条目登记 service 摘要（runtime / entry / mcpTools），
+  两者不一致拒装（`BAZAAR_SERVICE_MISMATCH`）；登记了 `provides` 行为声明的条目同样要与包内一致
+  （`BAZAAR_BEHAVIOR_MISMATCH`，M4 §3.2）。伴生服务装完冻结在本机待批准（T1/T2），审查批准后才运行——
+  拉起、反代与信任闸门见 2026-12-08 信任模型。
 - **MCP 工具聚合**：清单 `service` 加 `"mcpTools": true` 且服务实现 `GET /mcp/tools`（返回
   `{ tools: [{ name, description, inputSchema, readOnly }] }`）与 `POST /mcp/call`（体
   `{ name, arguments }`，2xx 即结果、非 2xx 取 `error.message` 转工具错误），`blocknotes mcp`
@@ -204,9 +206,38 @@ ES module 入口 + `definePlugin`；八张贡献点注册表、docKinds、信封
 - **首例**：`plugin/bundled-plugins/feishu-collector/`（飞书公众号采集，原内核功能外置）——Node 伴生服务自实现
   飞书长连接协议（零 npm 依赖），设置页为原生方言 React 岛；配置与去重记录存插件私有存储
   `siyuan-storage/petal/feishu-collector/`（快照/迁移自动覆盖）。旧版内核设置（`settings.feishuCollector`
-  与 `<dataDir>/feishu-collector/dedup.json`）在启动/挂载空间时一次性自动迁移。服务单测：
+  与 `<dataDir>/feishu-collector/dedup.json`）在启动/挂载空间时一次性自动迁移。M4 起（v0.2.0）模型摘要
+  改走内核 LLM 网关（`summary.model` 绑定模型中心，密钥不出内核；旧 llm 直连配置在服务启动时一次性
+  导入内核模型中心「飞书采集（迁移）」，旧内核回退直连）。服务单测：
   `node --test plugin/bundled-plugins/feishu-collector/service/*.test.mjs`；端到端：
   `node smoke/smoke_plugin_service.mjs`。
+
+### 能力缝、模型中心与缓存目录（M4）
+
+设计见 `docs/2026-12-09-blocknotes-ai-native-harness-m4-m6.zh-CN.md` §3.2–§3.4、§3.13。
+
+- **流式反代**：伴生服务反代对上游 `Content-Type: text/event-stream` 的响应逐块透传
+  （120 秒空闲看门狗，超时以一帧 `event: error` 结束），其余响应维持整体读完（30 秒头超时）。
+  反代与 `POST /api/llm/chat|complete|embed` 不计在途请求门禁——切空间与建快照不必等长连接清零。
+- **能力缝（SeamRegistry）**：内核或伴生服务要消费的能力（`llm`/`agent`/`search` 闭集）由声明
+  `provides` 的伴生服务提供方实现（必须同时声明 `service` 且 `api: "blocknotes"`）。选择规则每次现算：
+  用户覆盖 → 候选（已安装+已启用+engines 满足+服务 running）按 `(priority, 插件名)` 取第一个 → 内置缺省
+  （llm/search 有，agent 无）。提供方停用/崩溃/冻结，下一次请求即回落内置，进行中的流不中断。
+  `GET /api/seams` 看全部缝的提供方与候选，`PUT /api/seams/:seam { provider }` 写覆盖
+  （存 `settings.seams`，随设置同步；信任不跨设备，新设备自动回落）。覆盖指向的插件不可用时
+  如实显示回落原因。插件管理页「能力提供方」一节可视化切换；`provides` 行为声明进 T1 安装确认与
+  待批准审批弹窗。
+- **模型中心与 LLM 网关**：密钥只存在于内核（`.blocknotes-models.json`，点前缀不进同步；
+  读响应恒掩码）。`/api/llm/models`、`/api/llm/providers`（CRUD，PATCH 合并语义）、
+  `POST /api/llm/chat`（OpenAI/Anthropic 双协议归一 SSE 或非流式）、`POST /api/llm/embed`、
+  `POST /api/llm/complete`（非流式单次补全，供伴生服务消费）、`POST /api/llm/providers/:id/test|discover`。
+  界面是内置插件 `model-center`（设置页页签：提供方卡片、厂商目录预填、模型发现、连通性测试、
+  密钥录入走内核渲染的弹窗）；页面内插件经 `ctx.llm.*` 消费「能力」而不是「钥匙」。
+  llm 缝被提供方插件接管时，`/api/llm/models` 合并提供方自报清单（`providerModels`）。
+- **伴生服务缓存目录**：`<空间>/.plugin-cache/<插件名>/`，内核拉起服务前创建，经环境变量
+  `BLOCKNOTES_CACHE_DIR` 与占位符 `{cache_dir}` 取得；卸载插件时一并删除。不进同步（点前缀）、
+  不进快照与迁移（白名单未列入）。约束：缓存不得写进插件目录——信任指纹按插件目录内容算，
+  写一下就会让服务冻结。适用场景：向量索引、嵌入式引擎的库文件等可重建数据。
 
 ### 插件市场
 
@@ -568,14 +599,15 @@ node smoke/smoke_snapshots_ui.mjs  # 12 项：数据快照真实浏览器冒烟 
 node smoke/smoke_node.mjs          # 23 项：Node 回退实现的对齐冒烟（解析缓存、恢复占用与中断收敛、在途门禁、同步超时）
 node smoke/smoke_webdav.mjs        # 38 项：WebDAV 认证 / 编码 / 双设备同步冒烟，含同步不阻塞请求、并发改动保全与读超时
 node smoke/smoke_siyuan.mjs        # 56 项：思源兼容层冒烟
-node smoke/smoke_bazaar.mjs        # 108 项：插件市场 HTTP 冒烟（回环夹具扮演集市与 GitHub / Gitea / Gitea 接口，含索引签名三态与多平台直装、源切换；BLOCKNOTES_BAZAAR_LIVE=1 追加真实 GitHub 下载）
+node smoke/smoke_bazaar.mjs        # 110 项：插件市场 HTTP 冒烟（回环夹具扮演集市与 GitHub / Gitea / Gitea 接口，含索引签名三态与多平台直装、源切换、provides 声明校验；BLOCKNOTES_BAZAAR_LIVE=1 追加真实 GitHub 下载）
 node smoke/smoke_bazaar_ui.mjs     # 39 项：插件市场真实浏览器冒烟——安装确认、进度取消、卸载、仓库直装（无头 Edge）
 node smoke/smoke_host_bare.mjs     # 5 项：不合规思源插件只显示为加载失败，界面不崩（无头 Edge）
 node smoke/smoke_spaces.mjs        # 45 项：空间创建 / 切换 / 迁移 / 删除 / MCP 跟随
 node smoke/smoke_homepage.mjs      # 21 项：「首页」原生插件 UI 冒烟：dock 入口、面板区块、搜索与跳转（无头 Edge）
 node smoke/smoke_siyuan_migrate.mjs # 25 项：「思源迁移」原生插件冒烟：mock 思源内核、迁移落库与二轮原位更新（无头 Edge）
-node smoke/smoke_native_plugin.mjs  # 35 项：原生插件端到端——加载与 React 岛、私有存储、命令面板与热键、设置页、
-                                    #         启停、空间切换重载、engines 门槛、静态伺服、replaceDocBlocks（无头 Edge）
+node smoke/smoke_native_plugin.mjs  # 43 项：原生插件端到端——加载与 React 岛、私有存储、命令面板与热键、设置页、
+                                    #         右栏面板槽位（docScoped、停用自动关闭）、启停、空间切换重载、engines 门槛、
+                                    #         静态伺服、replaceDocBlocks（无头 Edge）
 node smoke/smoke_plugin_block.mjs   # 27 项：信封块端到端——两份解析器往返、渲染写回、斜杠插入、降级占位、
                                     #         启动竞态（插件晚于文档就绪时占位自动恢复）、MCP 读写（无头 Edge）
 node smoke/smoke_plugin_doc_kind.mjs # 33 项：插件文档类型——kind 归一保留、sidecar 乐观锁、检索投影、页面分发、
@@ -590,10 +622,16 @@ node smoke/smoke_ui.mjs            # 184 项：无头 Edge UI 冒烟 + 截图（
 node smoke/smoke_database.mjs      # 27 项：多维表格 REST/MCP、公式/关联/汇总、筛选分组、Markdown 往返与 db: 嵌入
 node smoke/smoke_daily_note.mjs    # 14 项：每日笔记——存储笔记本配置与落点解析顺序
 node smoke/smoke_tab_menu.mjs      # 15 项：页签右键菜单——关闭左/右/其他、固定与 preview 转正、插件页签（无头 Edge）
-node --test plugin/bundled-plugins/feishu-collector/service/*.test.mjs  # 20 项：飞书采集伴生服务协议与 MCP 工具面单测
-node smoke/smoke_plugin_service.mjs # 56 项：M3 伴生服务端到端——内置 feishu-collector 拉起与反代配置读写、
-                                    #        夹具服务启停与占位符透传、engines 门槛、空间切换重启、旧版飞书采集迁移、
-                                    #        MCP 工具聚合（清单增减、多提供方路由、停用与内核退出的如实降级）
+node --test plugin/bundled-plugins/feishu-collector/service/*.test.mjs  # 24 项：飞书采集伴生服务协议与 MCP 工具面、
+                                    #        summary 配置合并、llm→网关一次性迁移（幂等/旧内核不迁移）、摘要编排单测
+node smoke/smoke_plugin_service.mjs # 114 项：M3/M4 伴生服务端到端——内置 feishu-collector 拉起与反代配置读写、
+                                    #        夹具服务启停与占位符/缓存目录透传、流式反代（SSE 逐块透传、流中建快照
+                                    #        不被门禁拒、停用即断、慢 JSON 仍非流式）、engines 门槛、空间切换重启、
+                                    #        旧版飞书采集迁移、MCP 工具聚合（清单增减、多提供方路由、停用与内核退出的如实降级）
+node smoke/smoke_llm.mjs            # 41 项：LLM 网关与 llm 缝——双协议夹具上游回放 SSE、事件序列/首增量/工具调用/取消、
+                                    #        非流式与 /api/llm/complete、未配置错误码、掩码兜底、缝提供方替换与停用回落
+node smoke/smoke_model_center.mjs   # 15 项：模型中心插件 UI 冒烟——提供方卡片、厂商目录预填、模型发现、连通性测试、
+                                    #        密钥弹窗（内核渲染）、停用插件后网关照常可用（无头 Edge）
 ```
 
 冒烟脚本只启动二进制：默认取 `bin/blocknotes(.exe)`，`BLOCKNOTES_RUST_BIN=<路径>` 可指向别的构建
