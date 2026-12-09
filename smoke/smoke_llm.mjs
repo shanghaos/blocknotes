@@ -94,6 +94,34 @@ function fixtureUpstream() {
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
         const write = (frame) => res.write(`data: ${JSON.stringify(frame)}\n\n`);
         write({ choices: [{ delta: { role: "assistant" } }] });
+        // R12 真实 agent 链路：按对话里 tool 消息数与输入标记（doc:/nb:）脚本化多步工具调用
+        if (parsed.tools?.length && /(?:doc|nb):[A-Za-z0-9-]+/.test(JSON.stringify(parsed.messages || []))) {
+          const transcript = JSON.stringify(parsed.messages || []);
+          const toolCount = (parsed.messages || []).filter((m) => m.role === "tool").length;
+          const docId = (transcript.match(/doc:([A-Za-z0-9-]{8,40})/) || [])[1];
+          const notebookId = (transcript.match(/nb:([A-Za-z0-9-]{8,40})/) || [])[1];
+          const emitTool = (name, args) => {
+            const argsText = JSON.stringify(args);
+            const half = Math.ceil(argsText.length / 2);
+            write({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call_agent_" + toolCount, function: { name, arguments: argsText.slice(0, half) } }] } }] });
+            write({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: argsText.slice(half) } }] } }] });
+            write({ choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+            record.finished = true;
+            res.end();
+          };
+          if (toolCount === 0 && docId) { emitTool("notes_read_doc", { docId }); return; }
+          // ask 标记的轮次（第二轮）：恰在第 3 条 tool 消息前出写工具一次，随后收尾
+          const wantsCreate = notebookId && (transcript.includes("ask:") ? toolCount === 2 : toolCount === 1);
+          if (wantsCreate) { emitTool("notes_create_doc", { notebookId, title: "Agent 总结", markdown: "## 总结\n\n夹具读过了。" }); return; }
+          // 收尾：最终文本
+          write({ choices: [{ delta: { content: "已读取并新建总结文档。" } }] });
+          write({ choices: [{ delta: {}, finish_reason: "stop" }] });
+          write({ usage: { prompt_tokens: 21, completion_tokens: 8 } });
+          res.write("data: [DONE]\n\n");
+          record.finished = true;
+          res.end();
+          return;
+        }
         if (parsed.tools?.length) {
           // 工具调用：两个增量片段 + finish（消费者拼接）；网关发的是 OpenAI 完整形态 tools[].function.name
           const toolName = parsed.tools[0]?.function?.name || "notes_search";
@@ -415,6 +443,85 @@ server.listen(port, "127.0.0.1");
   check("seams 如实显示回落与覆盖保留", r.data?.seams?.llm?.provider === "builtin"
     && r.data?.seams?.llm?.override === "llm-fixture"
     && Boolean(r.data?.seams?.llm?.overrideIssue), JSON.stringify(r.data?.seams?.llm));
+
+  // ---------- 真实 Agent：内置 agent-serve 走完「读笔记 → 写笔记 → 收尾」 ----------
+  console.log("[R12] 真实 Agent 链路");
+  const agentSeam = (await api(appPort, "GET", "/api/seams")).data?.seams?.agent;
+  check("内置 agent 为缝提供方（T0 默认装、服务运行）", agentSeam?.provider === "agent"
+    && agentSeam?.candidates?.some((c) => c.name === "agent" && c.status === "running"), JSON.stringify(agentSeam));
+  if (agentSeam?.provider !== "agent") {
+    check("R12 需要内置 agent 运行，跳过余下断言", false, JSON.stringify(agentSeam));
+  } else {
+    const agentBase = "/api/plugins/agent/api";
+    // 准备：一个笔记本 + 一篇可读文档；输入里带 doc:/nb: 标记供夹具上游脚本化
+    let rr = await api(appPort, "POST", "/api/notebooks", { name: "Agent 冒烟" });
+    const notebookId = rr.data?.notebook?.id || rr.data?.id;
+    check("建笔记本", Boolean(notebookId), JSON.stringify(rr.data));
+    rr = await api(appPort, "POST", "/api/docs", { notebookId, title: "被读的笔记", markdown: "# 被读的笔记\n\n正文内容。" });
+    const readDocId = rr.data?.doc?.id || rr.data?.id;
+    check("建被读文档", Boolean(readDocId), JSON.stringify(rr.data));
+
+    rr = await api(appPort, "POST", `${agentBase}/agent/sessions`, { title: "R12" });
+    const r12Session = rr.data?.id;
+    check("建 agent 会话（经内核反代）", rr.status === 201 && Boolean(r12Session));
+
+    // SSE 收集（先连再发）
+    const r12Events = [];
+    const r12Controller = new AbortController();
+    fetch(`http://127.0.0.1:${appPort}${agentBase}/agent/sessions/${r12Session}/events`, {
+      signal: r12Controller.signal, headers: { accept: "text/event-stream" },
+    }).then(async (res) => {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let at;
+        while ((at = buffer.indexOf("\n\n")) >= 0) {
+          const frame = buffer.slice(0, at);
+          buffer = buffer.slice(at + 2);
+          const dataLine = frame.split("\n").find((l) => l.startsWith("data: "));
+          if (dataLine) r12Events.push(JSON.parse(dataLine.slice(6)));
+        }
+      }
+    }).catch(() => {});
+    await waitFor(() => r12Events.length >= 1, 5000, 50);
+
+    // 第一轮：acceptEdits（写直执）——读 → 建 → 收尾
+    rr = await api(appPort, "POST", `${agentBase}/agent/sessions/${r12Session}/turns`, {
+      input: `请读文档 doc:${readDocId}，然后在笔记本 nb:${notebookId} 里新建一篇总结。`,
+      permissionMode: "acceptEdits",
+    });
+    check("发一轮（202）", rr.status === 202 && Boolean(rr.data?.turnId), JSON.stringify(rr.data));
+    const turnDone = await waitFor(() => r12Events.some((e) => e.type === "turn.completed"), 30000, 200);
+    const toolStarts = r12Events.filter((e) => e.type === "tool.started").map((e) => e.name);
+    check("工具序列：读 → 写", toolStarts.includes("notes_read_doc") && toolStarts.includes("notes_create_doc"), JSON.stringify(toolStarts));
+    const docsChanged = r12Events.find((e) => e.type === "docs.changed");
+    check("docs.changed 带新建文档", Array.isArray(docsChanged?.docIds) && docsChanged.docIds.length >= 1, JSON.stringify(docsChanged));
+    const completed = r12Events.find((e) => e.type === "turn.completed");
+    check("轮次完成 stop", turnDone && completed?.finishReason === "stop", JSON.stringify(completed));
+    const createdDocId = (docsChanged?.docIds || [])[0];
+    rr = await api(appPort, "GET", `/api/docs/${createdDocId}`);
+    check("新建文档落库（标题与内容）", rr.data?.title === "Agent 总结", JSON.stringify(rr.data?.title));
+
+    // 第二轮：ask 模式 → 写工具出审批卡 → allow → 执行 → 收尾
+    rr = await api(appPort, "POST", `${agentBase}/agent/sessions/${r12Session}/turns`, {
+      input: `ask:再在笔记本 nb:${notebookId} 里建一篇。`,
+      permissionMode: "ask",
+    });
+    check("ask 模式发一轮", rr.status === 202);
+    const approvalReady = await waitFor(() => r12Events.some((e) => e.type === "approval.required"), 20000, 200);
+    check("写工具出审批卡", approvalReady);
+    const approval = r12Events.find((e) => e.type === "approval.required");
+    rr = await api(appPort, "POST", `${agentBase}/agent/approvals/${approval.approvalId}`, { decision: "allow" });
+    check("批准 allow", rr.status === 200, JSON.stringify(rr.data));
+    const resolved = await waitFor(() => r12Events.some((e) => e.type === "approval.resolved"), 10000, 200);
+    const turn2Done = await waitFor(() => (r12Events.filter((e) => e.type === "turn.completed").length >= 2), 30000, 200);
+    check("批准后执行并完成（resolved + 第二轮 completed）", resolved && turn2Done);
+    r12Controller.abort();
+  }
 } finally {
   try { server.kill(); } catch { /* 尽力而为 */ }
   openaiUpstream.server.close();

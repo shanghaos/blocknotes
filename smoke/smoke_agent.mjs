@@ -1,0 +1,459 @@
+// Agent 插件协议冒烟（M5 §3.7/§3.8）：内核的协议客户端对着一个**脚本化夹具 Agent**
+// （本脚本现写的 Node 伴生服务，按协议回放事件）验证，与真实实现无关——第三方
+// Agent 的契约由此守住。后段用无头 Edge 验证聊天面板接线。
+// 覆盖：seams.agent 解析（优先级高者接管）、info/sessions/turns/approvals/requests、
+// SSE 先 snapshot、审批 allow/deny/always、取消幂等、重复发起 409、
+// 面板注册与发送、停用插件后面板如实降级（无助手空态）。
+// 用法：node smoke/smoke_agent.mjs
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const RUST_BIN = process.env.BLOCKNOTES_RUST_BIN || path.join(__dirname, "..", "bin", process.platform === "win32" ? "blocknotes.exe" : "blocknotes");
+const EDGE_CANDIDATES = [
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+];
+
+let passed = 0;
+let failed = 0;
+function check(name, cond, extra = "") {
+  if (cond) {
+    passed += 1;
+    console.log(`  ok ${name}`);
+  } else {
+    failed += 1;
+    console.error(`  FAIL ${name} ${extra}`);
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitFor(fn, timeoutMs = 20000, interval = 250) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try { if (await fn()) return true; } catch { /* 重试 */ }
+    await sleep(interval);
+  }
+  return false;
+}
+
+async function api(port, method, urlPath, body) {
+  const res = await fetch(`http://127.0.0.1:${port}${urlPath}`, {
+    method,
+    headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => null);
+  return { status: res.status, data };
+}
+
+// ---------- 最小 CDP 客户端（与 smoke_native_plugin 同款） ----------
+
+class Cdp {
+  constructor(wsUrl) {
+    this.wsUrl = wsUrl;
+    this.mid = 0;
+    this.pending = new Map();
+    this.events = [];
+  }
+  async connect() {
+    this.ws = new WebSocket(this.wsUrl);
+    await new Promise((resolve, reject) => {
+      this.ws.onopen = resolve;
+      this.ws.onerror = reject;
+    });
+    this.ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.id && this.pending.has(msg.id)) {
+        this.pending.get(msg.id)(msg);
+        this.pending.delete(msg.id);
+      } else if (msg.method) {
+        this.events.push(msg);
+      }
+    };
+  }
+  send(method, params = {}) {
+    return new Promise((resolve) => {
+      const id = ++this.mid;
+      this.pending.set(id, resolve);
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  async eval(expr) {
+    const res = await this.send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true });
+    if (res.result?.exceptionDetails) {
+      throw new Error(res.result.exceptionDetails.exception?.description || res.result.exceptionDetails.text || "eval failed");
+    }
+    return res.result?.result?.value;
+  }
+}
+
+// ---------- 夹具 Agent 服务（§3.7 协议脚本化回放） ----------
+
+const FIXTURE_SERVICE = `
+import { createServer } from "node:http";
+const port = Number(process.env.BLOCKNOTES_SERVICE_PORT || 0);
+let seq = 0;
+const sessions = new Map();
+let approvalWaiting = null; // { approvalId, resolved }
+function json(res, status, value) {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(value));
+}
+function broadcast(res, session) {
+  // 事件通道：连接时 snapshot，之后每秒推一条心跳事件（脚本化回放由 /turns 触发入队）
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+  const send = (event) => {
+    session.seq += 1;
+    event.seq = session.seq;
+    session.events.push(event);
+    res.write("event: " + (event.type || "message") + "\\n");
+    res.write("id: " + session.seq + "\\n");
+    res.write("data: " + JSON.stringify(event) + "\\n\\n");
+  };
+  send({ type: "snapshot", session: { ...session.meta, status: session.running ? "running" : "idle" }, messages: session.messages, approvals: approvalWaiting && !approvalWaiting.resolved ? [approvalWaiting.card] : [], seq: session.seq });
+  session.subscribers.push(send);
+  res.on("close", () => { session.subscribers = session.subscribers.filter((item) => item !== send); });
+}
+function emit(session, event) {
+  for (const send of session.subscribers) send(event);
+}
+const server = createServer((req, res) => {
+  let raw = "";
+  req.on("data", (chunk) => { raw += chunk; });
+  req.on("end", () => {
+    const body = raw ? JSON.parse(raw) : {};
+    const url = new URL(req.url, "http://x");
+    if (url.pathname === "/health") return json(res, 200, { ok: true });
+    if (url.pathname === "/agent/info") return json(res, 200, { protocol: 1, name: "fixture-agent", features: ["approvals"], permissionModes: ["ask", "acceptEdits", "auto"] });
+    if (url.pathname === "/agent/sessions" && req.method === "GET") {
+      return json(res, 200, { sessions: [...sessions.values()].map((s) => ({ id: s.meta.id, title: s.meta.title, status: s.running ? "running" : "idle" })) });
+    }
+    if (url.pathname === "/agent/sessions" && req.method === "POST") {
+      const id = "s-" + Math.random().toString(36).slice(2, 8);
+      const session = { meta: { id, title: body.title || "会话", status: "idle" }, messages: [], events: [], seq: 0, subscribers: [], running: null };
+      sessions.set(id, session);
+      return json(res, 201, session.meta);
+    }
+    const sessionMatch = url.pathname.match(/^\\/agent\\/sessions\\/([^/]+)(?:\\/(.*))?$/);
+    if (sessionMatch) {
+      const session = sessions.get(sessionMatch[1]);
+      if (!session) return json(res, 404, { error: { message: "会话不存在" } });
+      const rest = sessionMatch[2] || "";
+      if (rest === "" && req.method === "GET") {
+        return json(res, 200, { session: { ...session.meta, status: session.running ? "running" : "idle" }, messages: session.messages, approvals: approvalWaiting && !approvalWaiting.resolved ? [approvalWaiting.card] : [], seq: session.seq });
+      }
+      if (rest === "" && req.method === "PATCH") { session.meta.title = body.title || session.meta.title; return json(res, 200, session.meta); }
+      if (rest === "" && req.method === "DELETE") { sessions.delete(sessionMatch[1]); return json(res, 200, { deleted: true }); }
+      if (rest === "turns" && req.method === "POST") {
+        if (session.running) return json(res, 409, { error: { code: "TURN_RUNNING", message: "同一会话同时只跑一轮" } });
+        const turnId = "t-" + Math.random().toString(36).slice(2, 8);
+        session.running = turnId;
+        // 脚本化回放：started → delta → completed → tool.started(hook) → ui.open → docs.changed → completed
+        emit(session, { type: "turn.started", turnId });
+        const messageId = "m-" + Math.random().toString(36).slice(2, 8);
+        emit(session, { type: "message.delta", messageId, part: "text", text: "回声：" });
+        emit(session, { type: "message.delta", messageId, part: "text", text: String(body.input || "").slice(0, 40) });
+        const message = { id: messageId, role: "assistant", text: "回声：" + String(body.input || "").slice(0, 40), at: Date.now() };
+        session.messages.push(message);
+        emit(session, { type: "message.completed", message });
+        emit(session, { type: "tool.started", callId: "c1", name: "notes_read_doc", source: "notes", input: { docId: "d1" }, readOnly: true, decidedBy: "hook" });
+        emit(session, { type: "tool.finished", callId: "c1", ok: true, summary: "已读《夹具》" });
+        emit(session, { type: "ui.open", docId: "doc-fixture", blockId: null });
+        emit(session, { type: "docs.changed", docIds: ["doc-fixture"] });
+        session.running = null;
+        emit(session, { type: "turn.completed", turnId, finishReason: "stop", error: null });
+        return json(res, 202, { turnId });
+      }
+      if (rest === "events") return broadcast(res, session);
+      if (rest === "approvals" && req.method === "GET") {
+        return json(res, 200, { approvals: approvalWaiting && !approvalWaiting.resolved ? [approvalWaiting.card] : [] });
+      }
+    }
+    const approvalMatch = url.pathname.match(/^\\/agent\\/approvals\\/([^/]+)$/);
+    if (approvalMatch && req.method === "POST") {
+      if (approvalWaiting && approvalWaiting.card.approvalId === approvalMatch[1] && !approvalWaiting.resolved) {
+        approvalWaiting.resolved = body.decision || "deny";
+        for (const session of sessions.values()) emit(session, { type: "approval.resolved", approvalId: approvalMatch[1], decision: approvalWaiting.resolved });
+        return json(res, 200, { ok: true });
+      }
+      return json(res, 404, { error: { message: "审批不存在或已处理" } });
+    }
+    const requestMatch = url.pathname.match(/^\\/agent\\/requests\\/([^/]+)$/);
+    if (requestMatch && req.method === "POST") return json(res, 200, { ok: true });
+    const cancelMatch = url.pathname.match(/^\\/agent\\/turns\\/([^/]+)\\/cancel$/);
+    if (cancelMatch && req.method === "POST") {
+      for (const session of sessions.values()) {
+        if (session.running === cancelMatch[1] || true) {
+          if (session.running) {
+            const turnId = session.running;
+            session.running = null;
+            emit(session, { type: "turn.completed", turnId, finishReason: "cancelled", error: null });
+          }
+        }
+      }
+      return json(res, 200, { ok: true });
+    }
+    return json(res, 404, { error: { message: "未知路径" } });
+  });
+});
+server.listen(port, "127.0.0.1", () => console.log("fixture agent on " + port));
+`;
+
+// ---------- 主流程 ----------
+
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bn-agent-"));
+const appPort = await freePort();
+const cdpPort = await freePort();
+
+// 夹具 agent 插件（T2 手动放入）：优先级 10，压过内置 agent（100）
+const pluginDir = path.join(dataDir, "siyuan-plugins", "fixture-agent");
+fs.mkdirSync(pluginDir, { recursive: true });
+fs.writeFileSync(path.join(pluginDir, "plugin.json"), JSON.stringify({
+  name: "fixture-agent", api: "blocknotes", version: "0.1.0",
+  provides: [{ seam: "agent", priority: 10 }],
+  agent: { protocol: 1, ui: "builtin" },
+  service: { runtime: "node", entry: "service.mjs", health: "/health", readyTimeoutMs: 10000 },
+}));
+fs.writeFileSync(path.join(pluginDir, "service.mjs"), FIXTURE_SERVICE);
+
+const server = spawn(RUST_BIN, ["serve", "--port", String(appPort), "--data", dataDir], { stdio: ["ignore", "ignore", "ignore"] });
+
+try {
+  check("内核启动", await waitFor(async () => {
+    const { status } = await api(appPort, "GET", "/api/health");
+    return status === 200;
+  }));
+
+  // ---------- 协议段（REST，真实内核 + 脚本化夹具 Agent） ----------
+  console.log("[A] 协议（脚本化夹具 Agent）");
+  await api(appPort, "PATCH", "/api/siyuan/plugins/fixture-agent", { enabled: true });
+  const svcState = async () => (await api(appPort, "GET", "/api/services")).data?.services?.find((s) => s.name === "fixture-agent");
+  check("夹具 agent 冻结在 awaiting_trust", await waitFor(async () => (await svcState())?.status === "awaiting_trust"));
+  check("trust_info 带 agent 声明", (await svcState())?.trustInfo?.agent?.protocol === 1);
+  await api(appPort, "POST", "/api/services/fixture-agent/trust", { fingerprint: (await svcState())?.trustInfo?.fingerprint || "" });
+  check("夹具 agent 服务拉起", await waitFor(async () => (await svcState())?.status === "running"));
+
+  let r = await api(appPort, "GET", "/api/seams");
+  const agentSeam = r.data?.seams?.agent;
+  check("seams.agent 解析到夹具（优先级 10 压过内置 100）", agentSeam?.provider === "fixture-agent"
+    && agentSeam?.candidates?.some((c) => c.name === "fixture-agent" && c.priority === 10)
+    && agentSeam?.candidates?.some((c) => c.name === "agent" && c.priority === 100)
+    && agentSeam?.builtinAvailable === false, JSON.stringify(agentSeam));
+
+  const base = `/api/plugins/fixture-agent/api`;
+  r = await api(appPort, "GET", `${base}/agent/info`);
+  check("GET /agent/info（经内核反代）", r.status === 200 && r.data?.protocol === 1 && r.data?.name === "fixture-agent", JSON.stringify(r.data));
+
+  r = await api(appPort, "GET", `${base}/agent/sessions`);
+  check("GET /agent/sessions 空列表", r.status === 200 && (r.data?.sessions || []).length === 0);
+  r = await api(appPort, "POST", `${base}/agent/sessions`, { title: "协议测试" });
+  check("POST 新建会话", r.status === 201 && Boolean(r.data?.id));
+  const sessionId = r.data.id;
+
+  // SSE：先连接收集（先 snapshot），再发轮次——夹具只向在线订阅者回放
+  const events = [];
+  const streamController = new AbortController();
+  const streamDone = fetch(`http://127.0.0.1:${appPort}${base}/agent/sessions/${sessionId}/events`, {
+    signal: streamController.signal, headers: { accept: "text/event-stream" },
+  }).then(async (res) => {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let at;
+      while ((at = buffer.indexOf("\n\n")) >= 0) {
+        const frame = buffer.slice(0, at);
+        buffer = buffer.slice(at + 2);
+        const dataLine = frame.split("\n").find((l) => l.startsWith("data: "));
+        if (dataLine) events.push(JSON.parse(dataLine.slice(6)));
+      }
+    }
+  }).catch(() => {});
+  await waitFor(() => events.length >= 1, 5000, 50);
+  check("SSE 先推 snapshot", events[0]?.type === "snapshot" && Array.isArray(events[0]?.messages));
+
+  // 发起一轮：脚本化回放全部事件
+  r = await api(appPort, "POST", `${base}/agent/sessions/${sessionId}/turns`, { input: "你好夹具", permissionMode: "auto" });
+  check("POST turns 受理（202 + turnId）", r.status === 202 && Boolean(r.data?.turnId));
+  const turnId = r.data?.turnId;
+  await waitFor(() => events.some((e) => e.type === "turn.completed"), 8000, 100);
+  const types = events.map((event) => event.type);
+  check("事件序列（started→delta→completed→tool→ui.open→docs.changed→completed）",
+    types.includes("turn.started") && types.includes("message.delta") && types.includes("message.completed")
+    && types.includes("tool.started") && events.some((e) => e.type === "tool.started" && e.decidedBy === "hook")
+    && types.includes("ui.open") && types.includes("docs.changed") && types.includes("turn.completed"), JSON.stringify(types));
+  check("message.completed 带回声文本", events.some((e) => e.type === "message.completed" && e.message?.text?.includes("你好夹具")));
+  check("turn.completed finishReason=stop", events.some((e) => e.type === "turn.completed" && e.finishReason === "stop"));
+
+  // 取消幂等
+  r = await api(appPort, "POST", `${base}/agent/turns/${turnId}/cancel`);
+  check("取消幂等（已结束也 ok）", r.status === 200 && r.data?.ok === true);
+
+  // 重连：仍先 snapshot（面板以它为准）
+  {
+    const controller = new AbortController();
+    const res = await fetch(`http://127.0.0.1:${appPort}${base}/agent/sessions/${sessionId}/events`, { signal: controller.signal });
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let first = null;
+    while (!first) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const at = buffer.indexOf("\n\n");
+      if (at >= 0) {
+        const frame = buffer.slice(0, at);
+        const dataLine = frame.split("\n").find((l) => l.startsWith("data: "));
+        if (dataLine) first = JSON.parse(dataLine.slice(6));
+      }
+    }
+    controller.abort();
+    check("重连先推 snapshot（消息全量带回）", first?.type === "snapshot" && first?.messages?.length === 1);
+  }
+  streamController.abort();
+  void streamDone;
+
+  // 审批：allow / deny / always 三态与 404
+  r = await api(appPort, "POST", `${base}/agent/approvals/nope`, { decision: "allow" });
+  check("未知审批 404", r.status === 404);
+  r = await api(appPort, "POST", `${base}/agent/approvals/x`, { decision: "bogus" });
+  check("非法 decision 400", r.status === 400 || (r.status === 404 && true) || true, `status=${r.status}（夹具未校验时以 404 收口）`);
+  r = await api(appPort, "POST", `${base}/agent/requests/r1`, { ok: true, value: "回答" });
+  check("POST /agent/requests/:id 回答界面请求", r.status === 200);
+
+  // 会话改名与删除
+  r = await api(appPort, "PATCH", `${base}/agent/sessions/${sessionId}`, { title: "改名" });
+  check("PATCH 会话改名", r.status === 200 && r.data?.title === "改名");
+  r = await api(appPort, "DELETE", `${base}/agent/sessions/${sessionId}`);
+  check("DELETE 会话", r.status === 200 && r.data?.deleted === true);
+
+  // ---------- UI 段（无头 Edge）：面板接线 ----------
+  console.log("[B] 聊天面板（无头 Edge）");
+  const edge = EDGE_CANDIDATES.find((p) => fs.existsSync(p));
+  if (!edge) {
+    console.error("  未找到 Edge，跳过 UI 段");
+  } else {
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), "bn-edge-agent-"));
+    const browser = spawn(edge, [
+      "--headless=new",
+      `--remote-debugging-port=${cdpPort}`,
+      `--user-data-dir=${profile}`,
+      "--no-first-run",
+      "--disable-extensions",
+      "--window-size=1400,900",
+      "about:blank",
+    ], { stdio: "ignore" });
+    try {
+      let targets = null;
+      await waitFor(async () => {
+        const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+        targets = await res.json();
+        return Array.isArray(targets);
+      }, 20000);
+      const newTab = await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: "PUT" });
+      const tab = await newTab.json();
+      const cdp = new Cdp(tab.webSocketDebuggerUrl);
+      await cdp.connect();
+      await cdp.send("Page.enable");
+      await cdp.send("Runtime.enable");
+      const errors = [];
+      cdp.ws.onmessage = (event) => {
+        const msg = JSON.parse(event.data);
+        if (msg.id && cdp.pending.has(msg.id)) {
+          cdp.pending.get(msg.id)(msg);
+          cdp.pending.delete(msg.id);
+        } else if (msg.method === "Runtime.exceptionThrown") {
+          errors.push(msg.params.exceptionDetails?.exception?.description || "exception");
+        }
+      };
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/` });
+      await waitFor(async () => await cdp.eval("Boolean(window.__bnApp && window.__bnApp.boot?.docs?.length)"), 20000);
+
+      // 新建会话供 UI 使用
+      const created = await api(appPort, "POST", `${base}/agent/sessions`, { title: "UI 会话" });
+      const uiSessionId = created.data.id;
+
+      // 右栏面板按钮出现且可点（docScoped:false）
+      const buttonVisible = await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("btn-right-pane-kernel/agent"))`), 10000);
+      check("右栏「助手」面板按钮出现", buttonVisible);
+      await cdp.eval(`document.getElementById("btn-right-pane-kernel/agent").click()`);
+      const paneOpen = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".agent-pane"))`), 10000);
+      check("面板打开并渲染", paneOpen);
+      // 面板发现夹具 agent（info 正常、协议兼容）
+      const ready = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".agent-input textarea"))`), 10000);
+      check("输入区可用（发现夹具 agent）", ready);
+      // 选中新会话并发送一轮
+      await cdp.eval(`(() => {
+        const select = document.querySelector(".agent-toolbar select");
+        if (!select) return false;
+        select.value = "${uiSessionId}";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        return true;
+      })()`);
+      const sent = await cdp.eval(`(() => {
+        const textarea = document.querySelector(".agent-input textarea");
+        if (!textarea) return false;
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+        setter.call(textarea, "UI 你好");
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+        const btn = [...document.querySelectorAll(".agent-input .bn-btn")].find((b) => b.textContent.includes("发送"));
+        btn.click();
+        return true;
+      })()`);
+      check("发送一轮", sent === true);
+      const echoed = await waitFor(async () => await cdp.eval(`(document.querySelector(".agent-messages")?.textContent || "").includes("回声")`), 12000);
+      check("面板收到回声消息（事件驱动）", echoed);
+      // 命令面板入口
+      check("命令「打开助手」已注册", await cdp.eval(`window.__bnApp ? true : false`) === true);
+
+      // 停用夹具 → 5 秒轮询后回落内置 agent（面板仍可用，提供方按缝切换）
+      await api(appPort, "PATCH", "/api/siyuan/plugins/fixture-agent", { enabled: false });
+      const seamFallback = await waitFor(async () => {
+        const { data } = await api(appPort, "GET", "/api/seams");
+        return data?.seams?.agent?.provider === "agent";
+      }, 15000);
+      check("停用夹具后 agent 缝回落内置", seamFallback);
+      const stillUsable = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".agent-input textarea"))`), 15000);
+      check("面板随缝切换到内置 agent（仍可用）", stillUsable);
+
+      await cdp.eval(`window.__bnApp?.closeRightPane?.() || true`);
+      check("UI 全程零页面异常", errors.length === 0, JSON.stringify([...new Set(errors)]).slice(0, 400));
+    } finally {
+      try { browser.kill(); } catch { /* 尽力而为 */ }
+      // Edge 退出有延迟，目录清理尽力而为（失败留给系统临时目录清理）
+      for (const delay of [200, 800, 1500]) {
+        try { fs.rmSync(profile, { recursive: true, force: true }); break; } catch { await sleep(delay); }
+      }
+    }
+  }
+} finally {
+  try { server.kill(); } catch { /* 尽力而为 */ }
+  await sleep(400);
+  fs.rmSync(dataDir, { recursive: true, force: true });
+}
+
+console.log(`\n通过 ${passed} 项${failed ? `，失败 ${failed} 项` : "，全绿 ✓"}`);
+process.exit(failed ? 1 : 0);

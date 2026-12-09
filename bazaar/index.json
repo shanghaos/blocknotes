@@ -245,11 +245,6 @@
         "type": "local",
         "path": "plugin/bundled-plugins/agent"
       },
-      "service": {
-        "runtime": "binary",
-        "entry": "blocknotes.exe",
-        "mcpTools": false
-      },
       "provides": [
         "agent"
       ]

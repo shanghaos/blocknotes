@@ -512,13 +512,20 @@ async fn execute_one(
                 tools::execute_notes_tool(&mut spaces, &mut notes, other, args).await
             };
             match result {
-                Ok(value) => ToolOutcome {
-                    ok: true,
-                    content: tools::govern_output(&value),
-                    summary: summarize_ok(other, &value),
-                    docs: vec![doc_id].into_iter().filter(|d| !d.is_empty()).collect(),
-                    decided_by,
-                },
+                Ok(value) => {
+                    // 改写过的文档：docId 参数之外，新建类工具从结果取
+                    let mut docs: Vec<String> = vec![doc_id].into_iter().filter(|d| !d.is_empty()).collect();
+                    if let Some(created) = value.get("docId").and_then(Value::as_str).filter(|d| !d.is_empty()) {
+                        if !docs.contains(&created.to_string()) { docs.push(created.to_string()); }
+                    }
+                    ToolOutcome {
+                        ok: true,
+                        content: tools::govern_output(&value),
+                        summary: summarize_ok(other, &value),
+                        docs,
+                        decided_by,
+                    }
+                }
                 Err(error) => ToolOutcome {
                     ok: false,
                     content: serde_json::to_string(&json!({ "ok": false, "error": { "code": error.code, "message": error.message, "currentVersion": error.current_version } })).unwrap_or_default(),
