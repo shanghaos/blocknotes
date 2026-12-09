@@ -1398,6 +1398,19 @@ async fn dispatch_api(state: &mut AppState, method: &Method, uri: &Uri, path: &s
         }
     }
 
+    // M6 扩展自省目录（§3.10）：封闭集单一出处；?format=markdown 给提示词用
+    if parts.get(1).map(String::as_str) == Some("extensions") && parts.get(2).map(String::as_str) == Some("catalog") && method == Method::GET {
+        if query(uri, "format").as_deref() == Some("markdown") {
+            let markdown = crate::extcatalog::catalog_markdown(&state.version);
+            let mut response = Response::new(axum::body::Body::from(markdown));
+            response.headers_mut().insert(header::CONTENT_TYPE, header::HeaderValue::from_static("text/markdown; charset=utf-8"));
+            response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+            *response.status_mut() = StatusCode::OK;
+            return Ok(response);
+        }
+        return Ok(json_response(StatusCode::OK, crate::extcatalog::catalog_payload(&state.version)));
+    }
+
     // M5 外部 MCP 服务器注册表（§3.8 决策 4 后半）：内核管理、内核不用——
     // Agent 进程经回环读同一份定义。定义存点前缀文件，不随同步走。
     if parts.get(1).map(String::as_str) == Some("mcp") && parts.get(2).map(String::as_str) == Some("servers") {

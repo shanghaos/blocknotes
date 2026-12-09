@@ -11,7 +11,7 @@ import {
   SiyuanPlugin, SiyuanDialog, SiyuanEventBus,
   showMessage, hideMessage, confirm,
 } from "../siyuan/shim.js";
-import { createPluginContext } from "./context.js";
+import { contextShape, createPluginContext } from "./context.js";
 import { commandsRegistry, docKindsRegistry, docksRegistry, topbarRegistry, ENVELOPE_LANG } from "./registry.js";
 
 const JSON_HEADERS = { "content-type": "application/json" };
@@ -546,5 +546,7 @@ export { destroyPluginHost as destroySiyuanHost };
 // 冒烟与调试探针（与 window.__bnApp 同风格；保留旧名 __siyuanHost）
 if (typeof window !== "undefined") {
   window.__pluginHost = pluginHost;
+// 只读探针（M6 §3.10）：给运行时对照冒烟读 ctx 真实形状
+window.__pluginHost.contextShape = () => contextShape();
   window.__siyuanHost = pluginHost;
 }

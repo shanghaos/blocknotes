@@ -5,6 +5,7 @@ mod block;
 mod services;
 mod database;
 mod error;
+mod extcatalog;
 mod hooks;
 mod icons;
 mod llm;

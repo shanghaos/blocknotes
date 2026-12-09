@@ -201,7 +201,7 @@ fn merge_json(base: Value, other: Value) -> Value {
 /// 与 tool_defs 的 annotations.readOnlyHint 一致；写工具需过跨进程写锁。
 /// pub（M5 §3.8）：Agent 循环按它决定「同轮只读并行、写工具串行」。
 pub fn tool_is_read_only(name: &str) -> bool {
-    matches!(name, "notes_list_notebooks" | "notes_list_docs" | "notes_read_doc" | "notes_get_block" | "notes_search" | "notes_whiteboard_inspect" | "notes_database_inspect" | "notes_database_query" | "notes_plugin_doc_read" | "notes_backlinks" | "notes_export_markdown" | "notes_agent_context")
+    matches!(name, "notes_list_notebooks" | "notes_list_docs" | "notes_read_doc" | "notes_get_block" | "notes_search" | "notes_whiteboard_inspect" | "notes_database_inspect" | "notes_database_query" | "notes_plugin_doc_read" | "notes_backlinks" | "notes_export_markdown" | "notes_agent_context" | "notes_extension_catalog")
 }
 
 /// 完整工具目录（M5 §3.8 起 pub）：内置 notes_* + 聚合的伴生服务工具。
@@ -232,6 +232,19 @@ pub async fn tool_catalog(spaces: &SpaceManager) -> Vec<Value> {
         }
     }
     tools
+}
+
+/// 根 plugin.json 的 version（MCP 工具目录的 appVersion 用）。
+/// 安装形态 exe 在 <plugins>/blocknotes/bin/ 下，根目录是 exe 往上三级
+/// （与 main.rs default_data_dir 同一套推导）；dev 运行再兜底 CWD。
+fn state_version() -> String {
+    let from_exe = std::env::current_exe().ok()
+        .and_then(|exe| exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()).map(|root| root.join("plugin.json")))
+        .and_then(|path| crate::util::read_json(&path));
+    from_exe
+        .or_else(|| crate::util::read_json(std::path::Path::new("plugin.json")))
+        .and_then(|value| value.get("version").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
 }
 
 async fn call_tool(store: &mut NotesStore, name: &str, args: &Value) -> Result<Value, AppError> {
@@ -338,6 +351,12 @@ async fn call_tool(store: &mut NotesStore, name: &str, args: &Value) -> Result<V
         "notes_backlinks" => Ok(store.backlinks_of(args.get("blockId").and_then(Value::as_str).unwrap_or(""))?),
         "notes_export_markdown" => { let doc_id = args.get("docId").and_then(Value::as_str).unwrap_or(""); let exported = store.export_doc_markdown(doc_id, args.get("kramdown").and_then(Value::as_bool).unwrap_or(false))?; Ok(json!({ "docId": doc_id, "title": exported["title"], "markdown": exported["markdown"] })) }
         "notes_agent_context" => { let doc_id = args.get("docId").and_then(Value::as_str).unwrap_or(""); store.get_doc(doc_id)?; Ok(json!({ "docId": doc_id, "context": store.get_context(doc_id)? })) }
+        "notes_extension_catalog" => {
+            // M6 §3.10：封闭集单一出处，Agent 据此为印记写插件
+            let catalog = crate::extcatalog::catalog_payload(&state_version());
+            let section = args.get("section").and_then(Value::as_str).unwrap_or("");
+            if section.is_empty() { Ok(catalog) } else { Ok(json!({ "section": section, "value": catalog.get(section).cloned().unwrap_or(Value::Null) })) }
+        }
         _ => Err(AppError::invalid(format!("未知工具：{name}"))),
     }
 }
@@ -380,6 +399,7 @@ pub fn tool_defs() -> Vec<Value> {
         tool("notes_backlinks", "查反向链接 / List backlinks", json!({ "type": "object", "properties": { "blockId": { "type": "string" } }, "required": ["blockId"] }), true, false),
         tool("notes_export_markdown", "导出 Markdown / Export Markdown", json!({ "type": "object", "properties": { "docId": { "type": "string" }, "kramdown": { "type": "boolean" } }, "required": ["docId"] }), true, false),
         tool("notes_agent_context", "读取协作上下文 / Read agent context", json!({ "type": "object", "properties": { "docId": { "type": "string" } }, "required": ["docId"] }), true, false),
+        tool("notes_extension_catalog", "扩展自省目录（缝/钩子/贡献点/占位符/REST 族，写插件前先读）/ Extension self-describing catalog", json!({ "type": "object", "properties": { "section": { "type": "string", "enum": ["", "seams", "hooks", "contributions", "appEvents", "capabilities", "service", "manifestFields", "rest"] } } }), true, false),
     ]
 }
 

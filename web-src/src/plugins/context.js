@@ -23,6 +23,23 @@ const EVENT_NAMES = new Set([
   "doc:changed", "doc:saved", "selection:changed", "plugins:changed",
 ]);
 
+/// ctx 一级命名空间（M6 §3.10）：与下方 createPluginContext 构造的 ctx 同文件
+/// 同源——加了命名空间要同步这张清单（运行时对照冒烟会红）。
+const CTX_NAMESPACES = ["agent", "blocks", "commands", "docKinds", "editor", "events", "i18n", "llm", "storage", "ui"];
+
+/// 只读形状探针（M6 §3.10 运行时对照冒烟用）：ctx 一级命名空间、事件闭集、
+/// 注册表名——与内核扩展目录的对应字段逐一比对，两边各改各的而忘了同步就红。
+export function contextShape() {
+  return {
+    namespaces: [...CTX_NAMESPACES].sort(),
+    events: [...EVENT_NAMES].sort(),
+    registries: [
+      "docks", "topbar", "commands", "settingsPages", "slash",
+      "blockRender", "blockMenu", "docKinds", "panes", "agentContext",
+    ],
+  };
+}
+
 function storageUrl(name, key) {
   const segments = String(key).split("/").filter(Boolean).map(encodeURIComponent);
   return `/api/plugin-storage/${encodeURIComponent(name)}${segments.length ? `/${segments.join("/")}` : ""}`;
