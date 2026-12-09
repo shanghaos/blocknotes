@@ -593,8 +593,18 @@ async fn handle(State(state): State<SharedState>, req: axum::extract::Request) -
         let state = state.lock().await;
         return handle_static(&state, &method, &uri, &path, &headers);
     }
-    // 门禁与计数先于 body 读取：挂起的请求体也算「在途」，与 server.mjs handleApi 一致。
     let parts = segments(&path);
+    // M4 伴生服务反代（§3.4 门禁豁免）：反代不碰 store（只在取服务端口时短暂拿一次
+    // 状态锁），不计入在途请求——切空间与建快照不必等长连接清零。伴生服务回调内核的
+    // REST（如 POST /api/docs-import）不匹配此形状，照常计入门禁。
+    if is_service_proxy(&parts) {
+        let bytes = match axum::body::to_bytes(body, 64 * 1024 * 1024).await {
+            Ok(bytes) => bytes,
+            Err(error) => return error_response(AppError::new("OPERATION_FAILED", format!("请求体读取失败：{error}"))),
+        };
+        return proxy_to_service(&state, &method, &uri, &parts, &headers, &bytes).await;
+    }
+    // 门禁与计数先于 body 读取：挂起的请求体也算「在途」，与 server.mjs handleApi 一致。
     let is_health = path == "/api/health" && method == Method::GET;
     let _scope = match enter_api(&parts, &method, is_health).await {
         Ok(scope) => scope,
@@ -649,14 +659,6 @@ async fn handle(State(state): State<SharedState>, req: axum::extract::Request) -
     }
     // 集市安装 / 直装 / 刷新含网络 I/O：登记任务后立即回包，任务在锁外跑（见 handle_bazaar_jobs）
     if let Some(response) = handle_bazaar_jobs(&state, &method, &parts, &bytes).await { return response; }
-    // M3 伴生服务反代（§3.8）：/api/plugins/<名>/api/<rest> → 127.0.0.1:<服务端口>/<rest>。
-    // 含网络 I/O，不进全局锁；服务未运行时回 503 带原因。
-    if parts.first().map(String::as_str) == Some("api")
-        && parts.get(1).map(String::as_str) == Some("plugins")
-        && parts.get(3).map(String::as_str) == Some("api")
-        && parts.len() >= 5 {
-        return proxy_to_service(&state, &method, &uri, &parts, &headers, &bytes).await;
-    }
     if path == "/api/services" && method == Method::GET {
         let list = state.lock().await.services.status();
         return json_response(StatusCode::OK, json!({ "services": list }));
@@ -737,9 +739,19 @@ async fn handle_service_trust_revoke(state: &AppState, name: &str) -> Result<(),
     Ok(())
 }
 
+/// 反代是否为伴生服务代理路径：`/api/plugins/<名>/api/<rest>`（M4 §3.4 门禁豁免判定）。
+fn is_service_proxy(parts: &[String]) -> bool {
+    parts.first().map(String::as_str) == Some("api")
+        && parts.get(1).map(String::as_str) == Some("plugins")
+        && parts.get(3).map(String::as_str) == Some("api")
+        && parts.len() >= 5
+}
+
 /// 伴生服务反代：只转发到内核自己拉起的受管服务进程，方法/路径/查询串/请求体原样
 /// 透传，响应状态码与内容类型透传。目标不运行时回 503（附服务最近一次错误）；
 /// 待本机批准的服务回 503 SERVICE_UNTRUSTED（§2 不变量 5：未授信不暴露能力）。
+/// 流式判定看上游（M4 §3.4）：上游 Content-Type 以 text/event-stream 开头即逐块透传
+/// （120 秒空闲看门狗），否则整体读完维持原行为。
 async fn proxy_to_service(state: &SharedState, method: &Method, uri: &Uri, parts: &[String], headers: &HeaderMap, bytes: &Bytes) -> Response {
     let name = parts[2].clone();
     let rest = parts[4..].join("/");
@@ -764,35 +776,65 @@ async fn proxy_to_service(state: &SharedState, method: &Method, uri: &Uri, parts
         return json_response(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": { "code": "SERVICE_UNAVAILABLE", "message": format!("伴生服务「{name}」未运行：{detail}") } }));
     };
     let query = uri.query().map(|value| format!("?{value}")).unwrap_or_default();
-    let url = format!("http://127.0.0.1:{port}/{rest}{query}");
-    let client = crate::services::proxy_client();
-    let content_type = headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).map(str::to_string);
-    let request = match *method {
-        Method::GET => client.get(&url),
-        Method::POST => client.post(&url).body(bytes.to_vec()),
-        Method::PUT => client.put(&url).body(bytes.to_vec()),
-        Method::PATCH => client.patch(&url).body(bytes.to_vec()),
-        Method::DELETE => client.delete(&url),
-        _ => return json_response(StatusCode::METHOD_NOT_ALLOWED, json!({ "error": { "code": "INVALID_INPUT", "message": "伴生服务仅支持 GET/POST/PUT/PATCH/DELETE" } })),
-    };
-    let request = match content_type {
-        Some(value) => request.header(header::CONTENT_TYPE.as_str(), value),
-        None => request,
-    };
-    match request.send().await {
-        Ok(response) => {
-            let status = StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            let upstream_type = response.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).map(str::to_string).unwrap_or_else(|| "application/json".into());
-            let body = response.bytes().await.unwrap_or_default();
-            let mut response = (status, body).into_response();
-            response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
-            if let Ok(value) = header::HeaderValue::from_str(&upstream_type) {
-                response.headers_mut().insert(header::CONTENT_TYPE, value);
-            }
-            response
-        }
-        Err(error) => json_response(StatusCode::BAD_GATEWAY, json!({ "error": { "code": "SERVICE_UNAVAILABLE", "message": format!("伴生服务「{name}」请求失败：{error}") } })),
+    let path_and_query = format!("/{rest}{query}");
+    if !matches!(*method, Method::GET | Method::POST | Method::PUT | Method::PATCH | Method::DELETE) {
+        return json_response(StatusCode::METHOD_NOT_ALLOWED, json!({ "error": { "code": "INVALID_INPUT", "message": "伴生服务仅支持 GET/POST/PUT/PATCH/DELETE" } }));
     }
+    let response = match crate::services::forward_to_port(port, method, &path_and_query, headers, bytes).await {
+        Ok(response) => response,
+        Err(error) => return json_response(StatusCode::BAD_GATEWAY, json!({ "error": { "code": "SERVICE_UNAVAILABLE", "message": format!("伴生服务「{name}」请求失败：{}", error.message) } })),
+    };
+    let status = StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let upstream_type = response.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).map(str::to_string).unwrap_or_else(|| "application/json".into());
+    if upstream_type.trim().to_ascii_lowercase().starts_with("text/event-stream") {
+        return stream_response(status, &upstream_type, sse_passthrough(name, response));
+    }
+    let body = response.bytes().await.unwrap_or_default();
+    let mut response = (status, body).into_response();
+    response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    if let Ok(value) = header::HeaderValue::from_str(&upstream_type) {
+        response.headers_mut().insert(header::CONTENT_TYPE, value);
+    }
+    response
+}
+
+/// 流式响应外壳（M4 §3.4）：透传状态与 Content-Type，补 no-store 与
+/// `X-Accel-Buffering: no`（有反向代理时不缓冲）；不透传 Content-Length/Content-Encoding。
+fn stream_response(status: StatusCode, content_type: &str, body: axum::body::Body) -> Response {
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    if let Ok(value) = header::HeaderValue::from_str(content_type) {
+        response.headers_mut().insert(header::CONTENT_TYPE, value);
+    }
+    response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        header::HeaderValue::from_static("no"),
+    );
+    response
+}
+
+/// 流式空闲看门狗：120 秒没有任何字节即以此帧收尾（SSE error 帧）。
+const SERVICE_STREAM_IDLE_SECS: u64 = 120;
+
+/// 上游 SSE 逐块透传（M4 §3.4）：每块之间最多等 120 秒，超时或上游读错误时补一帧
+/// `event: error` 再收尾，客户端能区分「正常结束」与「异常中断」。客户端断开时响应
+/// 体被丢弃，上游连接随之关闭，服务以 request.on("close") 感知并取消本轮（§3.7）。
+fn sse_passthrough(name: String, response: reqwest::Response) -> axum::body::Body {
+    use futures::StreamExt;
+    let idle = std::time::Duration::from_secs(SERVICE_STREAM_IDLE_SECS);
+    let prefix = format!("伴生服务「{name}」");
+    // unfold 状态携带 upstream 与前缀：闭包本体不捕获非 Copy 数据，规避 FnMut 移出限制
+    let stream = futures::stream::unfold((Some(response.bytes_stream()), prefix), move |(mut state, prefix)| async move {
+        let upstream = state.as_mut()?;
+        match tokio::time::timeout(idle, upstream.next()).await {
+            Err(_elapsed) => Some((Ok::<Bytes, std::io::Error>(Bytes::from(format!("event: error\ndata: {}\n\n", json!({ "code": "SERVICE_IDLE_TIMEOUT", "message": format!("{prefix}流空闲超过 {SERVICE_STREAM_IDLE_SECS} 秒，已中断") })))), (None, prefix))),
+            Ok(Some(Ok(chunk))) => Some((Ok(chunk), (state, prefix))),
+            Ok(Some(Err(error))) => Some((Ok::<Bytes, std::io::Error>(Bytes::from(format!("event: error\ndata: {}\n\n", json!({ "code": "SERVICE_UPSTREAM", "message": format!("{prefix}流读取失败：{}", error.without_url()) })))), (None, prefix))),
+            Ok(None) => None,
+        }
+    });
+    axum::body::Body::from_stream(stream)
 }
 
 // ---------- 在途请求门禁（对齐 server.mjs 的 activeApiRequests / spaceMutationInProgress） ----------
@@ -1644,4 +1686,16 @@ mod gate_tests {
         assert!(enter_api_with(&snapshot, &Method::POST, false, none).await.is_ok(), "超时后变更标记应已释放");
     }
 
+    // M4 §3.4 门禁豁免判定：反代形状 /api/plugins/<名>/api/<rest> 为真；
+    // 插件静态资源或非代理形状为假。豁免的依据：反代不碰 store，不计在途。
+    #[test]
+    fn gate_ignores_service_proxy_requests() {
+        assert!(is_service_proxy(&parts("/api/plugins/feishu-collector/api/mcp/call")));
+        assert!(is_service_proxy(&parts("/api/plugins/agent/api/agent/sessions")));
+        assert!(!is_service_proxy(&parts("/api/plugins/agent/api")));
+        assert!(!is_service_proxy(&parts("/api/plugins/agent/index.js")), "静态资源不经反代分支");
+        assert!(!is_service_proxy(&parts("/api/docs")));
+        assert!(!is_service_proxy(&parts("/api/services")));
+        assert!(!is_service_proxy(&parts("/api/plugins")));
+    }
 }

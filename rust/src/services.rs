@@ -192,6 +192,46 @@ pub(crate) fn proxy_client() -> reqwest::Client {
     reqwest::Client::builder().timeout(std::time::Duration::from_secs(30)).build().expect("reqwest proxy client")
 }
 
+/// 流式转发客户端（M4 §3.4）：连接 5 秒、无总超时。响应头到达时限（30 秒）与流式
+/// 空闲看门狗（120 秒）由 forward_to_port / 调用方施加。只给伴生服务反代与
+/// LLM 网关的流式路径用；聚合调用与健康检查仍走 proxy_client。
+pub(crate) fn stream_client() -> reqwest::Client {
+    reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(5)).build().expect("reqwest stream client")
+}
+
+/// 反代与缝转发共用的一次转发（M4 §3.2/§3.4）：把请求发到 `http://127.0.0.1:<port><path>`，
+/// 方法、路径（含查询串）、Content-Type 与请求体原样透传。流式请求带 `Accept-Encoding:
+/// identity`，防中间层压缩破坏 SSE 分帧。响应头 30 秒内必须到达；响应体由调用方决定
+/// 整体读取或流式透传（判据：上游 Content-Type 是否以 text/event-stream 开头）。
+pub(crate) async fn forward_to_port(
+    port: u16,
+    method: &axum::http::Method,
+    path_and_query: &str,
+    headers: &axum::http::HeaderMap,
+    body: &[u8],
+) -> Result<reqwest::Response, AppError> {
+    use axum::http::header;
+    let url = format!("http://127.0.0.1:{port}{path_and_query}");
+    let client = stream_client();
+    let mut request = match *method {
+        axum::http::Method::GET => client.get(&url),
+        axum::http::Method::POST => client.post(&url).body(body.to_vec()),
+        axum::http::Method::PUT => client.put(&url).body(body.to_vec()),
+        axum::http::Method::PATCH => client.patch(&url).body(body.to_vec()),
+        axum::http::Method::DELETE => client.delete(&url),
+        _ => return Err(AppError::invalid("伴生服务仅支持 GET/POST/PUT/PATCH/DELETE")),
+    };
+    let content_type = headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).map(str::to_string);
+    if let Some(value) = content_type {
+        request = request.header(header::CONTENT_TYPE.as_str(), value);
+    }
+    request = request.header(header::ACCEPT_ENCODING.as_str(), "identity");
+    let response = tokio::time::timeout(std::time::Duration::from_secs(30), request.send()).await
+        .map_err(|_| AppError::new("SERVICE_UNAVAILABLE", "伴生服务响应头超时（30 秒内未到达）"))?
+        .map_err(|error| AppError::new("SERVICE_UNAVAILABLE", format!("伴生服务请求失败：{}", error.without_url())))?;
+    Ok(response)
+}
+
 // ---------- 运行时版本检测 ----------
 
 /// 运行时版本检测（结果按运行时名缓存；失败不缓存，装好运行时后下一次拉起即可通过）。
