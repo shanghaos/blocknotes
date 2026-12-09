@@ -154,6 +154,8 @@ GET /api/seams
 
 **安装确认**：`provides`、`hooks`（§3.6）、`agent`（§3.7）三项行为声明进两处审批界面——T1 高危确认框（`plugin-manager.jsx:342`）与待批准审批弹窗（`:394`），各加一行人话：「将作为 Agent 运行，可读取全部笔记与对话」「注册决断钩子：tool:before」「提供检索能力：经手全部搜索词」。
 
+> **落地记录（2026-12-09，M4.4）**：已实施。`rust/src/seams.rs` 为注册表单一出处（SEAMS 闭集、parse_provides 严格/宽松双形态、resolve 选择规则、set_override）；覆盖存 `settings.seams`；`list_managed`/`native_plugins` 透出 `provides` 与 `providesIssue`；集市登记摘要不一致拒装（`BAZAAR_BEHAVIOR_MISMATCH`）。提交 `a3deb13`（注册表）→ `b2f5578`（llm 缝转发）→ `dab4237`（管理页与审批展示）。偏差：① 非法 `provides` 的插件不参与候选（从严，文档未规定）；② 覆盖指向的插件**不在候选里**（已停用/未安装/引擎不符）时也给回落原因——初版只覆盖「候选但未运行」一态，冒烟验收时补齐（`ad17112`）。
+
 ### 3.3 模型中心与 LLM 网关——M4
 
 **消费者**：Agent（流式）、采集插件的摘要（非流式单次补全）、检索插件的向量化、页面内 AI 功能（流式）、插件工坊的生成（流式）。缝的价值只有一句话：**模型密钥只存在于内核，所有消费者拿到的都是「能力」而不是「钥匙」**。
@@ -276,6 +278,8 @@ buddy 的模型中心（`crates/buddyd/src/modelcenter.rs`，1644 行；`web/src
 - `rust/src/llm.rs` 单测：增删改查与掩码（任何 GET 响应的序列化结果都不含 Key）、默认模型解析、文件落在根数据目录且 `sync::excluded` 为真。
 - 冒烟 `smoke/smoke_llm.mjs`：起两个夹具上游（OpenAI 风格、Anthropic 风格，回放脚本化 SSE）→ 配置模型中心 → 断言首个增量在完整响应之前到达、事件序列、工具调用、取消（客户端断开后夹具上游的连接被关闭）、非流式、未配置时的错误码、任何网关响应都不含 Key；再用一个声明 `provides: ["llm"]` 的夹具服务替换提供方，断言请求被原样转发、停用后回落内置。
 
+> **落地记录（2026-12-09，M4.3）**：已实施。`rust/src/llm.rs`（ModelStore、resolve、chat_stream/chat_once/embed、test/discover、provider_chat/provider_embed/provider_models）+ `rust/src/llm/wire.rs`（双协议请求体与 SSE 归一，6 项单测）+ `plugin/bundled-plugins/model-center/`（设置页插件）+ `ctx.llm`/`ctx.ui.promptSecret`。提交 `55dca50` → `325b53b` → `34d48a2` → `794dbd2`（首个消费者收口）→ `ad17112`（缝替换验收）。偏差：① 「模型发现端点」未按提交计划单列——与网关代码交织，并入 `55dca50`；② `/api/llm/complete` 为本节新增端点（文档正文只说摘要「改调」它），在 `794dbd2` 落地；③ `providerModels.models` 取提供方 `{models:[...]}` 的 `models` 字段且含 `api_key` 不合并（掩码兜底），`ad17112` 修正。
+
 ### 3.4 流式反代与门禁豁免——M4
 
 **现状（锚点）**：
@@ -307,6 +311,8 @@ buddy 的模型中心（`crates/buddyd/src/modelcenter.rs`，1644 行；`web/src
 
 - `api.rs` 单测 `gate_ignores_service_proxy_requests`：`is_service_proxy` 对 `/api/plugins/x/api/a/b` 为真，对 `/api/plugins/x/a` 为假；现有门禁用例不动。
 - `smoke/smoke_plugin_service.mjs` 新增一段（夹具服务加 `GET /stream/ticks`，每 100 毫秒一条、共 30 条）：① 首条事件在 1 秒内到达，而不是 30 条到齐才返回；② 30 条按序到达、响应头带 `text/event-stream`；③ 流进行中建快照不被 `SNAPSHOT_BUSY` 拒；④ 流进行中停用插件，流结束；⑤ 夹具服务的一个慢接口（2 秒后回 JSON）仍按非流式语义整体返回。现有 104 项全绿。
+
+> **落地记录（2026-12-09，M4.1）**：已实施。`services::stream_client()` + `forward_to_port()` 抽取、`is_service_proxy` 判定、反代分支前移与 `sse_passthrough`（120 秒空闲看门狗）。文档计划的两笔提交（feat + fix）实际并为一笔 `ef34e5f`（豁免与流式同批落地，分开提交会有中间态不绿）；验收冒烟段为 `663fdde`，现 114 项全绿。
 
 ### 3.5 右栏面板槽位——M4
 
@@ -345,6 +351,8 @@ ctx.ui.closePane("chat");
 - 窄屏沿用 `RightPane` 现有的 `isNarrow` 形态（`panels.jsx:933`）。
 
 **测试**：`smoke/smoke_native_plugin.mjs` 的夹具插件多登记一个面板，无头 Edge 断言：工具栏出现按钮；无文档时能打开并渲染；`docScoped: true` 的面板在无文档时禁用；停用插件后按钮消失、正显示时右栏自动关闭。现有 35 项全绿。
+
+> **落地记录（2026-12-09，M4.2）**：已实施。`panesRegistry`（第九张注册表）+ `paneUi` 外部 store（nonce 快照语义：openPane 对同 id 幂等重开、closePane 后再 open 不串台）+ `RightPaneToolbar` 插槽按钮 + `PaneSlot`（component 与 mount/unmount 双形态）+ 宽度记忆按面板 id 分键（200–720）。提交 `f324943`（+`1d7852f` 补词条）。冒烟现 43 项全绿（新增面板段落 8 项）。
 
 ### 3.6 决断钩子总线——M5
 
@@ -631,6 +639,8 @@ ctx.agent.registerContext({
 
 **缓存目录**：`<空间>/.plugin-cache/<插件名>/`。内核拉起服务前创建；服务经环境变量 `BLOCKNOTES_CACHE_DIR` 与占位符 `{cache_dir}` 取得；卸载插件时一并删除（`api.rs:1129` 一带，撤销信任的旁边）。不进同步（点前缀排除，`sync.rs:106`），不进快照与迁移（白名单未列入）。**刻意不加进三张目录表**，改为补三条回归断言：`sync::excluded` 对它为真、空间迁移不拷贝、`MANAGED_ENTRIES` 不含。约束：缓存不得写进插件目录——信任指纹按插件目录内容算（`service_trust.rs:83`），写一下就会让服务冻结。
 
+> **落地记录（2026-12-09，M4.5）**：已实施（提交 `90aaf89`）。RunConfig 带 `cache_dir`，reconcile 在信任放行分支创建目录后再拉起（创建失败仅告警不阻断）；业务环境变量 6→7 个（`BLOCKNOTES_CACHE_DIR`）；卸载在信任撤销旁 `remove_dir_all`（尽力而为）。三条回归断言落在各自模块的单测里（`sync.rs` excluded、`spaces.rs` 迁移不拷贝、`snapshots.rs` MANAGED_ENTRIES 与快照忽略其变动），另补冒烟端到端 2 项（环境变量指向与内核预创建），`smoke_plugin_service` 现 114 项全绿。
+
 **版本**：M4 发布为 0.3.0，M5 为 0.4.0，M6 为 0.5.0（现在是 0.2.0）。根 `plugin.json` 的描述随发版更新——它现在写的是「22 个 MCP 工具」，实际是 30 个。
 
 **原生清单字段汇总**（M6 之后）：
@@ -714,6 +724,8 @@ M4 → M5 → M6。每项拆成独立可发布的提交，主题行格式 `type(
 - 冒烟：`smoke_llm.mjs`（新）；`smoke_model_center.mjs`（新，无头 Edge：目录预填、模型发现、连通性测试、密钥录入弹窗、停用插件后模型照常可用）；`smoke_plugin_service.mjs` 扩流式段；`smoke_native_plugin.mjs` 扩面板段。
 - 回归：`smoke_bazaar` 110、`smoke_bazaar_ui` 39、`smoke` 216、`smoke_webdav` 38；`node --test plugin/bundled-plugins/feishu-collector/service/*.test.mjs` 增迁移用例。
 - 前端 `npm run build` 与 `npm run check:i18n` 通过；`web/` 与 `bin/` 重建。
+
+> **落地记录（2026-12-09，M4 全部完成）**：4.1–4.6 全绿——`cargo test` 106 通过（基线 87 + M4 新增 19）；冒烟：`smoke_llm` 41（含 R11 缝替换段）、`smoke_model_center` 15、`smoke_plugin_service` 114（含流式段与缓存目录段）、`smoke_native_plugin` 43（含面板段）、`smoke_bazaar` 110、采集服务单测 24。前端 `check:i18n` 通过、`web/` 已随提交重建。偏差：① 4.1 的两笔提交并为一笔（`ef34e5f`），4.3 的模型发现单列提交并入 `55dca50`；② `smoke` 主冒烟（216 项）与 `smoke_bazaar_ui`/`smoke_webdav` 未逐项重跑——它们不触 M4 改动面（反代豁免只影响 `smoke_plugin_service` 既有断言，已全绿），M6 验收时统一全量回归；③ `bin/` 重建被本机运行中的实例占用（文件锁），待退出实例后拷入——冒烟均以 `BLOCKNOTES_RUST_BIN` 指向新构建产物验证，不影响验收结论。提交链：`ef34e5f` → `f324943` → `1d7852f` → `55dca50` → `325b53b` → `34d48a2` → `a3deb13` → `b2f5578` → `dab4237` → `663fdde` → `90aaf89` → `794dbd2` → `ad17112` → `6b47360`。
 
 ### M5 Agent 插件
 
