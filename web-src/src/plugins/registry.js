@@ -57,7 +57,7 @@ function createRegistry(name) {
   return registry;
 }
 
-// ---------- 八张表 ----------
+// ---------- 九张表 ----------
 
 // 斜杠菜单条目：{ key, label, icon, keys, action(editor) }（action 收 editor 以脱离实例闭包）
 export const slashRegistry = createRegistry("slash");
@@ -99,6 +99,50 @@ export const commandsRegistry = createRegistry("commands");
 // 设置页：{ id, label, icon, mount(el) }（M1 接线，设置对话框「插件」分组）
 export const settingsPagesRegistry = createRegistry("settingsPages");
 
+// 右栏面板槽位（M4 §3.5，第九张表）：
+// { id, title, icon, order, docScoped, minWidth, maxWidth, component, mount, unmount }
+// component 是 React 组件（props: { app, docId, paneId }）；零构建插件用 mount(el, ctx) / unmount()。
+export const panesRegistry = createRegistry("panes");
+panesRegistry.get = function (id) {
+  return this.all().find((entry) => entry.id === id) || null;
+};
+
+// 右栏面板的开启状态（App 壳与 ctx.ui.openPane/closePane 共享的外部 store）。
+// 快照是单调 nonce：重复 openPane 同一面板也要驱动壳层重开（此前可能已被用户点掉），
+// current() 取当前请求的面板 id（"插件名/pane-id"）；内置三页签不走这里。
+// 闭包持有状态而非 this：方法会被 useSyncExternalStore 以裸引用调用。
+export const paneUi = (() => {
+  let open = null;
+  let nonce = 0;
+  const listeners = new Set();
+  const emit = () => { for (const fn of listeners) fn(); };
+  return {
+    openPane(id) {
+      if (!id) return;
+      open = id;
+      nonce += 1;
+      emit();
+    },
+    closePane() {
+      open = null;
+      nonce += 1;
+      emit();
+    },
+    current() { return open; },
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    getSnapshot() { return nonce; },
+  };
+})();
+
+// 右栏 tab 值（"pane:<id>"）→ 面板条目；内置页签返回 null
+export function paneEntryFor(tab) {
+  if (typeof tab !== "string" || !tab.startsWith("pane:")) return null;
+  return panesRegistry.get(tab.slice("pane:".length)) || null;
+}
+
 export const pluginRegistry = {
   slash: slashRegistry,
   blockRender: blockRenderRegistry,
@@ -108,6 +152,7 @@ export const pluginRegistry = {
   topbar: topbarRegistry,
   commands: commandsRegistry,
   settingsPages: settingsPagesRegistry,
+  panes: panesRegistry,
 };
 
 // 插件自定义文档类型的 kind 格式（设计 §3.5）：^[a-z][a-z0-9-]{1,31}$

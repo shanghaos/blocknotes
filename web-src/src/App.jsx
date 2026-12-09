@@ -15,7 +15,7 @@ import { SettingsDialog } from "./settings.jsx";
 import { SyncControls } from "./sync-ui.jsx";
 import { NewSpaceDialog, SpaceSwitcher } from "./spaces.jsx";
 import { SubDocPreview } from "./SubDocPreview.jsx";
-import { pluginRegistry } from "./plugins/registry.js";
+import { pluginRegistry, panesRegistry, paneUi, paneEntryFor } from "./plugins/registry.js";
 import { kindEntryFor, PluginDocKindView } from "./plugin-doc-kind.jsx";
 import { pluginHost, siyuanHost } from "./plugins/host.js";
 import { CommandPalette } from "./command-palette.jsx";
@@ -281,6 +281,9 @@ export function App() {
   useSyncExternalStore(siyuanHost.subscribe, siyuanHost.getSnapshot);
   // 当前文档的类型条目（docKinds 注册表）：视图分发、标题占位、编辑器显隐都查表
   useSyncExternalStore(pluginRegistry.docKinds.subscribe, () => pluginRegistry.docKinds.version);
+  // 面板槽位（M4 §3.5）：条目增删驱动工具栏按钮与「卸载即回滚」；paneUi 驱动 ctx.ui.openPane
+  useSyncExternalStore(panesRegistry.subscribe, () => panesRegistry.version);
+  const paneNonce = useSyncExternalStore(paneUi.subscribe, paneUi.getSnapshot);
   const kindEntry = (app.currentDoc ? kindEntryFor(app.currentDoc.kind) : null)
     || (app.currentDoc ? pluginRegistry.docKinds.get("doc") : null);
   // 插件登记的文档类型：新建入口与内核白板/多维表格并列（设计 §3.5「新建入口遍历注册表」）
@@ -343,9 +346,33 @@ export function App() {
   };
 
   useEffect(() => { rightPanePinnedRef.current = rightPanePinned; }, [rightPanePinned]);
+  // 非固定时换文档即关闭；非 docScoped 的面板槽位不随换文档关闭（§3.5：无文档也能用）
   useEffect(() => {
-    if (!rightPanePinnedRef.current) setRightPaneOpen(false);
-  }, [currentDocId]);
+    if (rightPanePinnedRef.current) return;
+    const entry = paneEntryFor(rightPaneTab);
+    if (entry && !entry.docScoped) return;
+    setRightPaneOpen(false);
+  }, [currentDocId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // ctx.ui.openPane / closePane：App 壳响应打开与关闭请求（paneUi 以 nonce 驱动重渲染）
+  useEffect(() => {
+    const id = paneUi.current();
+    if (id) {
+      setRightPaneTab(`pane:${id}`);
+      setRightPaneOpen(true);
+    } else if (rightPaneTab.startsWith("pane:")) {
+      setRightPaneOpen(false);
+    }
+  }, [paneNonce]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 卸载即回滚：正显示的面板条目被撤销（插件停用/重载）时右栏自动关闭
+  const panesVersion = panesRegistry.version;
+  useEffect(() => {
+    if (rightPaneTab.startsWith("pane:") && !paneEntryFor(rightPaneTab)) setRightPaneOpen(false);
+  }, [panesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  // docScoped 面板：文档关闭时自动切走
+  useEffect(() => {
+    const entry = paneEntryFor(rightPaneTab);
+    if (entry?.docScoped && !currentDocId) setRightPaneOpen(false);
+  }, [currentDocId, rightPaneTab, panesVersion]);
 
   // 手机抽屉：换文档即合上；Esc 同样可关
   useEffect(() => {
@@ -483,6 +510,7 @@ export function App() {
             rightPaneOpen={rightPaneOpen}
             onSelectRightPane={selectRightPane}
           />
+          <div className="editor-row">
           <div className="workarea" onPointerDown={() => app.setActivePane("main")}>
            <SplitWorkspace app={app} enabled={app.splitView && app.currentDoc?.kind === "doc" && app.view === "doc" && !kindEntry?.editorHidden}>
             <div className={`doc-area${kindEntry?.areaClass ? ` ${kindEntry.areaClass}` : ""}${app.editorWidthMode === "full" ? " is-full-width" : ""}${app.view === "plugin" ? " is-plugin-view" : ""}${app.view === "folder" ? " is-folder-view" : ""}`}>
@@ -533,7 +561,7 @@ export function App() {
               )}
             </div>
            </SplitWorkspace>
-            {rightPaneOpen && currentDocId && (
+            {rightPaneOpen && (currentDocId || (paneEntryFor(rightPaneTab) && !paneEntryFor(rightPaneTab).docScoped)) && (
               <RightPane
                 app={app}
                 tab={rightPaneTab}
@@ -546,6 +574,7 @@ export function App() {
             )}
           </div>
           {app.sideOpen && !isMobile && <SidePane app={app} />}
+          </div>
         </main>
       </div>
       <SearchOverlay app={app} />

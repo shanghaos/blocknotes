@@ -20,6 +20,7 @@ import {
   backdropVariants, dismissOverlay, mountOverlay, paneClipTransition, paneContentVariants,
   popoverVariants, surfaceVariants, usePresence,
 } from "./ui-motion.js";
+import { panesRegistry, paneEntryFor } from "./plugins/registry.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 // JSX 文本自带转义；esc 仅用于少数拼接属性场景
@@ -868,6 +869,21 @@ function RightPaneToolbar({ app, tab, open, onSelect }) {
         disabled={!app.currentDocId}
         onClick={() => onSelect("history")}
       ><History size={16} strokeWidth={1.8} aria-hidden="true" /></button>
+      {/* 插件面板槽位（M4 §3.5）：三个内置页签之后按 order 渲染；docScoped 面板无文档时禁用 */}
+      {[...panesRegistry.all()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100)).map((entry) => (
+        <button
+          key={entry.id}
+          type="button"
+          id={`btn-right-pane-${entry.id}`}
+          className={`tb-btn${open && tab === `pane:${entry.id}` ? " active" : ""}`}
+          title={t(entry.title || entry.id)}
+          aria-label={t(entry.title || entry.id)}
+          aria-pressed={open && tab === `pane:${entry.id}`}
+          aria-controls="rightpane"
+          disabled={Boolean(entry.docScoped) && !app.currentDocId}
+          onClick={() => onSelect(`pane:${entry.id}`)}
+        >{entry.icon}</button>
+      ))}
     </div>
   );
 }
@@ -919,6 +935,8 @@ export function Crumbs({ app, rightPaneTab, rightPaneOpen, onSelectRightPane }) 
 const RP_WIDTH_KEY = "bn:rightpane:width";
 const RP_WIDTH_MIN = 200;
 const RP_WIDTH_MAX = 480;
+// 面板槽位（§3.5）可声明更宽：声明的 minWidth/maxWidth 一律钳进 200–720
+const RP_PANE_WIDTH_MAX = 720;
 const RP_MINI_WIDTH = 36;
 const clampRpWidth = (value) => Math.min(RP_WIDTH_MAX, Math.max(RP_WIDTH_MIN, Math.round(value)));
 const readRpWidth = () => {
@@ -928,13 +946,56 @@ const readRpWidth = () => {
     return raw && Number.isFinite(value) ? clampRpWidth(value) : 260;
   } catch { return 260; }
 };
+// 面板的宽度上下界与记忆键按面板 id 分键；内置页签沿用原键
+const rpBoundsFor = (entry) => {
+  if (!entry) return { min: RP_WIDTH_MIN, max: RP_WIDTH_MAX };
+  const declared = (value) => Number.isFinite(value) ? Math.min(RP_PANE_WIDTH_MAX, Math.max(RP_WIDTH_MIN, Math.round(value))) : null;
+  const min = declared(entry.minWidth) ?? RP_WIDTH_MIN;
+  const max = declared(entry.maxWidth) ?? RP_WIDTH_MAX;
+  return { min: Math.min(min, max), max: Math.max(min, max) };
+};
+const rpWidthKeyFor = (entry) => entry ? `${RP_WIDTH_KEY}:${entry.id}` : RP_WIDTH_KEY;
+const readRpWidthFor = (entry) => {
+  const { min, max } = rpBoundsFor(entry);
+  try {
+    const raw = localStorage.getItem(rpWidthKeyFor(entry));
+    const value = Number(raw);
+    return raw && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : Math.min(max, Math.max(min, 260));
+  } catch { return Math.min(max, Math.max(min, 260)); }
+};
 const rpScrollBehavior = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+
+// 面板槽位（M4 §3.5）：React 组件形态（props: { app, docId, paneId }）或
+// mount(el, ctx) / unmount() 命令式形态。entry 以对象身份参与 effect 依赖：
+// 插件重载（撤销再登记）换新对象时重挂。
+function PaneSlot({ entry, app, docId }) {
+  const hostRef = useRef(null);
+  useEffect(() => {
+    if (entry.component) return;
+    const el = hostRef.current;
+    if (!el || !entry.mount) return;
+    let cleanup = null;
+    try { cleanup = entry.mount(el, { app, docId }) || null; } catch (e) { console.error(`[pane] ${entry.id} mount 失败:`, e); }
+    return () => {
+      try { (typeof cleanup === "function" ? cleanup : entry.unmount)?.(); } catch { /* 尽力而为 */ }
+    };
+  }, [entry]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (entry.component) {
+    const Component = entry.component;
+    return <div className="rp-pane-slot"><Component app={app} docId={docId} paneId={entry.id} /></div>;
+  }
+  return <div ref={hostRef} className="rp-pane-slot" />;
+}
 
 export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, onClose }) {
   const { t } = useI18n();
   const paneRef = useRef(null);
   const bodyRef = useRef(null);
   const resizeRef = useRef(null);
+  // 面板槽位（M4 §3.5）：pane:<id> 页签命中已登记的面板时跳过文档数据加载
+  const paneEntry = paneEntryFor(tab);
+  const rpBounds = rpBoundsFor(paneEntry);
+  const rpClamp = (value) => Math.min(rpBounds.max, Math.max(rpBounds.min, Math.round(value)));
   const [outlineCurrent, setOutlineCurrent] = useState(null); // 大纲当前节（scrollspy 高亮）
   const [outlineLevelIndex, setOutlineLevelIndex] = useState(null);
   const [collapsed, setCollapsed] = useState(false);
@@ -951,7 +1012,7 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
   useEffect(() => {
     let cancelled = false;
     setLoadErr(null);
-    if (!docId || tab === "outline") return;
+    if (!docId || paneEntry || tab === "outline") return;
     (async () => {
       try {
         if (tab === "backlinks") {
@@ -967,7 +1028,13 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
     })();
     return () => { cancelled = true; };
     // refsNonce：编辑产生新引用时重拉反链/历史
-  }, [tab, docId, app.refsNonce, app.version && 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tab, docId, paneEntry, app.refsNonce, app.version && 0]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 换页签 / 面板时按各自的键与界恢复宽度（内置页签沿用 bn:rightpane:width）
+  useEffect(() => { setWidth(readRpWidthFor(paneEntry)); }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    try { localStorage.setItem(rpWidthKeyFor(paneEntry), String(width)); } catch { /* 隐私模式下忽略持久化失败 */ }
+  }, [width, paneEntry]);
 
   useEffect(() => {
     setOutlineLevelIndex(null);
@@ -982,9 +1049,6 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
     return () => query.removeEventListener("change", onChange);
   }, []);
   useEffect(() => { if (isNarrow) setCollapsed(false); }, [isNarrow]);
-  useEffect(() => {
-    try { localStorage.setItem(RP_WIDTH_KEY, String(width)); } catch { /* 隐私模式下忽略持久化失败 */ }
-  }, [width]);
 
   const outline = useMemo(() => {
     const focusBlock = app.editor?.focusId ? app.editor.findBlock(app.editor.focusId)?.block : null;
@@ -994,7 +1058,7 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
   const lastOutlineLevelIndex = Math.max(0, outlineLevels.length - 1);
   const activeOutlineLevelIndex = Math.min(outlineLevelIndex ?? lastOutlineLevelIndex, lastOutlineLevelIndex);
   const visibleOutline = outline.filter((heading) => outlineLevels.indexOf(heading.level) <= activeOutlineLevelIndex);
-  const paneTitle = t(isWhiteboard ? "元素" : tab === "outline" ? "大纲" : tab === "backlinks" ? "反链" : "历史");
+  const paneTitle = paneEntry ? t(paneEntry.title || paneEntry.id) : t(isWhiteboard ? "元素" : tab === "outline" ? "大纲" : tab === "backlinks" ? "反链" : "历史");
   const isOutlineActive = (id) => outlineCurrent === id || app.editor?.focusId === id;
   const miniOutlineWidth = (level) => Math.max(28, 100 - (level - (outlineLevels[0] || 1)) * 14);
   useEffect(() => { if (!outline.length) setCollapsed(false); }, [outline.length]);
@@ -1049,7 +1113,7 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
     const start = resizeRef.current;
     if (!start) return;
     const delta = side === "left" ? e.clientX - start.x : start.x - e.clientX;
-    setWidth(clampRpWidth(start.width + delta));
+    setWidth(rpClamp(start.width + delta));
   };
   const onResizeUp = (e) => {
     if (!resizeRef.current) return;
@@ -1061,7 +1125,7 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
     const direction = e.key === "ArrowRight" ? 1 : -1;
-    setWidth((value) => clampRpWidth(value + direction * (side === "left" ? 1 : -1) * 10));
+    setWidth((value) => rpClamp(value + direction * (side === "left" ? 1 : -1) * 10));
   };
   const scrollDocTo = (bottom) => {
     const scroller = paneRef.current?.closest(".workarea")?.querySelector(".doc-area");
@@ -1134,11 +1198,11 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
       id="rightpane"
       className={`rightpane rp-open${pinned ? " rp-pinned" : ""}${resizing ? " rp-resizing" : ""}`}
       data-tab={tab}
-      data-kind={isWhiteboard ? "whiteboard" : "doc"}
+      data-kind={paneEntry ? "pane" : isWhiteboard ? "whiteboard" : "doc"}
       data-side={side}
       data-collapsed={collapsed ? "true" : undefined}
       style={{ "--rp-width": `${width}px` }}
-      aria-label={t(tab === "outline" ? (isWhiteboard ? "元素面板" : "大纲面板") : tab === "backlinks" ? "反链面板" : "历史面板")}
+      aria-label={paneEntry ? t(paneEntry.title || paneEntry.id) : t(tab === "outline" ? (isWhiteboard ? "元素面板" : "大纲面板") : tab === "backlinks" ? "反链面板" : "历史面板")}
     >
       <div className="rp-head" role="toolbar" aria-label={t("面板工具")}>
         <span className="rp-title">{paneTitle}</span>
@@ -1231,8 +1295,28 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
           onKeyDown={onResizeKeyDown}
         />
       )}
+      {/* 面板槽位（§3.5）：保留拖拽调宽、固定、换边、关闭这些外壳 */}
+      {paneEntry && (
+        <div
+          className="rp-resize-handle"
+          role="separator"
+          aria-label={t("调整面板宽度")}
+          aria-orientation="vertical"
+          aria-valuemin={rpBounds.min}
+          aria-valuemax={rpBounds.max}
+          aria-valuenow={width}
+          tabIndex={0}
+          onPointerDown={onResizeDown}
+          onPointerMove={onResizeMove}
+          onPointerUp={onResizeUp}
+          onPointerCancel={onResizeUp}
+          onKeyDown={onResizeKeyDown}
+        />
+      )}
       <div ref={bodyRef} className="rp-body">
-        {!docId ? (
+        {paneEntry ? (
+          <PaneSlot entry={paneEntry} app={app} docId={docId} />
+        ) : !docId ? (
           <div className="rp-empty"><span>{t("未打开文档")}</span></div>
         ) : tab === "outline" ? (
           isWhiteboard ? (

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>印记</title>
+  <link rel="stylesheet" href="/style.css">
+  <script>
+    // 首帧前定主题与语言，避免闪白和文档语言标记滞后
+    const savedLang = localStorage.getItem("bn.lang") || localStorage.getItem("buddy.lang");
+    const browserLang = navigator.language.toLowerCase();
+    document.documentElement.lang = savedLang === "en" || (!savedLang && browserLang.startsWith("en")) ? "en" : "zh-CN";
+    const saved = localStorage.getItem("bn.theme");
+    const theme = ["light", "dark", "gradient"].includes(saved) ? saved
+      : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "gradient");
+    document.documentElement.dataset.theme = theme;
+    const accent = (localStorage.getItem("bn.accent") || "").toLowerCase();
+    if (/^#[0-9a-f]{6}$/.test(accent)) document.documentElement.style.setProperty("--accent", accent);
+    else if (/^#[0-9a-f]{3}$/.test(accent)) document.documentElement.style.setProperty("--accent", "#" + [...accent.slice(1)].map((c) => c + c).join(""));
+    const uiFontStacks = {
+      sans: '"Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif',
+      serif: '"Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", SimSun, serif',
+      kai: '"Kaiti SC", "STKaiti", KaiTi, "Noto Serif CJK SC", serif',
+    };
+    const savedFont = localStorage.getItem("bn.fontFamily");
+    if (uiFontStacks[savedFont]) document.documentElement.style.setProperty("--font-ui", uiFontStacks[savedFont]);
+    const savedFontSize = Number(localStorage.getItem("bn.fontSize"));
+    if (Number.isInteger(savedFontSize) && savedFontSize >= 12 && savedFontSize <= 18) {
+      document.documentElement.style.setProperty("--font-ui-size", savedFontSize + "px");
+    }
+    // 白板引擎按 color-scheme 属性切换画布调色板，随主题同步
+    document.documentElement.dataset.colorScheme = theme === "dark" ? "dark" : "light";
+  </script>
+  <!-- 原生插件依赖解析（设计 §3.4）：插件包构建时把 react/react-dom/blocknotes
+       设为 external，运行时映射到宿主构建产物的固定文件名，保证 React 只有一份。
+       落点是 sdk.js 而非 react-vendor chunk——chunk 只导出宿主用到的极少数
+       interop 绑定，插件的具名导入（createElement 等）在上面绑不住；sdk.js
+       是导出面齐全的 ESM 入口，内部引用同一份 vendor，React 实例仍全局唯一 -->
+
+  <script type="importmap">
+    {
+      "imports": {
+        "react": "/assets/sdk.js",
+        "react-dom": "/assets/sdk.js",
+        "react-dom/client": "/assets/sdk.js",
+        "react/jsx-runtime": "/assets/sdk.js",
+        "blocknotes": "/assets/sdk.js"
+      }
+    }
+  </script>
+  <script type="module" crossorigin src="/assets/main.js"></script>
+  <link rel="modulepreload" crossorigin href="/assets/react-vendor.js">
+  <link rel="stylesheet" crossorigin href="/assets/main-7_Wm4oTC.css">
+</head>
+<body>
+  <div id="root"></div>
+  <script>
+    // 兜底诊断：模块脚本未能加载（副本缺文件 / service 地址失效 / 环境限制）
+    // 时页面是静默白屏——3s 后仍无 app 实例即给出可见提示。
+    setTimeout(() => {
+      if (window.__bnApp) return;
+      const bar = document.createElement("div");
+      bar.style.cssText = "position:fixed;left:12px;right:12px;bottom:12px;z-index:999;background:#7a2e1e;color:#fff;padding:10px 14px;border-radius:10px;font:13px/1.6 'Microsoft YaHei',sans-serif";
+      const message = document.documentElement.lang === "en"
+        ? "The Block Notes frontend failed to start (scripts did not load). Please <b>close this window and reopen it</b>. The service address may have changed; if this keeps happening, reinstall the plugin from the plugin market.<br><span style='opacity:.75'>"
+        : "印记前端未能启动（脚本没有加载成功）。请<b>关闭本窗口后重新打开</b>——服务地址可能已变更；若反复出现，请卸载后从插件市场重新安装本插件。<br><span style='opacity:.75'>";
+      bar.innerHTML = message + location.href + "</span>";
+      document.body.appendChild(bar);
+    }, 3000);
+  </script>
+</body>
+</html>

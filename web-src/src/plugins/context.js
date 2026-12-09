@@ -7,7 +7,7 @@ import { api, toast } from "../api.js";
 import { getLanguage, subscribeLanguage, t as translate } from "../i18n.js";
 import {
   blockMenuRegistry, blockRenderRegistry, commandsRegistry, docKindsRegistry,
-  settingsPagesRegistry, slashRegistry, topbarRegistry,
+  panesRegistry, paneUi, settingsPagesRegistry, slashRegistry, topbarRegistry,
   DOC_KIND_RE, ENVELOPE_LANG,
 } from "./registry.js";
 import { LIMITS, cloneBlocks } from "../../../core.mjs";
@@ -117,6 +117,34 @@ export function createPluginContext({ host, entry }) {
         host.trackUndo(name, undo);
         return undo;
       },
+      // 右栏面板槽位（M4 §3.5）：{ id, title, icon, order, docScoped, minWidth, maxWidth,
+      // component | mount/unmount }。返回撤销函数；停用后正显示的面板由壳层自动关闭。
+      registerPane: (entry) => {
+        const id = entry?.id;
+        if (!id || typeof id !== "string") throw new Error("registerPane 需要 id（字符串）");
+        if (panesRegistry.get(id)) throw new Error(`右栏面板 id 已被登记：${id}`);
+        const num = (value) => (Number.isFinite(value) ? value : null);
+        const undo = panesRegistry.register({
+          id,
+          title: entry?.title || id,
+          icon: entry?.icon || "🧩",
+          order: num(entry?.order) ?? 100,
+          docScoped: Boolean(entry?.docScoped),
+          minWidth: num(entry?.minWidth),
+          maxWidth: num(entry?.maxWidth),
+          component: typeof entry?.component === "function" ? entry.component : null,
+          mount: typeof entry?.mount === "function" ? entry.mount : null,
+          unmount: typeof entry?.unmount === "function" ? entry.unmount : null,
+        }, name);
+        host.trackUndo(name, undo);
+        return undo;
+      },
+      // 打开 / 关闭本插件登记的右栏面板（App 壳订阅 paneUi 后切换右栏）
+      openPane: (id) => {
+        if (!panesRegistry.get(id)) throw new Error(`右栏面板不存在：${id}`);
+        paneUi.openPane(id);
+      },
+      closePane: () => paneUi.closePane(),
       toast: (message, tone) => toast(message, tone),
       confirm: (title, text, options = {}) => new Promise((resolve) => {
         import("../siyuan/shim.js").then(({ confirm }) => {

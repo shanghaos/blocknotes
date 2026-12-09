@@ -193,7 +193,27 @@ export default definePlugin({
       mount(el) { el.innerHTML = '<div id="fixture-page-ok">page-mounted</div>'; },
     });
 
-    return () => { undoDock?.(); };
+    // M4 §3.5 右栏面板槽位：命令式 mount/unmount 面板 + docScoped 组件面板
+    const undoPane = ctx.ui.registerPane({
+      id: "fixture-pane",
+      title: "夹具面板槽位",
+      icon: "🧪",
+      order: 10,
+      mount(el) { el.innerHTML = '<div id="fixture-pane-ok">pane-mounted</div>'; },
+      unmount(el) { el.innerHTML = ""; },
+    });
+    const undoDocPane = ctx.ui.registerPane({
+      id: "fixture-doc-pane",
+      title: "夹具文档面板",
+      icon: "📎",
+      order: 20,
+      docScoped: true,
+      component: () => createElement("div", { id: "fixture-doc-pane-ok" }, "doc-pane-mounted"),
+    });
+    window.__fixtureOpenPane = () => ctx.ui.openPane("fixture-pane");
+    window.__fixtureClosePane = () => ctx.ui.closePane();
+
+    return () => { undoDock?.(); undoPane?.(); undoDocPane?.(); window.__fixtureOpenPane = null; window.__fixtureClosePane = null; };
   },
 });
 `);
@@ -389,6 +409,25 @@ try {
   await cdp.eval(`document.querySelector(".settings-close")?.click()`);
   await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 3000);
 
+  // ---------- R2.5 右栏面板槽位（M4 §3.5） ----------
+  console.log("[R2.5] 面板槽位");
+  check("工具栏出现面板按钮", await waitFor(async () => await cdp.eval(
+    `Boolean(document.getElementById("btn-right-pane-fixture-pane") && document.getElementById("btn-right-pane-fixture-doc-pane"))`), 10000));
+  // 清掉全部页签 → 无文档状态（面板 docScoped:false 时无文档也应可用）
+  await cdp.eval(`(() => { const app = window.__bnApp; for (const tab of [...app.tabs]) app.closeTab(tab.docId, { navigate: true }); return true; })()`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.currentDocId === null`), 5000);
+  await cdp.eval(`window.__fixtureOpenPane()`);
+  const paneMounted = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("#rightpane #fixture-pane-ok"))`), 8000);
+  check("无文档时 ctx.ui.openPane 可打开并渲染", paneMounted);
+  check("面板标题显示", await cdp.eval(`(document.querySelector("#rightpane .rp-title")?.textContent || "").includes("夹具面板槽位")`));
+  check("docScoped 面板无文档时按钮禁用", await cdp.eval(`document.getElementById("btn-right-pane-fixture-doc-pane")?.disabled === true`));
+  await cdp.eval(`window.__fixtureClosePane()`);
+  await waitFor(async () => await cdp.eval(`!document.getElementById("rightpane")`), 5000);
+  check("ctx.ui.closePane 关闭面板", await cdp.eval(`!document.getElementById("rightpane")`));
+  // 工具栏按钮形态打开
+  await cdp.eval(`document.getElementById("btn-right-pane-fixture-pane").click()`);
+  check("工具栏按钮打开面板", await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("#rightpane #fixture-pane-ok"))`), 5000));
+
   // ---------- R3 启停与空间切换重载 ----------
   // 与设置页开关同链路：PATCH 后由前端触发宿主重载（plugin-manager 的 togglePlugin）
   console.log("[R3] 启停与空间切换");
@@ -397,6 +436,9 @@ try {
   await cdp.eval(`window.__pluginHost.reload()`);
   const dockGone = await waitFor(async () => await cdp.eval(`!document.querySelector('.sy-dock-rail .dock__item[data-type="${DOCK_KEY}"]')`), 15000);
   check("停用后 dock 消失", dockGone);
+  // 卸载即回滚（§3.5）：停用前面板正显示 → 停用重载后右栏自动关闭、按钮消失
+  check("停用后正显示的面板右栏自动关闭", await waitFor(async () => await cdp.eval(`!document.getElementById("rightpane")`), 10000));
+  check("停用后面板按钮消失", await waitFor(async () => await cdp.eval(`!document.getElementById("btn-right-pane-fixture-pane") && !document.getElementById("btn-right-pane-fixture-doc-pane")`), 10000));
   await api(appPort, "PATCH", `/api/siyuan/plugins/${FIXTURE_NAME}`, { enabled: true });
   await cdp.eval(`window.__pluginHost.reload()`);
   const dockBack = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.sy-dock-rail .dock__item[data-type="${DOCK_KEY}"]'))`), 15000);
