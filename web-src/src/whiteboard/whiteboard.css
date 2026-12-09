@@ -1,0 +1,420 @@
+/* 块笔记白板样式入口（MOKI 原生引擎 + 宿主页）。
+ *
+ * Tailwind v4 在这里的取舍：
+ * - 不启用 Preflight：它会给全站 <ul>/<h1>… 等元素重置样式，波及块笔记编辑器；
+ *   白板子树需要的最小重置写在下方 .bn-wb-scope 作用域内。
+ * - 工具类不包进 @layer utilities：块笔记 style.css 是未分层的全局样式
+ *   （button/input 元素规则），进了 layer 的工具类会被它们整体压过。
+ * - source(none) + 显式 @source：只扫描白板目录，生成的工具类不会命中块笔记其余界面。 */
+@import "tailwindcss/theme.css";
+@import "tailwindcss/utilities.css" source(none);
+@import "./vendor/moki/web/dark-list-surfaces.css";
+@source "./vendor/moki/web/components";
+@source "../WhiteboardNote.jsx";
+
+@custom-variant hover (&:hover);
+
+/* ---------- 白板子树内的最小重置（对齐 Tailwind Preflight 的相关条目） ---------- */
+:where(.bn-wb-scope, .bn-wb-scope *, .bn-wb-scope ::before, .bn-wb-scope ::after) {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0 solid;
+}
+
+:where(.bn-wb-scope) {
+  line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+  tab-size: 4;
+  -webkit-tap-highlight-color: transparent;
+}
+
+:where(.bn-wb-scope :is(h1, h2, h3, h4, h5, h6)) {
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+:where(.bn-wb-scope a) {
+  color: inherit;
+  text-decoration: inherit;
+}
+
+:where(.bn-wb-scope :is(button, input, select, optgroup, textarea)) {
+  font: inherit;
+  font-feature-settings: inherit;
+  font-variation-settings: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  border-radius: 0;
+  background-color: transparent;
+  opacity: 1;
+}
+
+:where(.bn-wb-scope textarea) {
+  resize: vertical;
+}
+
+:where(.bn-wb-scope :is(ol, ul, menu)) {
+  list-style: none;
+}
+
+:where(.bn-wb-scope :is(img, svg, video, canvas, audio, iframe, embed, object)) {
+  display: block;
+  vertical-align: middle;
+}
+
+:where(.bn-wb-scope :is(img, video)) {
+  max-width: 100%;
+  height: auto;
+}
+
+/* ---------- 宿主根节点 ---------- */
+.whiteboard-note {
+  position: relative;
+  isolation: isolate;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.whiteboard-note.is-fullscreen {
+  z-index: 500;
+}
+
+/* 全屏定位由根节点 is-fullscreen 类接管：Tailwind 工具类在本文件里先于自定义规则
+   进 bundle，.fixed 与 .whiteboard-canvas-frame 同特异性时被后者的 position:relative
+   压掉（画布全屏因此从未真正覆盖视口），定位不能靠 JSX 上的工具类表达 */
+.whiteboard-note.is-fullscreen .whiteboard-canvas-frame {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+}
+
+/* 画布框与标题行共纸面：无框、无圆角、无投影，画布铺满 doc-area
+   （「画布续纸」，见 style.css 白板段）；全屏态本来就是 fixed inset-0。 */
+.whiteboard-canvas-frame {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.whiteboard-canvas {
+  --color-background: #fbfbfd;
+  font-family: var(--font-ui);
+}
+
+.whiteboard-canvas[data-tool-cursor="true"] .native-whiteboard-canvas {
+  cursor: var(--whiteboard-tool-cursor-light) !important;
+}
+
+html[data-color-scheme="dark"] .whiteboard-canvas[data-tool-cursor="true"] .native-whiteboard-canvas {
+  cursor: var(--whiteboard-tool-cursor-dark) !important;
+}
+
+.whiteboard-canvas[data-tool-cursor="true"] .native-whiteboard-canvas[data-panning="true"] {
+  cursor: grabbing !important;
+}
+
+/* ---------- 宿主自绘控件：走块笔记主题令牌，亮暗随 data-theme 自动切换 ---------- */
+.bn-wb-scope .wb-alert {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* 宿主 .whiteboard-note 已无内边距，横幅自带留白浮在画布上缘 */
+  margin: 10px 14px;
+  padding: 8px 8px 8px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 32%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.bn-wb-scope .wb-alert > button {
+  flex-shrink: 0;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: inherit;
+  opacity: 0.72;
+}
+
+.bn-wb-scope .wb-alert > button:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+.bn-wb-scope .bn-wb-btn-primary,
+.bn-wb-scope .bn-wb-btn-muted {
+  padding: 8px 16px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 700;
+  transition: filter 0.12s, background-color 0.12s, color 0.12s;
+}
+
+.bn-wb-scope .bn-wb-btn-primary {
+  background: var(--accent);
+  color: #fff;
+}
+
+.bn-wb-scope .bn-wb-btn-primary:hover {
+  background: var(--accent-deep);
+}
+
+.bn-wb-scope .bn-wb-btn-muted {
+  background: var(--accent-soft);
+  color: var(--fg-mute);
+}
+
+.bn-wb-scope .bn-wb-btn-muted:hover {
+  color: var(--accent);
+}
+
+.bn-wb-scope :is(.bn-wb-btn-primary, .bn-wb-btn-muted):disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ---------- MOKI 悬浮菜单表面（上游 styles.css .moki-menu-* 一族） ---------- */
+.moki-menu-surface {
+  border: 1px solid rgba(218, 220, 232, 0.92);
+  border-radius: 1rem;
+  background: rgba(255, 255, 255, 0.975);
+  box-shadow:
+    0 18px 48px rgba(31, 35, 58, 0.2),
+    0 3px 10px rgba(31, 35, 58, 0.08);
+  backdrop-filter: blur(18px);
+  animation: moki-menu-enter 140ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+
+.moki-menu-surface :is([role="menuitem"], [role="menuitemradio"]):active {
+  transform: scale(0.985);
+}
+
+.moki-menu-surface :is([role="menuitem"], [role="menuitemradio"]):disabled {
+  cursor: not-allowed;
+  opacity: 0.38;
+}
+
+@keyframes moki-menu-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bn-wb-scope .moki-menu-surface {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* ---------- 暗色主题覆盖 ----------
+   自上游 dark-theme-overrides.css 中与画布引擎相关的条目；
+   选择器作用域由 #root 收窄为白板根节点 .bn-wb-scope。 */
+html[data-color-scheme="dark"] .bn-wb-scope .native-whiteboard.native-whiteboard {
+  --whiteboard-control-border: rgba(122, 132, 168, 0.22);
+  --whiteboard-control-border-hover: rgba(151, 160, 194, 0.34);
+  --whiteboard-control-border-active: rgba(170, 164, 255, 0.48);
+  background-color: #151a28 !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas
+  :is([data-whiteboard-control-surface], [data-whiteboard-control-button]) {
+  border-color: var(--whiteboard-control-border, rgba(122, 132, 168, 0.28)) !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas
+  [data-whiteboard-control-surface]:not(canvas):not(.bn-wb-dialog) {
+  background-color: rgba(28, 33, 49, 0.94) !important;
+  color: #dfe4f2 !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.03),
+    0 8px 24px rgba(5, 8, 18, 0.34) !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas
+  [data-whiteboard-control-surface]:not(.bn-wb-dialog) > button {
+  color: #cfd5e6;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas
+  [data-whiteboard-control-surface]:not(.bn-wb-dialog) > button:not(:disabled):hover {
+  background-color: rgba(122, 132, 168, 0.18);
+  color: #f1f3fa;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas
+  [data-whiteboard-toolbox] > span[aria-hidden="true"] {
+  background-color: rgba(122, 132, 168, 0.24) !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas
+  [data-whiteboard-control-button] {
+  background-color: rgba(28, 33, 49, 0.94) !important;
+  color: #c7bfff !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas [data-whiteboard-control-button]:hover {
+  border-color: var(--whiteboard-control-border-hover, rgba(151, 160, 194, 0.34)) !important;
+  background-color: rgba(42, 48, 69, 0.96) !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas
+  [data-whiteboard-control-button]:is(:focus-visible, [aria-expanded="true"], [aria-pressed="true"]) {
+  border-color: var(--whiteboard-control-border-active, rgba(170, 164, 255, 0.48)) !important;
+}
+
+html[data-color-scheme="dark"] .moki-menu-surface {
+  border-color: rgba(75, 84, 111, 0.94) !important;
+  background: rgba(28, 33, 49, 0.985) !important;
+  color: #e8eaf4;
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.44),
+    0 3px 10px rgba(0, 0, 0, 0.3);
+}
+
+html[data-color-scheme="dark"] .moki-menu-surface
+  :is([role="menuitem"], [role="menuitemradio"]):is(:hover, :focus-visible),
+html[data-color-scheme="dark"] .moki-menu-surface [role="menuitemradio"][aria-checked="true"] {
+  background: #2b2948;
+  color: #aaa4ff;
+}
+
+html[data-color-scheme="dark"] .moki-menu-divider {
+  background: #3a4157;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope [data-whiteboard-color-menu] {
+  color-scheme: dark;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope [data-whiteboard-color-menu] .native-whiteboard-color-swatch {
+  --tw-ring-offset-color: #1c2131 !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope [data-whiteboard-color-menu] .native-whiteboard-color-section .native-whiteboard-color-swatch {
+  --tw-ring-offset-color: #242a3c !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope [data-whiteboard-color-menu] .native-whiteboard-opacity-slider {
+  color-scheme: dark;
+  accent-color: #8f87ef;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas .native-whiteboard-text-sizes {
+  background: rgba(15, 20, 33, 0.62) !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas .native-whiteboard-text-toolbar-group {
+  border-color: rgba(122, 132, 168, 0.22) !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas .native-whiteboard-text-control {
+  color: #aeb5c9 !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas .native-whiteboard-text-control[aria-pressed="true"] {
+  background: #45406f !important;
+  color: #ddd9ff !important;
+  box-shadow: inset 0 0 0 1px rgba(170, 164, 255, 0.5) !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas
+  .native-whiteboard-text-control[aria-pressed="false"]:hover,
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas .native-whiteboard-text-color-trigger:hover {
+  background: rgba(122, 132, 168, 0.16) !important;
+  color: #eef0f8 !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas .native-whiteboard-text-color-trigger {
+  color: #c8cede !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas .native-whiteboard-text-color-trigger[aria-expanded="true"] {
+  background: #45406f !important;
+  color: #f0edff !important;
+  box-shadow: inset 0 0 0 1px rgba(170, 164, 255, 0.5) !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas .native-whiteboard-current-color {
+  border-color: #242a3c !important;
+  box-shadow: 0 0 0 1px rgba(213, 218, 235, 0.62) !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas .native-whiteboard-edit-control {
+  color: #c5cbdb !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas
+  .native-whiteboard-edit-control:is([aria-pressed="true"], [aria-checked="true"], [aria-expanded="true"]) {
+  background: #45406f !important;
+  color: #e2deff !important;
+  box-shadow: inset 0 0 0 1px rgba(170, 164, 255, 0.52) !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas .native-whiteboard-edit-control:hover {
+  background: rgba(122, 132, 168, 0.17) !important;
+  color: #f1f3fa !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas
+  .native-whiteboard-edit-control:is([aria-pressed="true"], [aria-checked="true"], [aria-expanded="true"]):hover {
+  background: #514a80 !important;
+  color: #f0edff !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas .native-whiteboard-paint-color-trigger {
+  color: #cbd1e1 !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas .native-whiteboard-menu-section {
+  border: 1px solid rgba(122, 132, 168, 0.2) !important;
+  background: #242a3c !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas .native-whiteboard-menu-card {
+  border-color: rgba(122, 132, 168, 0.28) !important;
+  background: #242a3c !important;
+  color: #dce0ec !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas .native-whiteboard-menu-card:hover {
+  border-color: rgba(170, 164, 255, 0.52) !important;
+  background: #302d50 !important;
+  color: #e2deff !important;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope
+  :is(.native-whiteboard-link-preview, .native-whiteboard-link-preview-fallback) {
+  background: #ffffff !important;
+  color-scheme: light;
+  box-shadow: inset 0 0 0 1px rgba(122, 132, 168, 0.2);
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope .native-whiteboard-preview-toggle {
+  color: #d8d4ff !important;
+  border-color: rgba(170, 164, 255, 0.36) !important;
+  background: rgba(30, 36, 54, 0.94) !important;
+}
+
+/* 内嵌网页/视频保持自身的明暗上下文，画布位图不受表单控件配色影响 */
+html[data-color-scheme="dark"] .bn-wb-scope :is(.native-whiteboard-canvas, video, iframe, canvas) {
+  color-scheme: light;
+}
+
+html[data-color-scheme="dark"] .bn-wb-scope [data-whiteboard-page-toolbar] > span[aria-hidden="true"] {
+  background: rgba(122, 132, 168, 0.22) !important;
+}

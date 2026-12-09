@@ -1,0 +1,26 @@
+{
+  "name": "material-file-icons",
+  "author": "shang",
+  "url": "",
+  "version": "1.0.0",
+  "minAppVersion": "3.7.0",
+  "displayName": {
+    "default": "Material File Icons (Color)",
+    "zh-CN": "Material 文件图标（彩色）"
+  },
+  "description": {
+    "default": "1052 colorful file-type icons from material-icon, with 199 UI icons mapped for SiYuan.",
+    "zh-CN": "由 material-icon 转换的 1052 个彩色文件类型图标，并映射 199 个思源 UI 图标。"
+  },
+  "readme": {
+    "default": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
+  "keywords": [
+    "material",
+    "file-icon",
+    "colorful",
+    "图标",
+    "文件图标"
+  ]
+}

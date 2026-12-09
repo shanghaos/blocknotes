@@ -1,0 +1,7 @@
+/* 插件样式（plugin.json css 字段指向；宿主以 <link> 注入，卸载时移除） */
+
+.my-plugin { padding: 16px; }
+
+.my-plugin-body { display: flex; flex-direction: column; gap: 12px; }
+
+.my-plugin-counter { padding: 6px 12px; cursor: pointer; }

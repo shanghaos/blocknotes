@@ -1,0 +1,40 @@
+{
+  "name": "feishu-collector",
+  "displayName": {
+    "default": "Feishu Collector",
+    "zh_CN": "飞书采集",
+    "en_US": "Feishu Collector"
+  },
+  "description": {
+    "default": "Receive Feishu bot messages, parse WeChat Official Account articles, and save them into the current space. Runs as a companion service (Node.js ≥ 22 required).",
+    "zh_CN": "接收飞书应用机器人消息，解析微信公众号文章并保存到当前笔记空间。以伴生服务运行，需要本机安装 Node.js（≥ 22）。",
+    "en_US": "Receive Feishu bot messages, parse WeChat Official Account articles, and save them into the current space. Runs as a companion service (Node.js ≥ 22 required)."
+  },
+  "version": "0.1.0",
+  "author": "blocknotes",
+  "api": "blocknotes",
+  "engines": {
+    "blocknotes": ">=0.2.0"
+  },
+  "main": "index.js",
+  "css": "index.css",
+  "capabilities": [
+    "notes:write",
+    "storage",
+    "net"
+  ],
+  "service": {
+    "runtime": "node",
+    "minRuntimeVersion": "22",
+    "entry": "service/index.mjs",
+    "health": "/health",
+    "readyTimeoutMs": 15000,
+    "mcpTools": true
+  },
+  "frontends": [
+    "all"
+  ],
+  "backends": [
+    "all"
+  ]
+}

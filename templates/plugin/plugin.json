@@ -1,0 +1,12 @@
+{
+  "name": "my-plugin",
+  "displayName": { "default": "My Plugin", "zh_CN": "我的插件", "en_US": "My Plugin" },
+  "version": "0.1.0",
+  "description": { "default": "A native blocknotes plugin.", "en_US": "A native blocknotes plugin." },
+  "author": "you",
+  "api": "blocknotes",
+  "engines": { "blocknotes": ">=0.2.0" },
+  "main": "index.js",
+  "css": "index.css",
+  "capabilities": ["notes:read"]
+}

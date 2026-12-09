@@ -1,0 +1,1745 @@
+use crate::block::{self, block_plain_text, clone_blocks_new_ids, create_block, extract_refs, extract_tags, find_block, get_block, get_block_mut, insert_blocks, merge_doc_blocks_preview, outline_of, parse_embed_query, remove_block, sanitize_blocks, walk_blocks, MergeDocInput};
+use crate::database::{self as dbmodel, DbLookup};
+use crate::error::AppError;
+use crate::markdown::{blocks_to_markdown, markdown_to_blocks};
+use crate::plugin_docs;
+use crate::util::{atomic_write, assert_id, frontmatter_text, new_id, now_iso, parse_frontmatter, read_json, regex, snippet_slice, stamp, today_local, truncate_chars, valid_block_id, write_json, write_json_line};
+use crate::whiteboard::{create_whiteboard, sanitize_whiteboard, whiteboard_element_count, whiteboard_pages, whiteboard_search_entries};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+pub struct NotesStore {
+    pub data_dir: PathBuf,
+    pub notebooks_dir: PathBuf,
+    pub docs_dir: PathBuf,
+    pub databases_dir: PathBuf,
+    pub plugin_docs_dir: PathBuf,
+    pub history_dir: PathBuf,
+    pub assets_dir: PathBuf,
+    pub context_dir: PathBuf,
+    pub settings: Value,
+    /// 文档解析缓存（id → 按 mtime+size 校验的解析结果）：
+    /// 列表/启动/检索/标签/书签/反链每次请求都要全库读文档，缓存让热路径免于重复解析；
+    /// 本模块的写/删即时失效，外部改动（编辑器、同步落盘、快照恢复）由 stat 校验兜底。
+    doc_cache: Mutex<HashMap<String, CachedDoc>>,
+}
+
+struct CachedDoc {
+    mtime_ms: i64,
+    size: u64,
+    doc: Arc<Value>,
+}
+
+fn mtime_ms(meta: &fs::Metadata) -> i64 {
+    meta.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+fn default_sync() -> Value {
+    json!({
+        "enabled": false, "provider": "s3", "endpoint": "", "region": "us-east-1",
+        "bucket": "", "prefix": "blocknotes", "accessKey": "", "secretKey": "",
+        "username": "", "password": "", "pathStyle": false, "autoStart": true, "intervalMin": 5,
+    })
+}
+
+fn default_bazaar() -> Value {
+    json!({ "active": "", "sources": [] })
+}
+
+fn parse_bazaar(raw: Option<&Value>) -> Value {
+    let Some(obj) = raw.and_then(Value::as_object) else { return default_bazaar(); };
+    let active = obj.get("active").and_then(Value::as_str).map(|v| truncate_chars(v.trim(), 512)).unwrap_or_default();
+    let mut sources = Vec::new();
+    if let Some(arr) = obj.get("sources").and_then(Value::as_array) {
+        for item in arr.iter().take(20) {
+            let Some(label) = item.get("label").and_then(Value::as_str).map(|v| truncate_chars(v.trim(), 64)).filter(|v| !v.is_empty()) else { continue; };
+            let Some(url) = item.get("url").and_then(Value::as_str).map(|v| truncate_chars(v.trim(), 512)).filter(|v| !v.is_empty()) else { continue; };
+            sources.push(json!({ "label": label, "url": url }));
+        }
+    }
+    json!({ "active": active, "sources": sources })
+}
+
+fn default_settings() -> Value {
+    json!({ "iconPacks": { "disabled": [] }, "uiIconPack": "", "siyuanPlugins": { "disabled": [] }, "dailyNote": { "notebookId": "" }, "bazaar": default_bazaar(), "sync": default_sync(), "feishuCollector": {} })
+}
+
+fn normalize_sync_prefix(value: &Value) -> Result<String, AppError> {
+    let raw = value.as_str().unwrap_or("").trim().replace('\\', "/");
+    let raw = raw.trim_matches('/');
+    if raw.is_empty() { return Ok("blocknotes".into()); }
+    let segments: Vec<&str> = raw.split('/').collect();
+    if segments.len() > 5 || segments.iter().any(|segment| !regex(r"^[\w][\w.-]{0,99}$").is_match(segment)) {
+        return Err(AppError::invalid("settings.sync.prefix 每段只能是字母数字与 - _ . 组成，/ 分隔最多 5 段"));
+    }
+    Ok(raw.to_string())
+}
+
+fn parse_sync(raw: &Value) -> Result<Value, AppError> {
+    let obj = raw.as_object().cloned().unwrap_or_default();
+    let num = |key: &str, default: u64, max: u64| obj.get(key).and_then(Value::as_f64).filter(|v| *v >= 0.0 && *v <= max as f64).map(|v| v as u64).unwrap_or(default);
+    let string = |key: &str, max: usize| obj.get(key).and_then(Value::as_str).map(|v| truncate_chars(v, max)).unwrap_or_default();
+    let endpoint = string("endpoint", 512);
+    if !endpoint.is_empty() && !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
+        return Err(AppError::invalid("settings.sync.endpoint 必须是 http(s) URL"));
+    }
+    Ok(json!({
+        "enabled": obj.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+        "provider": if obj.get("provider").and_then(Value::as_str) == Some("webdav") { "webdav" } else { "s3" },
+        "endpoint": endpoint,
+        "region": if obj.get("region").and_then(Value::as_str).filter(|v| !v.is_empty()).is_some() { string("region", 64) } else { "us-east-1".into() },
+        "bucket": string("bucket", 128), "prefix": normalize_sync_prefix(obj.get("prefix").unwrap_or(&Value::Null))?,
+        "accessKey": string("accessKey", 256), "secretKey": string("secretKey", 512),
+        "username": string("username", 256), "password": string("password", 512),
+        "pathStyle": obj.get("pathStyle").and_then(Value::as_bool).unwrap_or(false),
+        "autoStart": obj.get("autoStart").and_then(Value::as_bool).unwrap_or(true),
+        "intervalMin": num("intervalMin", 5, 1440),
+    }))
+}
+
+impl NotesStore {
+    pub fn new(data_dir: impl Into<PathBuf>, seed_welcome: bool) -> Result<Self, AppError> {
+        let data_dir = data_dir.into();
+        fs::create_dir_all(&data_dir)?;
+        let notebooks_dir = data_dir.join("notebooks");
+        let docs_dir = data_dir.join("docs");
+        let databases_dir = data_dir.join("databases");
+        let plugin_docs_dir = data_dir.join("plugin-docs");
+        let history_dir = data_dir.join("history");
+        let assets_dir = data_dir.join("assets");
+        let context_dir = data_dir.join("context");
+        for dir in [&notebooks_dir, &docs_dir, &databases_dir, &plugin_docs_dir, &history_dir, &assets_dir, &context_dir] { fs::create_dir_all(dir)?; }
+        let mut store = Self { data_dir, notebooks_dir, docs_dir, databases_dir, plugin_docs_dir, history_dir, assets_dir, context_dir, settings: default_settings(), doc_cache: Mutex::new(HashMap::new()) };
+        store.migrate_json_docs()?;
+        if seed_welcome { store.seed_welcome_if_empty()?; }
+        store.settings = store.load_settings()?;
+        Ok(store)
+    }
+
+    fn seed_welcome_if_empty(&mut self) -> Result<(), AppError> {
+        let has_docs = fs::read_dir(&self.docs_dir)?.filter_map(Result::ok).any(|entry| entry.file_name().to_string_lossy().ends_with(".json") || entry.file_name().to_string_lossy().ends_with(".md"));
+        let has_notebooks = fs::read_dir(&self.notebooks_dir)?.filter_map(Result::ok).any(|entry| entry.file_name().to_string_lossy().ends_with(".json"));
+        if has_docs || has_notebooks { return Ok(()); }
+        let welcome = block::welcome_library();
+        let nb_id = "20260101000000-nb00001";
+        let fixed_iso = "2026-01-01T00:00:00.000Z";
+        let nb = json!({ "id": nb_id, "name": welcome["notebook"]["name"], "icon": welcome["notebook"]["icon"], "created": fixed_iso, "updated": fixed_iso, "sort": 0 });
+        write_json(self.notebooks_dir.join(format!("{nb_id}.json")), &nb)?;
+        for (index, doc) in welcome["docs"].as_array().unwrap().iter().enumerate() {
+            let blocks = sanitize_blocks(&doc["blocks"], 0);
+            let file = json!({
+                "id": doc["id"], "notebookId": nb_id, "parentId": null, "sort": index,
+                "title": doc["title"], "icon": doc["icon"].as_str().unwrap_or(""),
+                "version": 1, "created": fixed_iso, "updated": fixed_iso, "blocks": blocks,
+            });
+            self.write_doc_file(&file)?;
+        }
+        Ok(())
+    }
+
+    pub fn list_notebooks(&self) -> Result<Vec<Value>, AppError> {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(&self.notebooks_dir)? {
+            let entry = entry?;
+            if !entry.file_name().to_string_lossy().ends_with(".json") { continue; }
+            if let Some(value) = read_json(entry.path()) { out.push(value); }
+        }
+        out.sort_by(|a, b| a["sort"].as_i64().unwrap_or(0).cmp(&b["sort"].as_i64().unwrap_or(0)).then(a["created"].as_str().unwrap_or("").cmp(b["created"].as_str().unwrap_or(""))));
+        Ok(out)
+    }
+
+    pub fn get_notebook(&self, id: &str) -> Result<Value, AppError> {
+        assert_id(id, "笔记本 id")?;
+        read_json(self.notebooks_dir.join(format!("{id}.json"))).ok_or_else(|| AppError::not_found(format!("笔记本不存在：{id}")))
+    }
+
+    pub fn create_notebook(&self, body: &Value) -> Result<Value, AppError> {
+        let name = body.get("name").and_then(Value::as_str).unwrap_or("").trim();
+        if name.is_empty() { return Err(AppError::invalid("笔记本名称不能为空")); }
+        let sort = self.list_notebooks()?.iter().map(|nb| nb["sort"].as_i64().unwrap_or(0) + 1).max().unwrap_or(0);
+        let nb = json!({
+            "id": new_id(), "name": truncate_chars(name, 100),
+            "icon": truncate_chars(body.get("icon").and_then(Value::as_str).unwrap_or(""), 16),
+            "created": now_iso(), "updated": now_iso(), "sort": sort,
+        });
+        write_json(self.notebooks_dir.join(format!("{}.json", nb["id"].as_str().unwrap())), &nb)?;
+        Ok(nb)
+    }
+
+    pub fn update_notebook(&self, id: &str, patch: &Value) -> Result<Value, AppError> {
+        let mut nb = self.get_notebook(id)?;
+        if let Some(name) = patch.get("name").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()) {
+            nb["name"] = json!(truncate_chars(name, 100));
+        }
+        if let Some(icon) = patch.get("icon").and_then(Value::as_str) { nb["icon"] = json!(truncate_chars(icon, 16)); }
+        nb["updated"] = json!(now_iso());
+        write_json(self.notebooks_dir.join(format!("{id}.json")), &nb)?;
+        Ok(nb)
+    }
+
+    pub fn delete_notebook(&self, id: &str, force: bool) -> Result<Value, AppError> {
+        self.get_notebook(id)?;
+        let docs = self.list_docs(Some(id))?;
+        if !docs.is_empty() && !force { return Err(AppError::conflict("HAS_DOCS", format!("笔记本下还有 {} 篇文档，需 force 才删除", docs.len()))); }
+        for doc in &docs { self.delete_doc(doc["id"].as_str().unwrap())?; }
+        let _ = fs::remove_file(self.notebooks_dir.join(format!("{id}.json")));
+        Ok(json!({ "deleted": id, "docsRemoved": docs.len() }))
+    }
+
+    pub fn doc_path(&self, id: &str) -> PathBuf { self.docs_dir.join(format!("{id}.md")) }
+    fn legacy_json_path(&self, id: &str) -> PathBuf { self.docs_dir.join(format!("{id}.json")) }
+    pub fn database_path(&self, id: &str) -> PathBuf { self.databases_dir.join(format!("{id}.json")) }
+    pub fn plugin_doc_path(&self, id: &str) -> PathBuf { self.plugin_docs_dir.join(format!("{id}.json")) }
+
+    /// 多维表格数据：sidecar JSON 为唯一数据源，缺失时为已有 database 文档补建默认表。
+    pub fn read_database_file(&self, id: &str) -> Result<Value, AppError> {
+        assert_id(id, "文档 id")?;
+        let path = self.database_path(id);
+        if let Some(value) = read_json(&path) { return Ok(dbmodel::sanitize_database(&value)); }
+        let fresh = dbmodel::create_default_database();
+        write_json(&path, &fresh)?;
+        Ok(fresh)
+    }
+
+    fn write_database_file(&self, id: &str, db: &Value) -> Result<(), AppError> {
+        assert_id(id, "文档 id")?;
+        write_json(self.database_path(id), &dbmodel::sanitize_database(db))
+    }
+
+    /// 插件文档数据：sidecar JSON 为数据源，缺失时按文档类型补建默认结构。
+    pub fn read_plugin_doc_file(&self, id: &str) -> Result<Value, AppError> {
+        assert_id(id, "文档 id")?;
+        let path = self.plugin_doc_path(id);
+        let kind_hint = self.cached_doc(id)?.as_ref()["kind"].as_str().unwrap_or("doc").to_string();
+        if let Some(value) = read_json(&path) { return Ok(plugin_docs::sanitize_plugin_doc(&value, &kind_hint)); }
+        let fresh = plugin_docs::sanitize_plugin_doc(&json!({}), &kind_hint);
+        write_json(&path, &fresh)?;
+        Ok(fresh)
+    }
+
+    fn write_plugin_doc_file(&self, id: &str, doc: &Value, kind_hint: &str) -> Result<(), AppError> {
+        assert_id(id, "文档 id")?;
+        // kind_hint 由调用方显式给出：create_doc 在 .md 落盘前就写 sidecar，此刻查不到文档
+        write_json(self.plugin_doc_path(id), &plugin_docs::sanitize_plugin_doc(doc, kind_hint))
+    }
+
+    pub fn read_doc_file(&self, id: &str) -> Result<Value, AppError> {
+        let mut doc = self.cached_doc(id)?.as_ref().clone();
+        if doc["kind"] == "database" {
+            if let Ok(db) = self.read_database_file(id) { doc["database"] = db; }
+        }
+        if plugin_docs::is_plugin_kind(doc["kind"].as_str().unwrap_or("doc")) {
+            if let Ok(plugin_doc) = self.read_plugin_doc_file(id) { doc["pluginData"] = plugin_doc; }
+        }
+        Ok(doc)
+    }
+
+    /// 单篇文档，优先走解析缓存。命中条件是 mtime+size 与上次解析一致——
+    /// 本仓库的写入与外部编辑器、同步落盘、快照恢复都产生新的修改时间。
+    fn cached_doc(&self, id: &str) -> Result<Arc<Value>, AppError> {
+        assert_id(id, "文档 id")?;
+        let path = self.doc_path(id);
+        let stat = match fs::metadata(&path) {
+            Ok(meta) => Some(meta),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(meta) = &stat {
+            let (mtime, size) = (mtime_ms(meta), meta.len());
+            {
+                let cache = self.doc_cache.lock().unwrap();
+                if let Some(hit) = cache.get(id) {
+                    if hit.mtime_ms == mtime && hit.size == size { return Ok(hit.doc.clone()); }
+                }
+            }
+            let raw = match fs::read_to_string(&path) {
+                Ok(raw) => raw,
+                // stat 与读取之间文件被删：按不存在走旧格式回退
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return self.legacy_doc(id),
+                Err(error) => return Err(error.into()),
+            };
+            let doc = Arc::new(Self::doc_from_markdown(id, &raw));
+            let mut cache = self.doc_cache.lock().unwrap();
+            if cache.len() >= 20_000 { cache.clear(); } // 防御性上限：id 长期翻转也不至于涨内存
+            cache.insert(id.to_string(), CachedDoc { mtime_ms: mtime, size, doc: doc.clone() });
+            return Ok(doc);
+        }
+        self.legacy_doc(id)
+    }
+
+    /// 旧 JSON 文档回退（Markdown 迁移前的存量），同样纳入缓存。
+    fn legacy_doc(&self, id: &str) -> Result<Arc<Value>, AppError> {
+        let path = self.legacy_json_path(id);
+        let raw = fs::read_to_string(&path).map_err(|_| AppError::not_found(format!("文档不存在：{id}")))?;
+        let parsed: Value = serde_json::from_str(&raw).map_err(|_| AppError::not_found(format!("文档不存在：{id}")))?;
+        let doc = Arc::new(parsed);
+        if let Ok(meta) = fs::metadata(&path) {
+            self.doc_cache.lock().unwrap().insert(id.to_string(), CachedDoc { mtime_ms: mtime_ms(&meta), size: meta.len(), doc: doc.clone() });
+        }
+        Ok(doc)
+    }
+
+    /// frontmatter + Kramdown 正文 → 文档对象。
+    fn doc_from_markdown(id: &str, raw: &str) -> Value {
+        let (meta, body) = parse_frontmatter(raw);
+        let kind = plugin_docs::normalize_kind(meta.get("kind").and_then(Value::as_str));
+        let whiteboard = meta.get("whiteboard").filter(|v| v.is_object()).map(sanitize_whiteboard);
+        let mut doc = json!({
+            "id": id,
+            "notebookId": meta.get("notebookId").cloned().unwrap_or(Value::Null),
+            "parentId": meta.get("parentId").cloned().unwrap_or(Value::Null),
+            "kind": kind,
+            "title": meta.get("title").and_then(Value::as_str).unwrap_or("无标题"),
+            "icon": meta.get("icon").and_then(Value::as_str).unwrap_or(""),
+            "pinned": meta.get("pinned").and_then(Value::as_bool).unwrap_or(false),
+            "sort": meta.get("sort").and_then(Value::as_i64).unwrap_or(0),
+            "version": meta.get("version").and_then(Value::as_i64).unwrap_or(1),
+            "created": meta.get("created").and_then(Value::as_str).unwrap_or(""),
+            "updated": meta.get("updated").and_then(Value::as_str).unwrap_or(""),
+            "attrs": meta.get("attrs").filter(|v| v.is_object()).cloned().unwrap_or(json!({})),
+            "whiteboard": whiteboard.unwrap_or(Value::Null),
+            "blocks": markdown_to_blocks(&body),
+        });
+        if doc["created"].as_str() == Some("") { doc["created"] = json!(now_iso()); }
+        if doc["updated"].as_str() == Some("") { doc["updated"] = json!(now_iso()); }
+        doc
+    }
+
+    pub fn write_doc_file(&self, file: &Value) -> Result<(), AppError> {
+        let id = file["id"].as_str().unwrap_or("");
+        assert_id(id, "文档 id")?;
+        let kind = plugin_docs::normalize_kind(file.get("kind").and_then(Value::as_str));
+        let mut meta = Map::new();
+        meta.insert("id".into(), json!(id));
+        meta.insert("notebookId".into(), file.get("notebookId").cloned().unwrap_or(Value::Null));
+        meta.insert("parentId".into(), file.get("parentId").cloned().unwrap_or(Value::Null));
+        meta.insert("kind".into(), json!(kind));
+        meta.insert("title".into(), json!(file.get("title").and_then(Value::as_str).unwrap_or("无标题")));
+        meta.insert("icon".into(), json!(file.get("icon").and_then(Value::as_str).unwrap_or("")));
+        meta.insert("pinned".into(), json!(file.get("pinned").and_then(Value::as_bool).unwrap_or(false)));
+        meta.insert("sort".into(), json!(file.get("sort").and_then(Value::as_i64).unwrap_or(0)));
+        meta.insert("version".into(), json!(file.get("version").and_then(Value::as_i64).unwrap_or(1)));
+        meta.insert("created".into(), json!(file.get("created").and_then(Value::as_str).unwrap_or("")));
+        meta.insert("updated".into(), json!(file.get("updated").and_then(Value::as_str).unwrap_or("")));
+        if let Some(attrs) = file.get("attrs").and_then(Value::as_object).filter(|v| !v.is_empty()) { meta.insert("attrs".into(), Value::Object(attrs.clone())); }
+        if let Some(board) = file.get("whiteboard").filter(|v| v.is_object()) { meta.insert("whiteboard".into(), sanitize_whiteboard(board)); }
+        let body = if kind == "database" {
+            let db = file.get("database").filter(|v| v.is_object()).cloned()
+                .or_else(|| self.read_database_file(id).ok())
+                .unwrap_or_else(dbmodel::create_default_database);
+            dbmodel::to_markdown_body(&dbmodel::sanitize_database(&db))
+        } else if plugin_docs::is_plugin_kind(&kind) {
+            let plugin_doc = file.get("pluginData").filter(|v| v.is_object()).cloned()
+                .or_else(|| self.read_plugin_doc_file(id).ok())
+                .unwrap_or_else(|| plugin_docs::sanitize_plugin_doc(&json!({}), &kind));
+            plugin_docs::to_markdown_body(&plugin_docs::sanitize_plugin_doc(&plugin_doc, &kind))
+        } else {
+            blocks_to_markdown(file.get("blocks").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]), true)
+        };
+        atomic_write(self.doc_path(id), format!("{}{}", frontmatter_text(&meta), body).as_bytes())?;
+        self.doc_cache.lock().unwrap().remove(id);
+        Ok(())
+    }
+
+    fn migrate_json_docs(&self) -> Result<(), AppError> {
+        let backup = self.data_dir.join("docs-json-backup");
+        let mut migrated = 0;
+        for entry in fs::read_dir(&self.docs_dir)? {
+            let entry = entry?;
+            if !entry.file_name().to_string_lossy().ends_with(".json") { continue; }
+            let Some(file) = read_json(entry.path()) else { continue };
+            if file.get("id").is_none() { continue; }
+            let mut clean = file.clone();
+            clean["blocks"] = Value::Array(sanitize_blocks(file.get("blocks").unwrap_or(&Value::Null), 0));
+            if let Some(board) = file.get("whiteboard").filter(|v| v.is_object()) { clean["whiteboard"] = sanitize_whiteboard(board); }
+            if self.write_doc_file(&clean).is_ok() {
+                fs::create_dir_all(&backup)?;
+                let _ = fs::rename(entry.path(), backup.join(entry.file_name()));
+                migrated += 1;
+            }
+        }
+        if migrated > 0 { eprintln!("[blocknotes] 已迁移 {migrated} 篇文档为 Markdown 存储"); }
+        Ok(())
+    }
+
+    pub fn doc_meta(&self, file: &Value) -> Value {
+        let kind = plugin_docs::normalize_kind(file.get("kind").and_then(Value::as_str));
+        json!({
+            "id": file["id"], "notebookId": file.get("notebookId").cloned().unwrap_or(Value::Null),
+            "parentId": file.get("parentId").cloned().unwrap_or(Value::Null), "sort": file.get("sort").and_then(Value::as_i64).unwrap_or(0),
+            "title": file.get("title").cloned().unwrap_or(json!("无标题")), "icon": file.get("icon").and_then(Value::as_str).unwrap_or(""),
+            "kind": kind, "pinned": file.get("pinned").and_then(Value::as_bool).unwrap_or(false),
+            "version": file.get("version").and_then(Value::as_i64).unwrap_or(1), "created": file["created"], "updated": file["updated"],
+            "blockCount": file.get("blocks").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
+            "whiteboardElementCount": file.get("whiteboard").filter(|v| v.is_object()).map(whiteboard_element_count).unwrap_or(0),
+            "databaseRecordCount": if kind == "database" { file.get("database").and_then(|v| v.get("records")).and_then(Value::as_array).map(Vec::len).unwrap_or(0) } else { 0 },
+        })
+    }
+
+    /// 文档顺序：sort 升序，再按 updated 升序（与 Node listDocs 一致）。
+    fn doc_order(a: &Value, b: &Value) -> std::cmp::Ordering {
+        a["sort"].as_i64().unwrap_or(0).cmp(&b["sort"].as_i64().unwrap_or(0)).then_with(|| a["updated"].as_str().unwrap_or("").cmp(b["updated"].as_str().unwrap_or("")))
+    }
+
+    /// docs/ 下全部文档对象，每篇只读一次、解析一次（重复请求命中 doc_cache），顺序同 list_docs。
+    /// 列表、检索、标签/书签索引与 bootstrap 都以它为底：读一篇文档要解析整篇 Kramdown，
+    /// 先前 bootstrap 会把每篇重复解析 7 次、检索 2 次。
+    fn read_all_docs(&self) -> Result<Vec<Value>, AppError> {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(&self.docs_dir)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !regex(r"^[A-Za-z0-9_-]{6,64}\.(md|json)$").is_match(&name) { continue; }
+            let id = name.trim_end_matches(".md").trim_end_matches(".json");
+            if let Ok(file) = self.cached_doc(id) {
+                let mut file = file.as_ref().clone();
+                if file["kind"] == "database" {
+                    if let Ok(db) = self.read_database_file(id) { file["database"] = db; }
+                }
+                if plugin_docs::is_plugin_kind(file["kind"].as_str().unwrap_or("doc")) {
+                    if let Ok(plugin_doc) = self.read_plugin_doc_file(id) { file["pluginData"] = plugin_doc; }
+                }
+                out.push(file);
+            }
+        }
+        out.sort_by(Self::doc_order);
+        Ok(out)
+    }
+
+    pub fn list_docs(&self, notebook_id: Option<&str>) -> Result<Vec<Value>, AppError> {
+        Ok(self.read_all_docs()?.into_iter().filter(|file| notebook_id.map(|id| file["notebookId"].as_str() == Some(id)).unwrap_or(true)).map(|file| self.doc_meta(&file)).collect())
+    }
+
+    pub fn doc_tree(&self) -> Result<Value, AppError> {
+        let notebooks = self.list_notebooks()?;
+        let docs = self.list_docs(None)?;
+        Ok(Self::tree_from(&notebooks, &docs))
+    }
+
+    /// 由已排序的文档元数据挂成「笔记本 → 文档树」。
+    fn tree_from(notebooks: &[Value], docs: &[Value]) -> Value {
+        let mut by_parent: HashMap<String, Vec<Value>> = HashMap::new();
+        for doc in docs {
+            let key = doc.get("parentId").and_then(Value::as_str).map(|id| id.to_string()).unwrap_or_else(|| format!("nb:{}", doc["notebookId"].as_str().unwrap_or("")));
+            by_parent.entry(key).or_default().push(doc.clone());
+        }
+        fn attach(parent_id: Option<&str>, nb_id: &str, by_parent: &HashMap<String, Vec<Value>>) -> Vec<Value> {
+            let key = parent_id.map(|id| id.to_string()).unwrap_or_else(|| format!("nb:{nb_id}"));
+            let mut children = by_parent.get(&key).cloned().unwrap_or_default();
+            children.sort_by_key(|doc| doc["sort"].as_i64().unwrap_or(0));
+            children.into_iter().map(|mut doc| {
+                let id = doc["id"].as_str().unwrap_or("").to_string();
+                doc["children"] = Value::Array(attach(Some(&id), nb_id, by_parent));
+                doc
+            }).collect()
+        }
+        Value::Array(notebooks.iter().cloned().map(|mut nb| {
+            let id = nb["id"].as_str().unwrap_or("").to_string();
+            nb["docs"] = Value::Array(attach(None, &id, &by_parent));
+            nb
+        }).collect())
+    }
+
+    pub fn get_doc(&self, id: &str) -> Result<Value, AppError> { self.read_doc_file(id) }
+    pub fn get_doc_safe(&self, id: &str) -> Option<Value> { self.read_doc_file(id).ok() }
+
+    pub fn create_doc(&self, body: &Value) -> Result<Value, AppError> {
+        let notebook_id = body.get("notebookId").and_then(Value::as_str).unwrap_or("");
+        self.get_notebook(notebook_id)?;
+        let parent_id = body.get("parentId").and_then(Value::as_str).filter(|v| !v.is_empty());
+        if let Some(parent_id) = parent_id { if self.get_doc_safe(parent_id).is_none() { return Err(AppError::not_found(format!("父文档不存在：{parent_id}"))); } }
+        let kind = plugin_docs::normalize_kind(body.get("kind").and_then(Value::as_str));
+        let title = body.get("title").and_then(Value::as_str).unwrap_or("").trim();
+        let default_title: &str = match kind.as_str() { "folder" => "新建文件夹", "whiteboard" => "无标题白板", "database" => "无标题多维表格", _ => "无标题" };
+        let default_icon: &str = match kind.as_str() { "folder" => "📁", "whiteboard" => "▦", "database" => "⊞", _ => "" };
+        let siblings = self.list_docs(None)?.into_iter().filter(|doc| {
+            doc.get("parentId").and_then(Value::as_str) == parent_id && doc["notebookId"].as_str() == Some(notebook_id)
+        }).collect::<Vec<_>>();
+        let sort = siblings.iter().map(|doc| doc["sort"].as_i64().unwrap_or(0) + 1).max().unwrap_or(0);
+        let blocks = if let Some(blocks) = body.get("blocks").filter(|v| v.is_array()) { sanitize_blocks(blocks, 0) } else if kind == "doc" { vec![create_block("paragraph", &json!({}))] } else { Vec::new() };
+        let board = if kind == "whiteboard" { sanitize_whiteboard(body.get("whiteboard").unwrap_or(&create_whiteboard())) } else { Value::Null };
+        let id = new_id();
+        let database = if kind == "database" {
+            let db = body.get("database").filter(|v| v.is_object()).cloned().unwrap_or_else(dbmodel::create_default_database);
+            let db = dbmodel::sanitize_database(&db);
+            self.write_database_file(&id, &db)?;
+            db
+        } else { Value::Null };        let plugin_doc = if plugin_docs::is_plugin_kind(&kind) {
+            let doc = plugin_docs::sanitize_plugin_doc(body.get("pluginDocData").unwrap_or(&Value::Null), &kind);
+            self.write_plugin_doc_file(&id, &doc, &kind)?;
+            doc
+        } else { Value::Null };
+        let file = json!({
+            "id": id, "notebookId": notebook_id, "parentId": parent_id,
+            "title": if title.is_empty() { default_title.to_string() } else { truncate_chars(title, 200) },
+            "icon": truncate_chars(body.get("icon").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(default_icon), 200),
+            "kind": kind, "version": 1, "created": now_iso(), "updated": now_iso(), "sort": sort,
+            "whiteboard": board, "database": database, "pluginData": plugin_doc, "blocks": blocks,
+        });
+        self.write_doc_file(&file)?;
+        self.get_doc(file["id"].as_str().unwrap())
+    }
+
+    pub fn mutate_doc<F>(&self, id: &str, expected_version: Option<i64>, mutator: F) -> Result<Value, AppError>
+    where F: FnOnce(&mut Value) -> Result<Value, AppError> {
+        assert_id(id, "文档 id")?;
+        let mut file = self.get_doc(id)?;
+        let version = file["version"].as_i64().unwrap_or(1);
+        if let Some(expected) = expected_version { if expected != version { return Err(AppError::version_conflict(version)); } }
+        let result = mutator(&mut file)?;
+        file["version"] = json!(version + 1);
+        file["updated"] = json!(now_iso());
+        self.maybe_auto_snapshot(&file);
+        self.write_doc_file(&file)?;
+        Ok(json!({ "id": file["id"], "title": file["title"], "version": file["version"], "updatedAt": file["updated"], "result": result }))
+    }
+
+    pub fn put_doc_tree(&self, id: &str, expected_version: Option<i64>, blocks: &Value) -> Result<Value, AppError> {
+        self.mutate_doc(id, expected_version, |file| {
+            file["blocks"] = Value::Array(sanitize_blocks(blocks, 0));
+            Ok(json!({ "saved": true }))
+        })
+    }
+
+    pub fn put_doc_whiteboard(&self, id: &str, expected_version: Option<i64>, board: &Value) -> Result<Value, AppError> {
+        self.mutate_doc(id, expected_version, |file| {
+            if file["kind"] != "whiteboard" { return Err(AppError::invalid("该文档不是白板类型")); }
+            file["whiteboard"] = sanitize_whiteboard(board);
+            Ok(json!({ "saved": true, "elementCount": whiteboard_element_count(&file["whiteboard"]), "pageCount": whiteboard_pages(&file["whiteboard"]).len() }))
+        })
+    }
+
+    pub fn mutate_whiteboard<F>(&self, id: &str, expected_version: Option<i64>, mutator: F) -> Result<Value, AppError>
+    where F: FnOnce(&mut Value) -> Result<Value, AppError> {
+        self.mutate_doc(id, expected_version, |file| {
+            if file["kind"] != "whiteboard" { return Err(AppError::invalid("该文档不是白板类型")); }
+            let mut board = sanitize_whiteboard(file.get("whiteboard").unwrap_or(&create_whiteboard()));
+            let result = mutator(&mut board)?;
+            file["whiteboard"] = sanitize_whiteboard(&board);
+            Ok(result)
+        })
+    }
+
+    // ---------- 多维表格 ----------
+
+    fn require_database_doc(&self, id: &str) -> Result<Value, AppError> {
+        let file = self.get_doc(id)?;
+        if file["kind"] != "database" { return Err(AppError::invalid("该文档不是多维表格类型")); }
+        Ok(file)
+    }
+
+    pub fn put_database(&self, id: &str, expected_version: Option<i64>, db: &Value) -> Result<Value, AppError> {
+        self.mutate_doc(id, expected_version, |file| {
+            if file["kind"] != "database" { return Err(AppError::invalid("该文档不是多维表格类型")); }
+            let clean = dbmodel::sanitize_database(db);
+            self.write_database_file(id, &clean)?;
+            file["database"] = clean.clone();
+            Ok(dbmodel::inspect_database(&clean, 10))
+        })
+    }
+
+    pub fn mutate_database<F>(&self, id: &str, expected_version: Option<i64>, mutator: F) -> Result<Value, AppError>
+    where F: FnOnce(&mut Value) -> Result<Value, AppError> {
+        self.mutate_doc(id, expected_version, |file| {
+            if file["kind"] != "database" { return Err(AppError::invalid("该文档不是多维表格类型")); }
+            let mut db = self.read_database_file(id)?;
+            let result = mutator(&mut db)?;
+            let clean = dbmodel::sanitize_database(&db);
+            self.write_database_file(id, &clean)?;
+            file["database"] = clean.clone();
+            Ok(json!({ "result": result, "summary": dbmodel::inspect_database(&clean, 10) }))
+        })
+    }
+
+    // ---------- 插件文档数据（设计 §3.5：GET/PUT /api/docs/:id/data） ----------
+
+    /// 通用读：返回 sidecar 全文（version 为 sidecar 乐观锁版本）。
+    pub fn plugin_doc_payload(&self, id: &str) -> Result<Value, AppError> {
+        let file = self.get_doc(id)?;
+        let plugin_doc = self.read_plugin_doc_file(id)?;
+        Ok(json!({
+            "docId": id, "title": file["title"], "kind": file["kind"],
+            "version": plugin_doc["version"], "docVersion": file["version"], "updatedAt": file["updated"],
+            "data": plugin_doc["data"], "text": plugin_doc["text"],
+        }))
+    }
+
+    /// 通用整份写：sidecar version 做乐观锁（缺省视为 1，首次写入不冲突）；
+    /// 文档版本随 mutate_doc 递增，.md 围栏快照由 write_doc_file 重写。
+    pub fn put_plugin_doc(&self, id: &str, expected_version: Option<i64>, data: &Value, text: &str) -> Result<Value, AppError> {
+        self.mutate_doc(id, None, |file| {
+            let kind = file["kind"].as_str().unwrap_or("doc").to_string();
+            if !plugin_docs::is_plugin_kind(&kind) { return Err(AppError::invalid("该文档不是插件文档类型")); }
+            let current = self.read_plugin_doc_file(id)?;
+            let version = current["version"].as_i64().unwrap_or(1);
+            if let Some(expected) = expected_version { if expected != version { return Err(AppError::version_conflict(version)); } }
+            let clean = plugin_docs::sanitize_plugin_doc(&json!({ "version": version + 1, "kind": kind, "data": data, "text": text }), &kind);
+            self.write_plugin_doc_file(id, &clean, &kind)?;
+            file["pluginData"] = clean.clone();
+            Ok(json!({ "version": clean["version"], "textLength": clean["text"].as_str().map(|t| t.chars().count()).unwrap_or(0) }))
+        })
+    }
+
+    pub fn database_payload(&self, id: &str) -> Result<Value, AppError> {
+        let file = self.require_database_doc(id)?;
+        Ok(json!({
+            "docId": id, "title": file["title"], "version": file["version"], "updatedAt": file["updated"],
+            "database": self.read_database_file(id)?,
+        }))
+    }
+
+    pub fn query_database_doc(&self, id: &str, view_id: Option<&str>, opts: &Value) -> Result<Value, AppError> {
+        let file = self.require_database_doc(id)?;
+        let db = self.read_database_file(id)?;
+        let mut result = dbmodel::query_database(&db, view_id, self, opts)?;
+        result["docId"] = json!(id);
+        result["version"] = file["version"].clone();
+        Ok(result)
+    }
+
+    pub fn insert_doc_blocks(&self, id: &str, expected_version: Option<i64>, body: &Value) -> Result<Value, AppError> {
+        self.mutate_doc(id, expected_version, |file| {
+            let items = sanitize_blocks(body.get("blocks").unwrap_or(&Value::Null), 0);
+            let parent_id = body.get("parentId").and_then(Value::as_str).filter(|v| !v.is_empty());
+            let index = body.get("index").and_then(Value::as_u64).map(|v| v as usize);
+            let blocks = file.get_mut("blocks").and_then(Value::as_array_mut).unwrap();
+            let at = insert_blocks(blocks, parent_id, index, items.clone())?;
+            Ok(json!({ "inserted": items.iter().filter_map(|block| block["id"].as_str()).collect::<Vec<_>>(), "index": at }))
+        })
+    }
+
+    pub fn patch_doc_block(&self, id: &str, expected_version: Option<i64>, block_id: &str, patch: &Value) -> Result<Value, AppError> {
+        self.mutate_doc(id, expected_version, |file| {
+            let blocks = file.get_mut("blocks").and_then(Value::as_array_mut).unwrap();
+            let path = find_block(blocks, block_id).ok_or_else(|| AppError::not_found(format!("块不存在：{block_id}")))?;
+            let block = get_block(blocks, &path).unwrap();
+            let block_type = block["type"].as_str().unwrap_or("paragraph").to_string();
+            let subtype = block["subtype"].as_str().unwrap_or("").to_string();
+            let content = block["content"].as_str().unwrap_or("").to_string();
+            let attrs = block.get("attrs").cloned().unwrap_or(json!({}));
+            let created = block["created"].as_str().unwrap_or("").to_string();
+            let updated = block["updated"].as_str().unwrap_or("").to_string();
+            let children = block.get("children").cloned().unwrap_or(json!([]));
+            let mut data = block.get("data").cloned().unwrap_or(Value::Null);
+            let mut next_subtype = subtype.clone();
+            let mut next_content = content.clone();
+            if let Some(value) = patch.get("subtype").and_then(Value::as_str) {
+                if (block_type == "heading" && regex(r"^h[1-6]$").is_match(value)) || (matches!(block_type.as_str(), "list" | "list_item") && ["u", "o", "t"].contains(&value)) {
+                    next_subtype = value.to_string();
+                }
+            }
+            if let Some(value) = patch.get("content").and_then(Value::as_str) { next_content = truncate_chars(value, 200_000); }
+            if let Some(patch_data) = patch.get("data").filter(|v| v.is_object()) {
+                let base = data.as_object().cloned().unwrap_or_default();
+                let mut merged = base;
+                for (key, value) in patch_data.as_object().unwrap() { merged.insert(key.clone(), value.clone()); }
+                data = Value::Object(merged);
+            }
+            let mut next_attrs = attrs.as_object().cloned().unwrap_or_default();
+            if let Some(patch_attrs) = patch.get("attrs").and_then(Value::as_object) {
+                for (key, value) in patch_attrs {
+                    if value.is_null() { next_attrs.remove(key); }
+                    else if let Some(text) = value.as_str() { next_attrs.insert(key.clone(), json!(text)); }
+                    else if let Some(number) = value.as_f64() { next_attrs.insert(key.clone(), json!(number.to_string())); }
+                }
+            }
+            let mut rebuilt = create_block(&block_type, &json!({ "id": block_id, "subtype": next_subtype, "content": next_content, "data": data, "attrs": next_attrs, "created": created, "updated": updated, "children": children }));
+            rebuilt["updated"] = json!(stamp());
+            *get_block_mut(blocks, &path).unwrap() = rebuilt;
+            Ok(json!({ "updated": block_id }))
+        })
+    }
+
+    pub fn delete_doc_blocks(&self, id: &str, expected_version: Option<i64>, ids: &Value) -> Result<Value, AppError> {
+        self.mutate_doc(id, expected_version, |file| {
+            let set: HashSet<String> = ids.as_array().map(|v| v.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+            let blocks = file.get_mut("blocks").and_then(Value::as_array_mut).unwrap();
+            let before = count_blocks(blocks);
+            remove_ids(blocks, &set);
+            Ok(json!({ "deleted": before - count_blocks(blocks) }))
+        })
+    }
+
+    pub fn move_doc_block(&self, id: &str, expected_version: Option<i64>, body: &Value) -> Result<Value, AppError> {
+        self.mutate_doc(id, expected_version, |file| {
+            let block_id = body.get("blockId").and_then(Value::as_str).unwrap_or("");
+            let parent_id = body.get("parentId").and_then(Value::as_str).filter(|v| !v.is_empty());
+            let index = body.get("index").and_then(Value::as_u64).map(|v| v as usize);
+            let blocks = file.get_mut("blocks").and_then(Value::as_array_mut).unwrap();
+            if find_block(blocks, block_id).is_none() { return Err(AppError::not_found(format!("块不存在：{block_id}"))); }
+            if let Some(parent_id) = parent_id {
+                let path = find_block(blocks, parent_id).ok_or_else(|| AppError::not_found(format!("目标父块不存在：{parent_id}")))?;
+                for depth in 0..path.len() {
+                    let ancestor = get_block(blocks, &path[..=depth]).unwrap();
+                    if ancestor["id"].as_str() == Some(block_id) { return Err(AppError::invalid("不能把块移动到它自己的子树里")); }
+                }
+            }
+            let moved = remove_block(blocks, block_id).ok_or_else(|| AppError::not_found(format!("块不存在：{block_id}")))?;
+            let at = insert_blocks(blocks, parent_id, index, vec![moved.clone()])?;
+            Ok(json!({ "moved": block_id, "index": at }))
+        })
+    }
+
+    pub fn update_doc_meta(&self, id: &str, patch: &Value) -> Result<Value, AppError> {
+        self.mutate_doc(id, None, |file| {
+            if let Some(title) = patch.get("title").and_then(Value::as_str) {
+                let title = title.trim();
+                file["title"] = json!(if title.is_empty() { "无标题".to_string() } else { truncate_chars(title, 200) });
+            }
+            if let Some(icon) = patch.get("icon").and_then(Value::as_str) { file["icon"] = json!(truncate_chars(icon, 200)); }
+            if let Some(pinned) = patch.get("pinned").and_then(Value::as_bool) { file["pinned"] = json!(pinned); }
+            if let Some(kind) = patch.get("kind").and_then(Value::as_str) {
+                if plugin_docs::kind_compliant(kind) {
+                    file["kind"] = json!(kind);
+                    if kind == "whiteboard" && file.get("whiteboard").map(|v| v.is_null()).unwrap_or(true) { file["whiteboard"] = create_whiteboard(); }
+                    if kind == "database" && file.get("database").map(|v| v.is_null()).unwrap_or(true) {
+                        let db = dbmodel::create_default_database();
+                        self.write_database_file(id, &db)?;
+                        file["database"] = db;
+                    }
+                    if kind == "folder" || kind == "whiteboard" || kind == "database" { file["blocks"] = json!([]); }
+                    if kind == "doc" && file.get("blocks").and_then(Value::as_array).map(Vec::is_empty).unwrap_or(true) { file["blocks"] = json!([create_block("paragraph", &json!({}))]); }
+                }
+            }
+            Ok(json!({ "title": file["title"], "icon": file.get("icon").cloned().unwrap_or(json!("")), "kind": file["kind"] }))
+        })
+    }
+
+    pub fn settings_path(&self) -> PathBuf { self.data_dir.join("settings.json") }
+
+    pub fn load_settings(&self) -> Result<Value, AppError> {
+        let Some(raw) = read_json(self.settings_path()) else { return Ok(default_settings()) };
+        let disabled = |key: &str| raw.get(key).and_then(|v| v.get("disabled")).and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>()).unwrap_or_default();
+        Ok(json!({
+            "iconPacks": { "disabled": disabled("iconPacks") },
+            "uiIconPack": raw.get("uiIconPack").and_then(Value::as_str).filter(|v| v.len() <= 64).unwrap_or(""),
+            "siyuanPlugins": { "disabled": disabled("siyuanPlugins") },
+            "dailyNote": { "notebookId": raw.get("dailyNote").and_then(|v| v.get("notebookId")).and_then(Value::as_str).map(|v| v.trim()).filter(|v| !v.is_empty() && v.len() <= 128).unwrap_or("") },
+            "bazaar": parse_bazaar(raw.get("bazaar")),
+            "sync": parse_sync(raw.get("sync").unwrap_or(&Value::Null))?,
+            // 旧版内核飞书采集的设置原样透传（services::migrate_legacy_collector 在启动期
+            // 把它搬进插件私有存储并删除此键；迁移后这里恒为空对象）
+            "feishuCollector": raw.get("feishuCollector").cloned().unwrap_or(json!({})),
+        }))
+    }
+
+    pub fn write_settings(&self) -> Result<(), AppError> { write_json_line(self.settings_path(), &self.settings) }
+
+    pub fn reload_settings(&mut self) -> Result<Value, AppError> { self.settings = self.load_settings()?; Ok(self.get_settings()) }
+
+    /// 同步下载的 settings.json 落盘：远端偏好 + 本机 sync 子对象（同步配置与密钥不随同步走），
+    /// 内存随即与磁盘一致。调用方需已确认自同步扫描以来本机设置未变。
+    pub fn apply_synced_settings(&mut self, remote: &Value) -> Result<(), AppError> {
+        let Some(mut map) = remote.as_object().cloned() else { return Err(AppError::invalid("远端 settings.json 不是对象")); };
+        map.insert("sync".into(), self.settings["sync"].clone());
+        // 飞书采集已改插件形式：旧键是本机数据，不随同步走，远端的残留键也丢弃
+        map.remove("feishuCollector");
+        atomic_write(self.settings_path(), format!("{}\n", serde_json::to_string_pretty(&Value::Object(map))?))?;
+        self.reload_settings()?;
+        Ok(())
+    }
+
+    pub fn get_settings(&self) -> Value {
+        let mut settings = self.settings.clone();
+        if let Some(sync) = settings.get_mut("sync").and_then(Value::as_object_mut) {
+            sync.insert("hasSecretKey".into(), json!(sync.get("secretKey").and_then(Value::as_str).map(|v| !v.is_empty()).unwrap_or(false)));
+            sync.insert("hasPassword".into(), json!(sync.get("password").and_then(Value::as_str).map(|v| !v.is_empty()).unwrap_or(false)));
+            sync.remove("secretKey");
+            sync.remove("password");
+        }
+        settings
+    }
+
+    /// 删除一个设置键（伴生服务迁移等一次性清理用）；键不存在时静默返回。
+    pub fn remove_setting(&mut self, key: &str) {
+        if let Some(object) = self.settings.as_object_mut() {
+            if object.remove(key).is_some() { let _ = self.write_settings(); }
+        }
+    }
+
+    pub fn update_settings(&mut self, patch: &Value) -> Result<Value, AppError> {
+        if let Some(icon_packs) = patch.get("iconPacks") {
+            let obj = icon_packs.as_object().ok_or_else(|| AppError::invalid("settings.iconPacks 必须是对象"))?;
+            if let Some(disabled) = obj.get("disabled") {
+                let list = disabled.as_array().ok_or_else(|| AppError::invalid("settings.iconPacks.disabled 必须是字符串数组"))?;
+                if list.iter().any(|v| !v.is_string()) { return Err(AppError::invalid("settings.iconPacks.disabled 必须是字符串数组")); }
+                let mut seen = HashSet::new();
+                let clean: Vec<String> = list.iter().filter_map(Value::as_str).filter(|v| seen.insert(v.to_string())).take(100).map(str::to_string).collect();
+                self.settings["iconPacks"]["disabled"] = json!(clean);
+                self.write_settings()?;
+            }
+        }
+        if let Some(plugins) = patch.get("siyuanPlugins") {
+            let obj = plugins.as_object().ok_or_else(|| AppError::invalid("settings.siyuanPlugins 必须是对象"))?;
+            if let Some(disabled) = obj.get("disabled") {
+                let list = disabled.as_array().ok_or_else(|| AppError::invalid("settings.siyuanPlugins.disabled 必须是字符串数组"))?;
+                if list.iter().any(|v| !v.is_string()) { return Err(AppError::invalid("settings.siyuanPlugins.disabled 必须是字符串数组")); }
+                let mut seen = HashSet::new();
+                let clean: Vec<String> = list.iter().filter_map(Value::as_str).filter(|v| seen.insert(v.to_string())).take(200).map(str::to_string).collect();
+                self.settings["siyuanPlugins"]["disabled"] = json!(clean);
+                self.write_settings()?;
+            }
+        }
+        if let Some(ui_icon) = patch.get("uiIconPack") {
+            let value = ui_icon.as_str().ok_or_else(|| AppError::invalid("settings.uiIconPack 必须是字符串"))?;
+            self.settings["uiIconPack"] = json!(truncate_chars(value, 64));
+            self.write_settings()?;
+        }
+        if let Some(daily) = patch.get("dailyNote") {
+            let obj = daily.as_object().ok_or_else(|| AppError::invalid("settings.dailyNote 必须是对象"))?;
+            if let Some(value) = obj.get("notebookId") {
+                let text = value.as_str().ok_or_else(|| AppError::invalid("settings.dailyNote.notebookId 必须是字符串"))?;
+                // 空 = 跟随当前打开的笔记本；非空 = 固定笔记本，保存时校验存在
+                let trimmed = text.trim();
+                if !trimmed.is_empty() { self.get_notebook(trimmed)?; }
+                self.settings["dailyNote"]["notebookId"] = json!(truncate_chars(trimmed, 128));
+                self.write_settings()?;
+            }
+        }
+        if let Some(bazaar) = patch.get("bazaar") {
+            let obj = bazaar.as_object().ok_or_else(|| AppError::invalid("settings.bazaar 必须是对象"))?;
+            if let Some(value) = obj.get("active") {
+                let text = value.as_str().ok_or_else(|| AppError::invalid("settings.bazaar.active 必须是字符串"))?;
+                self.settings["bazaar"]["active"] = json!(truncate_chars(text.trim(), 512));
+            }
+            if let Some(list) = obj.get("sources") {
+                let arr = list.as_array().ok_or_else(|| AppError::invalid("settings.bazaar.sources 必须是数组"))?;
+                let mut clean = Vec::new();
+                for item in arr {
+                    let label = item.get("label").and_then(Value::as_str).ok_or_else(|| AppError::invalid("settings.bazaar.sources[].label 必须是字符串"))?;
+                    let url = item.get("url").and_then(Value::as_str).ok_or_else(|| AppError::invalid("settings.bazaar.sources[].url 必须是字符串"))?;
+                    clean.push(json!({ "label": truncate_chars(label.trim(), 64), "url": truncate_chars(url.trim(), 512) }));
+                }
+                self.settings["bazaar"]["sources"] = Value::Array(clean);
+            }
+            self.write_settings()?;
+        }
+        if let Some(sync_patch) = patch.get("sync") {
+            let obj = sync_patch.as_object().ok_or_else(|| AppError::invalid("settings.sync 必须是对象"))?;
+            let mut next = self.settings["sync"].clone();
+            for key in ["provider", "endpoint", "region", "bucket", "accessKey", "username", "prefix"] {
+                if let Some(value) = obj.get(key) {
+                    let text = value.as_str().ok_or_else(|| AppError::invalid(format!("settings.sync.{key} 必须是字符串")))?;
+                    next[key] = json!(text);
+                }
+            }
+            for key in ["enabled", "pathStyle", "autoStart"] {
+                if let Some(value) = obj.get(key) { next[key] = json!(value.as_bool().ok_or_else(|| AppError::invalid(format!("settings.sync.{key} 必须是布尔值")))?); }
+            }
+            if let Some(value) = obj.get("intervalMin") {
+                let number = value.as_f64().ok_or_else(|| AppError::invalid("settings.sync.intervalMin 必须是 0–1440 的数字"))?;
+                if !(0.0..=1440.0).contains(&number) { return Err(AppError::invalid("settings.sync.intervalMin 必须是 0–1440 的数字")); }
+                next["intervalMin"] = json!(number as u64);
+            }
+            for key in ["secretKey", "password"] {
+                if let Some(value) = obj.get(key) {
+                    if value == "__clear__" { next[key] = json!(""); }
+                    else if let Some(text) = value.as_str().filter(|v| !v.is_empty()) { next[key] = json!(truncate_chars(text, 512)); }
+                }
+            }
+            next = parse_sync(&next)?;
+            self.settings["sync"] = next;
+            self.write_settings()?;
+        }
+        Ok(self.get_settings())
+    }
+
+    pub fn set_doc_attrs(&self, id: &str, patch: &Value) -> Result<Value, AppError> {
+        self.mutate_doc(id, None, |file| {
+            let attrs = file.get_mut("attrs").and_then(Value::as_object_mut).unwrap();
+            for (key, value) in patch.as_object().cloned().unwrap_or_default() {
+                if value.is_null() { attrs.remove(&key); }
+                else if let Some(text) = value.as_str() { attrs.insert(key, json!(text)); }
+                else if let Some(number) = value.as_f64() { attrs.insert(key, json!(number.to_string())); }
+            }
+            Ok(Value::Object(attrs.clone()))
+        })
+    }
+
+    pub fn find_doc_by_hpath(&self, notebook_id: &str, hpath: &str) -> Result<Option<Value>, AppError> {
+        let segments: Vec<String> = hpath.split('/').filter(|v| !v.is_empty()).map(|v| v.trim_end_matches(".md").to_string()).collect();
+        if segments.is_empty() { return Ok(None); }
+        self.get_notebook(notebook_id)?;
+        let docs = self.list_docs(Some(notebook_id))?;
+        let mut parent_id: Option<String> = None;
+        let mut hit = None;
+        for segment in segments {
+            hit = docs.iter().find(|doc| doc.get("parentId").and_then(Value::as_str) == parent_id.as_deref() && doc["title"].as_str() == Some(&segment)).cloned();
+            let Some(doc) = hit.clone() else { return Ok(None) };
+            parent_id = doc["id"].as_str().map(str::to_string);
+        }
+        Ok(hit.and_then(|doc| self.get_doc_safe(doc["id"].as_str().unwrap())))
+    }
+
+    pub fn create_doc_with_md_path(&self, body: &Value) -> Result<Value, AppError> {
+        let notebook_id = body.get("notebookId").and_then(Value::as_str).unwrap_or("");
+        let hpath = body.get("hpath").and_then(Value::as_str).unwrap_or("");
+        let markdown = body.get("markdown").and_then(Value::as_str).unwrap_or("");
+        let segments: Vec<String> = hpath.split('/').filter(|v| !v.is_empty()).map(|v| v.trim_end_matches(".md").to_string()).collect();
+        if segments.is_empty() { return Err(AppError::invalid("hpath 不能为空")); }
+        self.get_notebook(notebook_id)?;
+        let docs = self.list_docs(Some(notebook_id))?;
+        let mut parent_id: Option<String> = None;
+        for segment in &segments[..segments.len() - 1] {
+            let existing = docs.iter().find(|doc| doc.get("parentId").and_then(Value::as_str) == parent_id.as_deref() && doc["title"].as_str() == Some(segment));
+            parent_id = if let Some(doc) = existing { doc["id"].as_str().map(str::to_string) } else {
+                Some(self.create_doc(&json!({ "notebookId": notebook_id, "parentId": parent_id, "title": segment, "blocks": [create_block("paragraph", &json!({}))] }))?["id"].as_str().unwrap().to_string())
+            };
+        }
+        let leaf = segments.last().unwrap();
+        if let Some(existing) = docs.iter().find(|doc| doc.get("parentId").and_then(Value::as_str) == parent_id.as_deref() && doc["title"].as_str() == Some(leaf)) {
+            return Ok(json!({ "doc": self.get_doc(existing["id"].as_str().unwrap())?, "created": false }));
+        }
+        let mut blocks = markdown_to_blocks(markdown);
+        if blocks.first().map(|block| block["type"].as_str() == Some("heading") && block["subtype"].as_str() == Some("h1") && block["content"].as_str() == Some(leaf)).unwrap_or(false) { blocks.remove(0); }
+        if blocks.is_empty() { blocks.push(create_block("paragraph", &json!({}))); }
+        Ok(json!({ "doc": self.create_doc(&json!({ "notebookId": notebook_id, "parentId": parent_id, "title": leaf, "blocks": blocks }))?, "created": true }))
+    }
+
+    pub fn append_doc_markdown(&self, id: &str, markdown: &str) -> Result<Value, AppError> {
+        self.mutate_doc(id, None, |file| {
+            let items = sanitize_blocks(&Value::Array(markdown_to_blocks(markdown)), 0);
+            let ids: Vec<Value> = items.iter().filter_map(|block| block.get("id").cloned()).collect();
+            file.get_mut("blocks").and_then(Value::as_array_mut).unwrap().extend(items);
+            Ok(json!({ "appended": ids.len(), "ids": ids }))
+        })
+    }
+
+    pub fn replace_doc_markdown(&self, id: &str, markdown: &str) -> Result<Value, AppError> {
+        self.mutate_doc(id, None, |file| {
+            let mut blocks = markdown_to_blocks(markdown);
+            if blocks.first().map(|block| block["type"].as_str() == Some("heading") && block["subtype"].as_str() == Some("h1") && block["content"].as_str() == file["title"].as_str()).unwrap_or(false) { blocks.remove(0); }
+            if blocks.is_empty() { blocks.push(create_block("paragraph", &json!({}))); }
+            file["blocks"] = Value::Array(sanitize_blocks(&Value::Array(blocks), 0));
+            Ok(json!({ "replaced": file["blocks"].as_array().unwrap().len() }))
+        })
+    }
+
+    pub fn replace_block_with_markdown(&self, id: &str, block_id: &str, markdown: &str) -> Result<Value, AppError> {
+        self.mutate_doc(id, None, |file| {
+            let blocks = file.get_mut("blocks").and_then(Value::as_array_mut).unwrap();
+            let path = find_block(blocks, block_id).ok_or_else(|| AppError::not_found(format!("块不存在：{block_id}")))?;
+            let items = sanitize_blocks(&Value::Array(markdown_to_blocks(markdown)), 0);
+            let ids: Vec<Value> = items.iter().filter_map(|block| block.get("id").cloned()).collect();
+            replace_at_path(blocks, &path, if items.is_empty() { vec![create_block("paragraph", &json!({}))] } else { items })?;
+            Ok(json!({ "ids": ids }))
+        })
+    }
+
+    pub fn append_markdown_under(&self, id: &str, parent_block_id: &str, markdown: &str) -> Result<Value, AppError> {
+        self.mutate_doc(id, None, |file| {
+            let blocks = file.get_mut("blocks").and_then(Value::as_array_mut).unwrap();
+            let path = find_block(blocks, parent_block_id).ok_or_else(|| AppError::not_found(format!("父块不存在：{parent_block_id}")))?;
+            let block = get_block(blocks, &path).unwrap().clone();
+            let items = sanitize_blocks(&Value::Array(markdown_to_blocks(markdown)), 0);
+            let ids: Vec<Value> = items.iter().filter_map(|block| block.get("id").cloned()).collect();
+            let as_child = block.get("children").is_some() && matches!(block["type"].as_str().unwrap_or(""), "list" | "list_item" | "blockquote" | "callout" | "superblock");
+            if as_child {
+                let parent = get_block_mut(blocks, &path).unwrap();
+                parent.get_mut("children").and_then(Value::as_array_mut).unwrap().extend(items);
+            } else {
+                let parent_path = &path[..path.len().saturating_sub(1)];
+                let list = if parent_path.is_empty() { blocks } else { get_block_mut(blocks, parent_path).unwrap().get_mut("children").and_then(Value::as_array_mut).unwrap() };
+                let at = *path.last().unwrap() + 1;
+                list.splice(at..at, items);
+            }
+            Ok(json!({ "appended": ids.len(), "ids": ids }))
+        })
+    }
+
+    pub fn block_kramdown(&self, doc_id: &str, block_id: Option<&str>) -> Result<Value, AppError> {
+        let file = self.get_doc(doc_id)?;
+        let id = block_id.filter(|id| !id.is_empty() && *id != doc_id).unwrap_or(doc_id);
+        let blocks = if id == doc_id { file["blocks"].as_array().cloned().unwrap_or_default() } else {
+            let path = find_block(file["blocks"].as_array().unwrap(), id).ok_or_else(|| AppError::not_found(format!("块不存在：{id}")))?;
+            vec![get_block(file["blocks"].as_array().unwrap(), &path).unwrap().clone()]
+        };
+        Ok(json!({ "id": id, "kramdown": blocks_to_markdown(&blocks, true) }))
+    }
+
+    pub fn find_doc_of_block(&self, block_id: &str) -> Result<Value, AppError> {
+        assert_id(block_id, "块 id")?;
+        for meta in self.list_docs(None)? {
+            let file = self.get_doc(meta["id"].as_str().unwrap())?;
+            if meta["id"].as_str() == Some(block_id) || find_block(file["blocks"].as_array().unwrap(), block_id).is_some() { return Ok(file); }
+        }
+        Err(AppError::not_found(format!("块不存在：{block_id}")))
+    }
+
+    /// 移动文档：body 可带 `notebookId` 跨笔记本移动（文档与全部子文档一并迁入，
+    /// parentId 缺省落到目标笔记本顶层）；不带时保持同笔记本内移动的旧契约。
+    pub fn move_doc(&self, id: &str, body: &Value) -> Result<Value, AppError> {
+        assert_id(id, "文档 id")?;
+        let mut file = self.get_doc(id)?;
+        let parent_id = body.get("parentId").and_then(Value::as_str).filter(|v| !v.is_empty());
+        let target_nb = body.get("notebookId").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+        if let Some(target_nb) = &target_nb {
+            if self.get_notebook(target_nb).is_err() { return Err(AppError::not_found(format!("目标笔记本不存在：{target_nb}"))); }
+        }
+        if let Some(parent_id) = parent_id {
+            if parent_id == id { return Err(AppError::invalid("不能把文档移动到它自己下面")); }
+            let mut cursor = self.get_doc_safe(parent_id);
+            while let Some(doc) = cursor {
+                if doc["id"].as_str() == Some(id) { return Err(AppError::invalid("不能把文档移动到它的后代下面")); }
+                cursor = doc.get("parentId").and_then(Value::as_str).and_then(|id| self.get_doc_safe(id));
+            }
+            let parent = self.get_doc(parent_id)?;
+            let parent_nb = parent["notebookId"].as_str().unwrap_or("");
+            match &target_nb {
+                Some(target_nb) => if parent_nb != target_nb.as_str() { return Err(AppError::invalid("父文档不在目标笔记本内")); },
+                None => if parent_nb != file["notebookId"].as_str().unwrap_or("") { return Err(AppError::invalid("文档树不跨笔记本移动，请指定目标笔记本")); },
+            }
+        }
+        let crossing = target_nb.as_deref().is_some_and(|nb| nb != file["notebookId"].as_str().unwrap_or(""));
+        let nb_filter = target_nb.clone().or_else(|| file["notebookId"].as_str().map(str::to_string));
+        if crossing { file["notebookId"] = json!(target_nb.clone().unwrap()); }
+        file["parentId"] = json!(parent_id);
+        let siblings = self.list_docs(nb_filter.as_deref())?.into_iter().filter(|doc| doc["id"].as_str() != Some(id) && doc.get("parentId").and_then(Value::as_str) == parent_id).collect::<Vec<_>>();
+        file["sort"] = json!(body.get("index").and_then(Value::as_u64).map(|v| v.min(siblings.len() as u64) as i64).unwrap_or_else(|| siblings.iter().map(|doc| doc["sort"].as_i64().unwrap_or(0) + 1).max().unwrap_or(0)));
+        file["updated"] = json!(now_iso());
+        self.write_doc_file(&file)?;
+        // 跨笔记本：子文档只记 parentId，列表/树/检索都按 notebookId 过滤，必须整棵子树一并改写
+        let mut moved_count = 1;
+        if crossing {
+            let mut by_parent: HashMap<String, Vec<String>> = HashMap::new();
+            for doc in self.read_all_docs()? {
+                let key = doc.get("parentId").and_then(Value::as_str).map(|pid| pid.to_string()).unwrap_or_default();
+                by_parent.entry(key).or_default().push(doc["id"].as_str().unwrap_or("").to_string());
+            }
+            let mut stack: Vec<String> = by_parent.remove(id).unwrap_or_default();
+            let mut visited = std::collections::HashSet::new();
+            visited.insert(id.to_string());
+            while let Some(child_id) = stack.pop() {
+                if !visited.insert(child_id.clone()) { continue; }
+                let mut child = self.get_doc(&child_id)?;
+                child["notebookId"] = json!(target_nb);
+                self.write_doc_file(&child)?;
+                moved_count += 1;
+                if let Some(grandkids) = by_parent.remove(&child_id) { stack.extend(grandkids); }
+            }
+        }
+        Ok(json!({ "id": file["id"], "title": file["title"], "notebookId": file["notebookId"], "version": file["version"], "updatedAt": file["updated"], "movedCount": moved_count }))
+    }
+
+    pub fn duplicate_doc(&self, id: &str) -> Result<Value, AppError> {
+        assert_id(id, "文档 id")?;
+        let src = self.get_doc(id)?;
+        let siblings = self.list_docs(src["notebookId"].as_str())?.into_iter().filter(|doc| doc.get("parentId").and_then(Value::as_str) == src.get("parentId").and_then(Value::as_str)).collect::<Vec<_>>();
+        let mut copy = src.clone();
+        copy["id"] = json!(new_id());
+        copy["title"] = json!(truncate_chars(&format!("{} 副本", src["title"].as_str().unwrap_or("")), 200));
+        copy["version"] = json!(1);
+        copy["created"] = json!(now_iso());
+        copy["updated"] = json!(now_iso());
+        copy["sort"] = json!(siblings.iter().map(|doc| doc["sort"].as_i64().unwrap_or(0) + 1).max().unwrap_or(0));
+        copy["blocks"] = Value::Array(clone_blocks_new_ids(src["blocks"].as_array().unwrap()));
+        if copy["kind"] == "database" {
+            let db = src.get("database").filter(|v| v.is_object()).cloned().unwrap_or_else(|| self.read_database_file(id).unwrap_or_else(|_| dbmodel::create_default_database()));
+            let db = dbmodel::sanitize_database(&db);
+            self.write_database_file(copy["id"].as_str().unwrap(), &db)?;
+            copy["database"] = db;
+        }
+        self.write_doc_file(&copy)?;
+        self.get_doc(copy["id"].as_str().unwrap())
+    }
+
+
+    // ---------- 子文档拼接预览（对齐 store.mjs collectSubDocs / previewSubDocs） ----------
+
+    fn collect_sub_docs(&self, id: &str) -> Result<(Value, Vec<MergeDocInput>, Vec<Value>), AppError> {
+        let root = self.get_doc(id)?;
+        if root["kind"] != "doc" { return Err(AppError::invalid("只能把子笔记追加到普通笔记")); }
+        let mut by_parent: std::collections::HashMap<String, Vec<Value>> = std::collections::HashMap::new();
+        for meta in self.list_docs(Some(root["notebookId"].as_str().unwrap_or("")))? {
+            let key = meta["parentId"].as_str().unwrap_or("").to_string();
+            by_parent.entry(key).or_default().push(meta);
+        }
+        for list in by_parent.values_mut() {
+            list.sort_by_key(|meta| meta["sort"].as_i64().unwrap_or(0));
+        }
+        let mut documents: Vec<MergeDocInput> = Vec::new();
+        let mut skipped: Vec<Value> = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        visited.insert(root["id"].as_str().unwrap_or("").to_string());
+        fn walk(store: &NotesStore, by_parent: &std::collections::HashMap<String, Vec<Value>>, parent_id: &str, depth: usize, visited: &mut std::collections::HashSet<String>, documents: &mut Vec<MergeDocInput>, skipped: &mut Vec<Value>) {
+            let children = by_parent.get(parent_id).cloned().unwrap_or_default();
+            for meta in children {
+                let child_id = meta["id"].as_str().unwrap_or("").to_string();
+                if visited.contains(&child_id) { continue; }
+                visited.insert(child_id.clone());
+                let Ok(file) = store.get_doc(&child_id) else { continue };
+                if file["kind"] == "doc" {
+                    documents.push(MergeDocInput { id: child_id.clone(), title: file["title"].as_str().unwrap_or("").to_string(), blocks: file["blocks"].as_array().cloned().unwrap_or_default(), depth });
+                    walk(store, by_parent, &child_id, depth + 1, visited, documents, skipped);
+                } else {
+                    skipped.push(json!({ "id": child_id, "title": file["title"], "kind": file["kind"] }));
+                    walk(store, by_parent, &child_id, depth, visited, documents, skipped);
+                }
+            }
+        }
+        walk(self, &by_parent, root["id"].as_str().unwrap_or(""), 0, &mut visited, &mut documents, &mut skipped);
+        if documents.is_empty() { return Err(AppError::new("NO_MERGEABLE_DOCS", "当前笔记下没有可拼接的子笔记")); }
+        Ok((root, documents, skipped))
+    }
+
+    pub fn preview_sub_docs(&self, id: &str, doc_heading_mode: &str, content_heading_mode: &str) -> Result<Value, AppError> {
+        let (_root, documents, skipped) = self.collect_sub_docs(id)?;
+        let blocks = merge_doc_blocks_preview(&documents, doc_heading_mode, content_heading_mode)?;
+        Ok(json!({
+            "blocks": blocks,
+            "sourceDocIds": documents.iter().map(|doc| doc.id.clone()).collect::<Vec<_>>(),
+            "skippedDocs": skipped,
+        }))
+    }
+
+    pub fn delete_doc(&self, id: &str) -> Result<Value, AppError> {
+        assert_id(id, "文档 id")?;
+        let file = self.get_doc(id)?;
+        let children = self.list_docs(file["notebookId"].as_str())?.into_iter().filter(|doc| doc.get("parentId").and_then(Value::as_str) == Some(id)).collect::<Vec<_>>();
+        let children_count = children.len();
+        for child in &children {
+            let mut child = self.get_doc(child["id"].as_str().unwrap())?;
+            child["parentId"] = file.get("parentId").cloned().unwrap_or(Value::Null);
+            self.write_doc_file(&child)?;
+        }
+        let _ = fs::remove_file(self.doc_path(id));
+        let _ = fs::remove_file(self.legacy_json_path(id));
+        let _ = fs::remove_file(self.database_path(id));
+        self.doc_cache.lock().unwrap().remove(id);
+        let _ = fs::remove_dir_all(self.history_dir.join(id));
+        let _ = fs::remove_file(self.context_dir.join(format!("{id}.json")));
+        Ok(json!({ "deleted": id, "childrenReparented": children_count }))
+    }
+
+    pub fn daily_note(&self, body: &Value) -> Result<Value, AppError> {
+        let day = body.get("date").and_then(Value::as_str).filter(|v| regex(r"^\d{4}-\d{2}-\d{2}$").is_match(v)).map(str::to_string).unwrap_or_else(today_local);
+        // 目标笔记本：请求显式指定（不存在则报错，保持原契约）→ 设置里的固定笔记本（可能已被删除，取不到则退回旧链路）→ 旧链路「日记 → 第一个 → 新建」
+        let requested = body.get("notebookId").and_then(Value::as_str).filter(|v| !v.is_empty());
+        let configured = self.settings["dailyNote"]["notebookId"].as_str().filter(|v| !v.is_empty());
+        let mut nb = match requested {
+            Some(id) => Some(self.get_notebook(id)?),
+            None => configured.and_then(|id| self.get_notebook(id).ok()),
+        };
+        if nb.is_none() {
+            let all = self.list_notebooks()?;
+            nb = all.iter().find(|nb| nb["name"].as_str() == Some("日记")).cloned().or_else(|| all.first().cloned());
+            if nb.is_none() { nb = Some(self.create_notebook(&json!({ "name": "日记", "icon": "📅" }))?); }
+        }
+        let nb = nb.unwrap();
+        if let Some(existing) = self.list_docs(Some(nb["id"].as_str().unwrap()))?.into_iter().find(|doc| doc["title"].as_str() == Some(&day)) {
+            return Ok(json!({ "doc": self.get_doc(existing["id"].as_str().unwrap())?, "created": false, "notebook": nb, "date": day }));
+        }
+        let doc = self.create_doc(&json!({ "notebookId": nb["id"], "title": day, "icon": "📅", "blocks": [create_block("paragraph", &json!({}))] }))?;
+        Ok(json!({ "doc": doc, "created": true, "notebook": nb, "date": day }))
+    }
+
+    fn all_docs(&self) -> Result<Vec<Value>, AppError> {
+        self.read_all_docs()
+    }
+
+    pub fn search(&self, query: &str, type_filter: Option<&str>, notebook_id: Option<&str>, limit: usize) -> Result<Value, AppError> {
+        let query = query.trim();
+        let notebooks: HashMap<String, String> = self.list_notebooks()?.into_iter().filter_map(|nb| nb["id"].as_str().map(|id| (id.to_string(), nb["name"].as_str().unwrap_or("").to_string()))).collect();
+        if query.is_empty() {
+            let mut recent = self.list_docs(notebook_id)?;
+            recent.sort_by(|a, b| b["updated"].as_str().unwrap_or("").cmp(a["updated"].as_str().unwrap_or("")));
+            recent.truncate(limit.min(8));
+            let results: Vec<Value> = recent.into_iter().map(|doc| json!({ "docId": doc["id"], "title": doc["title"], "notebookName": notebooks.get(doc["notebookId"].as_str().unwrap_or("")).cloned().unwrap_or_default(), "updatedAt": doc["updated"], "score": 0, "titleMatch": false, "hits": [] })).collect();
+            let total = results.len();
+            return Ok(json!({ "query": query, "results": results, "total": total }));
+        }
+        let tokens: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let mut results = Vec::new();
+        for file in self.all_docs()? {
+            if notebook_id.map(|id| file["notebookId"].as_str() == Some(id)).unwrap_or(false) == false && notebook_id.is_some() { continue; }
+            let title_lower = file["title"].as_str().unwrap_or("").to_lowercase();
+            let title_hits: Vec<&String> = tokens.iter().filter(|token| title_lower.contains(*token)).collect();
+            let mut doc_score: i64 = if title_hits.len() == tokens.len() { 10 + title_hits.len() as i64 * 2 } else { 0 };
+            let mut hits = Vec::new();
+            if file["kind"] == "whiteboard" && type_filter.is_none() {
+                for entry in whiteboard_search_entries(file.get("whiteboard").unwrap_or(&Value::Null)) {
+                    let plain = entry["text"].as_str().unwrap_or("");
+                    let lower = plain.to_lowercase();
+                    let matched: Vec<&String> = tokens.iter().filter(|token| lower.contains(*token)).collect();
+                    if matched.is_empty() { continue; }
+                    let first = lower.find(matched[0].as_str()).unwrap_or(0);
+                    let start = first.saturating_sub(40);
+                    let end = (first + 80).min(plain.len());
+                    hits.push(json!({ "blockId": entry["id"], "type": "whiteboard", "subtype": entry["subtype"], "preview": truncate_chars(plain, 80), "snippet": format!("{}{}{}", if start > 0 { "…" } else { "" }, snippet_slice(plain, start, end), if first + 80 < plain.len() { "…" } else { "" }), "score": matched.len() * 2 + if matched.len() == tokens.len() { 3 } else { 0 }, "path": if entry["pageName"].as_str().unwrap_or("").is_empty() { json!([]) } else { json!([entry["pageName"]]) } }));
+                }
+            }
+            if file["kind"] == "database" && type_filter.is_none() {
+                for entry in dbmodel::database_search_entries(file.get("database").unwrap_or(&Value::Null)) {
+                    let plain = entry["text"].as_str().unwrap_or("");
+                    let lower = plain.to_lowercase();
+                    let matched: Vec<&String> = tokens.iter().filter(|token| lower.contains(*token)).collect();
+                    if matched.is_empty() { continue; }
+                    let first = lower.find(matched[0].as_str()).unwrap_or(0);
+                    let start = first.saturating_sub(40);
+                    let end = (first + 80).min(plain.len());
+                    hits.push(json!({ "blockId": entry["id"], "type": "databaseRecord", "subtype": "record", "preview": truncate_chars(plain, 80), "snippet": format!("{}{}{}", if start > 0 { "…" } else { "" }, snippet_slice(plain, start, end), if first + 80 < plain.len() { "…" } else { "" }), "score": matched.len() * 2 + if matched.len() == tokens.len() { 3 } else { 0 }, "path": [] }));
+                }
+            }
+            if plugin_docs::is_plugin_kind(file["kind"].as_str().unwrap_or("doc")) && type_filter.is_none() {
+                // 插件文档只检索 text（plainText(data) 的纯文本投影，设计 §3.5）
+                let plain = file.get("pluginData").and_then(|p| p["text"].as_str()).unwrap_or("").to_string();
+                let lower = plain.to_lowercase();
+                let matched: Vec<&String> = tokens.iter().filter(|token| lower.contains(*token)).collect();
+                if !matched.is_empty() && !plain.is_empty() {
+                    let first = lower.find(matched[0].as_str()).unwrap_or(0);
+                    let start = first.saturating_sub(40);
+                    let end = (first + 80).min(plain.len());
+                    hits.push(json!({ "blockId": file["id"], "type": "pluginData", "subtype": file["kind"], "preview": truncate_chars(&plain, 80), "snippet": format!("{}{}{}", if start > 0 { "…" } else { "" }, snippet_slice(&plain, start, end), if first + 80 < plain.len() { "…" } else { "" }), "score": matched.len() * 2 + if matched.len() == tokens.len() { 3 } else { 0 }, "path": [] }));
+                }
+            }
+            fn visit(blocks: &[Value], path: &[String], type_filter: Option<&str>, tokens: &[String], hits: &mut Vec<Value>) {
+                for block in blocks {
+                    let block_type = block["type"].as_str().unwrap_or("paragraph");
+                    if type_filter.map(|wanted| block_type != wanted).unwrap_or(false) {
+                        if let Some(children) = block.get("children").and_then(Value::as_array) { visit(children, path, type_filter, tokens, hits); }
+                        continue;
+                    }
+                    let plain = block_plain_text(block);
+                    let lower = plain.to_lowercase();
+                    let matched: Vec<&String> = tokens.iter().filter(|token| lower.contains(*token)).collect();
+                    if !matched.is_empty() {
+                        let first = lower.find(matched[0].as_str()).unwrap_or(0);
+                        let start = first.saturating_sub(40);
+                        let end = (first + 80).min(plain.len());
+                        hits.push(json!({ "blockId": block["id"], "type": block_type, "subtype": block.get("subtype").cloned().unwrap_or(json!("")), "preview": truncate_chars(&plain, 80), "snippet": format!("{}{}{}", if start > 0 { "…" } else { "" }, snippet_slice(&plain, start, end), if first + 80 < plain.len() { "…" } else { "" }), "score": matched.len() * 2 + if matched.len() == tokens.len() { 3 } else { 0 }, "path": path.iter().take(5).map(|v| truncate_chars(v, 30)).collect::<Vec<_>>() }));
+                    }
+                    if let Some(children) = block.get("children").and_then(Value::as_array).filter(|v| !v.is_empty()) {
+                        let mut next_path = path.to_vec();
+                        next_path.push(if block_plain_text(block).is_empty() { block_type.to_string() } else { truncate_chars(&block_plain_text(block), 20) });
+                        visit(children, &next_path, type_filter, tokens, hits);
+                    }
+                }
+            }
+            visit(file["blocks"].as_array().unwrap(), &[], type_filter, &tokens, &mut hits);
+            hits.sort_by(|a, b| b["score"].as_i64().unwrap_or(0).cmp(&a["score"].as_i64().unwrap_or(0)));
+            if doc_score > 0 || !hits.is_empty() {
+                let hit_score: i64 = hits.iter().map(|hit| hit["score"].as_i64().unwrap_or(0)).sum();
+                doc_score += hit_score;
+                hits.truncate(5);
+                results.push(json!({ "docId": file["id"], "title": file["title"], "notebookName": notebooks.get(file["notebookId"].as_str().unwrap_or("")).cloned().unwrap_or_default(), "updatedAt": file["updated"], "score": doc_score, "titleMatch": doc_score > 0, "hits": hits }));
+            }
+        }
+        results.sort_by(|a, b| b["score"].as_i64().unwrap_or(0).cmp(&a["score"].as_i64().unwrap_or(0)).then(b["updatedAt"].as_str().unwrap_or("").cmp(a["updatedAt"].as_str().unwrap_or(""))));
+        let total = results.len();
+        results.truncate(limit);
+        Ok(json!({ "query": query, "results": results, "total": total }))
+    }
+
+    pub fn tags_index(&self) -> Result<Value, AppError> {
+        Ok(Self::tags_index_of(&self.read_all_docs()?))
+    }
+
+    fn tags_index_of(files: &[Value]) -> Value {
+        let mut map: BTreeMap<String, Value> = BTreeMap::new();
+        for file in files {
+            for (block_id, tag) in extract_tags(file["blocks"].as_array().unwrap()) {
+                let entry = map.entry(tag.clone()).or_insert_with(|| json!({ "tag": tag, "count": 0, "blocks": [] }));
+                entry["count"] = json!(entry["count"].as_i64().unwrap_or(0) + 1);
+                entry["blocks"].as_array_mut().unwrap().push(json!({ "docId": file["id"], "docTitle": file["title"], "blockId": block_id, "preview": Self::block_preview_of(file, &block_id) }));
+            }
+        }
+        let mut out: Vec<Value> = map.into_values().collect();
+        out.sort_by(|a, b| b["count"].as_i64().unwrap_or(0).cmp(&a["count"].as_i64().unwrap_or(0)).then(a["tag"].as_str().unwrap_or("").cmp(b["tag"].as_str().unwrap_or(""))));
+        Value::Array(out)
+    }
+
+    pub fn bookmarks_index(&self) -> Result<Value, AppError> {
+        Ok(Self::bookmarks_index_of(&self.read_all_docs()?))
+    }
+
+    fn bookmarks_index_of(files: &[Value]) -> Value {
+        let mut map: BTreeMap<String, Value> = BTreeMap::new();
+        for file in files {
+            walk_blocks(file["blocks"].as_array().unwrap(), |block, _, _, _| {
+                if let Some(bookmark) = block.get("attrs").and_then(|v| v.get("bookmark")).and_then(Value::as_str).filter(|v| !v.is_empty()) {
+                    let entry = map.entry(bookmark.to_string()).or_insert_with(|| json!({ "bookmark": bookmark, "count": 0, "blocks": [] }));
+                    entry["count"] = json!(entry["count"].as_i64().unwrap_or(0) + 1);
+                    entry["blocks"].as_array_mut().unwrap().push(json!({ "docId": file["id"], "docTitle": file["title"], "blockId": block["id"], "type": block["type"], "preview": truncate_chars(&block_plain_text(block), 80) }));
+                }
+                true
+            });
+        }
+        let mut out: Vec<Value> = map.into_values().collect();
+        out.sort_by(|a, b| b["count"].as_i64().unwrap_or(0).cmp(&a["count"].as_i64().unwrap_or(0)).then(a["bookmark"].as_str().unwrap_or("").cmp(b["bookmark"].as_str().unwrap_or(""))));
+        Value::Array(out)
+    }
+
+    pub fn block_preview_of(file: &Value, block_id: &str) -> String {
+        find_block(file["blocks"].as_array().unwrap(), block_id).map(|path| truncate_chars(&block_plain_text(get_block(file["blocks"].as_array().unwrap(), &path).unwrap()), 80)).unwrap_or_default()
+    }
+
+    pub fn block_path_info(&self, file: &Value, block_id: &str) -> Option<Value> {
+        let blocks = file["blocks"].as_array()?;
+        let path = find_block(blocks, block_id)?;
+        let block = get_block(blocks, &path)?;
+        let mut ancestors = Vec::new();
+        for depth in 0..path.len() {
+            let ancestor = get_block(blocks, &path[..=depth])?;
+            ancestors.push(json!({ "id": ancestor["id"], "type": ancestor["type"], "preview": truncate_chars(&block_plain_text(ancestor), 40) }));
+        }
+        Some(json!({ "block": block, "docId": file["id"], "docTitle": file["title"], "ancestors": ancestors, "index": path.last() }))
+    }
+
+    pub fn backlinks_of(&self, block_id: &str) -> Result<Value, AppError> {
+        let mut links = Vec::new();
+        for file in self.all_docs()? {
+            for reference in extract_refs(file["blocks"].as_array().unwrap()) {
+                if reference.to_block_id != block_id { continue; }
+                links.push(json!({ "docId": file["id"], "docTitle": file["title"], "fromBlockId": reference.from_block_id, "via": reference.via, "label": reference.label, "snippet": Self::block_preview_of(&file, &reference.from_block_id) }));
+            }
+            if file["kind"] == "database" {
+                for link in dbmodel::relation_backlinks(file.get("database").unwrap_or(&Value::Null), file["id"].as_str().unwrap_or(""), block_id, self) {
+                    links.push(link);
+                }
+            }
+        }
+        let count = links.len();
+        Ok(json!({ "target": block_id, "count": count, "links": links }))
+    }
+
+    pub fn peek_blocks(&self, ids: &[String]) -> Result<Value, AppError> {
+        let valid: HashSet<String> = ids.iter().filter(|id| valid_block_id(id) || dbmodel::valid_record_id(id)).cloned().collect();
+        let want: HashSet<String> = ids.iter().cloned().collect();
+        let mut found: HashMap<String, Value> = HashMap::new();
+        let mut ref_count: HashMap<String, i64> = HashMap::new();
+        for file in self.all_docs()? {
+            walk_blocks(file["blocks"].as_array().unwrap(), |block, _, _, _| {
+                let id = block["id"].as_str().unwrap_or("");
+                if valid.contains(id) && !found.contains_key(id) { found.insert(id.to_string(), json!({ "docId": file["id"], "docTitle": file["title"], "preview": truncate_chars(&block_plain_text(block), 120) })); }
+                true
+            });
+            let id = file["id"].as_str().unwrap_or("");
+            if valid.contains(id) && !found.contains_key(id) { found.insert(id.to_string(), json!({ "docId": file["id"], "docTitle": file["title"], "preview": format!("文档：{}", file["title"].as_str().unwrap_or("")) })); }
+            for reference in extract_refs(file["blocks"].as_array().unwrap()) {
+                if valid.contains(&reference.to_block_id) { *ref_count.entry(reference.to_block_id).or_default() += 1; }
+            }
+            if file["kind"] == "database" {
+                if let Ok(db) = self.read_database_file(file["id"].as_str().unwrap_or("")) {
+                    let first_field = db["fields"].as_array().and_then(|list| list.first()).and_then(|f| f["id"].as_str().map(str::to_string));
+                    for record in db["records"].as_array().unwrap_or(&Vec::new()) {
+                        let record_id = record["id"].as_str().unwrap_or("");
+                        if valid.contains(record_id) && !found.contains_key(record_id) {
+                            let preview = first_field.as_deref().and_then(|fid| record["values"].get(fid)).map(|v| dbmodel::search_text_of(v)).unwrap_or_default();
+                            found.insert(record_id.to_string(), json!({ "docId": file["id"], "docTitle": file["title"], "preview": truncate_chars(&preview, 120) }));
+                        }
+                        for field in db["fields"].as_array().unwrap_or(&Vec::new()) {
+                            if field["type"].as_str() != Some("relation") { continue; }
+                            let fid = field["id"].as_str().unwrap_or("");
+                            for target in record["values"].get(fid).and_then(Value::as_array).unwrap_or(&Vec::new()) {
+                                let target = target.as_str().unwrap_or("");
+                                if valid.contains(target) { *ref_count.entry(target.to_string()).or_default() += 1; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut blocks = Map::new();
+        for id in want {
+            blocks.insert(id.clone(), if let Some(info) = found.get(&id) { json!({ "exists": true, "docId": info["docId"], "docTitle": info["docTitle"], "preview": info["preview"], "refCount": ref_count.get(&id).copied().unwrap_or(0) }) } else { json!({ "exists": false, "refCount": 0 }) });
+        }
+        Ok(json!({ "blocks": Value::Object(blocks) }))
+    }
+
+    pub fn forward_refs_of(&self, doc_id: &str) -> Result<Value, AppError> {
+        let file = self.get_doc(doc_id)?;
+        let docs = self.all_docs()?;
+        let refs: Vec<Value> = extract_refs(file["blocks"].as_array().unwrap()).into_iter().map(|reference| {
+            for other in &docs {
+                if find_block(other["blocks"].as_array().unwrap(), &reference.to_block_id).is_some() {
+                    return json!({ "fromBlockId": reference.from_block_id, "toBlockId": reference.to_block_id, "label": reference.label, "via": reference.via, "targetDocId": other["id"], "targetDocTitle": other["title"], "targetPreview": Self::block_preview_of(other, &reference.to_block_id) });
+                }
+            }
+            json!({ "fromBlockId": reference.from_block_id, "toBlockId": reference.to_block_id, "label": reference.label, "via": reference.via, "targetDocId": null, "targetDocTitle": null, "targetPreview": null, "broken": true })
+        }).collect();
+        Ok(json!({ "docId": doc_id, "refs": refs }))
+    }
+
+    pub fn embed_resolve(&self, query: &str, limit: usize) -> Result<Value, AppError> {
+        let parsed = parse_embed_query(query);
+        let kind = parsed["kind"].as_str().unwrap_or("block");
+        let value = parsed["value"].as_str().unwrap_or("");
+        if kind == "database" {
+            let Some(file) = self.get_doc_safe(value) else {
+                return Ok(json!({ "query": query, "parsed": parsed, "results": [], "truncated": false, "count": 0 }));
+            };
+            if file["kind"] != "database" {
+                return Ok(json!({ "query": query, "parsed": parsed, "results": [], "truncated": false, "count": 0 }));
+            }
+            let db = self.read_database_file(value)?;
+            let view_id = parsed["viewId"].as_str().filter(|v| !v.is_empty());
+            let queried = dbmodel::query_database(&db, view_id, self, &json!({ "limit": limit }))?;
+            let entry = json!({
+                "docId": value, "docTitle": file["title"], "database": db,
+                "view": queried["view"], "fields": queried["fields"], "records": queried["records"],
+            });
+            return Ok(json!({ "query": query, "parsed": parsed, "results": [entry], "truncated": queried["truncated"], "count": 1 }));
+        }
+        let mut results = Vec::new();
+        let mut truncated = false;
+        for file in self.all_docs()? {
+            if kind == "block" {
+                if let Some(path) = find_block(file["blocks"].as_array().unwrap(), value) {
+                    if results.len() >= limit { truncated = true; break; }
+                    let block = get_block(file["blocks"].as_array().unwrap(), &path).unwrap();
+                    let path_names: Vec<String> = path.iter().take(path.len().saturating_sub(1)).map(|depth| { let ancestor = get_block(file["blocks"].as_array().unwrap(), &path[..=*depth]).unwrap(); truncate_chars(&block_plain_text(ancestor), 30) }).collect();
+                    results.push(json!({ "docId": file["id"], "docTitle": file["title"], "path": path_names, "block": block }));
+                }
+                continue;
+            }
+            fn visit(blocks: &[Value], path: &[String], kind: &str, value: &str, limit: usize, results: &mut Vec<Value>, truncated: &mut bool, file: &Value) {
+                for block in blocks {
+                    let block_type = block["type"].as_str().unwrap_or("");
+                    let matched = match kind {
+                        "tag" => block::is_text_type(block_type) && regex(&format!(r"#[\s\S]*?{}[\s\S]*?#", regex::escape(value))).is_match(block["content"].as_str().unwrap_or("")),
+                        "bookmark" => block.get("attrs").and_then(|v| v.get("bookmark")).and_then(Value::as_str) == Some(value),
+                        "type" => block_type == value,
+                        "todo" => block_type == "list_item" && block["subtype"].as_str() == Some("t") && (value == "all" || (value == "done") == block.get("data").and_then(|v| v.get("checked")).and_then(Value::as_bool).unwrap_or(false)),
+                        _ => false,
+                    };
+                    if matched {
+                        if results.len() >= limit { *truncated = true; return; }
+                        results.push(json!({ "docId": file["id"], "docTitle": file["title"], "path": path, "block": block }));
+                    }
+                    if let Some(children) = block.get("children").and_then(Value::as_array).filter(|v| !v.is_empty()) {
+                        let mut next = path.to_vec();
+                        next.push(if block_plain_text(block).is_empty() { block_type.to_string() } else { truncate_chars(&block_plain_text(block), 30) });
+                        visit(children, &next, kind, value, limit, results, truncated, file);
+                        if *truncated { return; }
+                    }
+                }
+            }
+            visit(file["blocks"].as_array().unwrap(), &[], kind, value, limit, &mut results, &mut truncated, &file);
+            if truncated { break; }
+        }
+        let count = results.len();
+        Ok(json!({ "query": query, "parsed": parsed, "results": results, "truncated": truncated, "count": count }))
+    }
+
+    pub fn outline(&self, doc_id: &str) -> Result<Value, AppError> {
+        let file = self.get_doc(doc_id)?;
+        Ok(json!({ "docId": doc_id, "outline": outline_of(file["blocks"].as_array().unwrap()) }))
+    }
+
+    pub fn export_doc_markdown(&self, doc_id: &str, kramdown: bool) -> Result<Value, AppError> {
+        let file = self.get_doc(doc_id)?;
+        let body = if file["kind"] == "database" {
+            let db = file.get("database").filter(|v| v.is_object()).cloned().unwrap_or_else(|| self.read_database_file(doc_id).unwrap_or_else(|_| dbmodel::create_default_database()));
+            dbmodel::to_markdown_body(&db)
+        } else if plugin_docs::is_plugin_kind(file["kind"].as_str().unwrap_or("doc")) {
+            let plugin_doc = file.get("pluginData").filter(|v| v.is_object()).cloned()
+                .or_else(|| self.read_plugin_doc_file(doc_id).ok())
+                .unwrap_or_else(|| plugin_docs::sanitize_plugin_doc(&json!({}), file["kind"].as_str().unwrap_or("doc")));
+            plugin_docs::to_markdown_body(&plugin_doc)
+        } else {
+            blocks_to_markdown(file["blocks"].as_array().unwrap(), kramdown)
+        };
+        Ok(json!({ "title": file["title"], "markdown": format!("# {}\n\n{}", file["title"].as_str().unwrap_or(""), body) }))
+    }
+
+    pub fn import_markdown(&self, body: &Value) -> Result<Value, AppError> {
+        let notebook_id = body.get("notebookId").and_then(Value::as_str).unwrap_or("");
+        self.get_notebook(notebook_id)?;
+        let mut blocks = markdown_to_blocks(body.get("markdown").and_then(Value::as_str).unwrap_or(""));
+        let mut title = body.get("title").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if title.is_empty() {
+            if let Some(index) = blocks.iter().position(|block| block["type"].as_str() == Some("heading") && block["subtype"].as_str() == Some("h1")) {
+                title = blocks[index]["content"].as_str().unwrap_or("").to_string();
+                blocks.remove(index);
+            }
+        }
+        let mut payload = json!({ "notebookId": notebook_id, "parentId": body.get("parentId").cloned().unwrap_or(Value::Null), "title": if title.is_empty() { "导入的文档" } else { &title }, "blocks": blocks });
+        if let Some(db) = dbmodel::from_markdown(body.get("markdown").and_then(Value::as_str).unwrap_or("")) {
+            payload["kind"] = json!("database");
+            payload["database"] = db;
+        }
+        if let Some(plugin_doc) = plugin_docs::from_markdown(body.get("markdown").and_then(Value::as_str).unwrap_or("")) {
+            payload["kind"] = plugin_doc["kind"].clone();
+            payload["pluginDocData"] = plugin_doc;
+        }
+        self.create_doc(&payload)
+    }
+
+    fn history_dir_of(&self, doc_id: &str) -> PathBuf { self.history_dir.join(doc_id) }
+
+    pub fn list_history(&self, doc_id: &str) -> Result<Vec<Value>, AppError> {
+        assert_id(doc_id, "文档 id")?;
+        let dir = self.history_dir_of(doc_id);
+        if !dir.exists() { return Ok(Vec::new()); }
+        let mut out = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if !entry.file_name().to_string_lossy().ends_with(".json") { continue; }
+            let Some(snapshot) = read_json(entry.path()) else { continue };
+            out.push(json!({
+                "id": snapshot["id"], "docId": snapshot["docId"], "label": snapshot["label"], "savedAt": snapshot["savedAt"],
+                "version": snapshot["version"], "title": snapshot["title"],
+                "blockCount": snapshot.get("blocks").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
+                "whiteboardElementCount": snapshot.get("whiteboard").filter(|v| v.is_object()).map(whiteboard_element_count).unwrap_or(0),
+                "databaseRecordCount": snapshot.get("database").and_then(|v| v.get("records")).and_then(Value::as_array).map(Vec::len).unwrap_or(0),
+            }));
+        }
+        out.sort_by(|a, b| b["savedAt"].as_str().unwrap_or("").cmp(a["savedAt"].as_str().unwrap_or("")));
+        Ok(out)
+    }
+
+    pub fn get_history(&self, doc_id: &str, snapshot_id: &str) -> Result<Value, AppError> {
+        assert_id(snapshot_id, "快照 id")?;
+        read_json(self.history_dir_of(doc_id).join(format!("{snapshot_id}.json"))).ok_or_else(|| AppError::not_found(format!("快照不存在：{snapshot_id}")))
+    }
+
+    pub fn create_history(&self, doc_id: &str, label: &str) -> Result<Value, AppError> {
+        let file = self.get_doc(doc_id)?;
+        let label = truncate_chars(label, 100);
+        self.write_snapshot(&file, if label.is_empty() { "手动快照" } else { &label })
+    }
+
+    pub fn write_snapshot(&self, file: &Value, label: &str) -> Result<Value, AppError> {
+        let doc_id = file["id"].as_str().unwrap_or("");
+        let dir = self.history_dir_of(doc_id);
+        fs::create_dir_all(&dir)?;
+        let snapshot_id = format!("{}-{}", stamp(), crate::util::random_hex(7));
+        let snapshot = json!({
+            "id": snapshot_id, "docId": doc_id, "label": label, "savedAt": now_iso(),
+            "version": file["version"], "title": file["title"], "blocks": file.get("blocks").cloned().unwrap_or(json!([])),
+            "whiteboard": file.get("whiteboard").filter(|v| v.is_object()).cloned().map(|v| sanitize_whiteboard(&v)).unwrap_or(Value::Null),
+            "database": file.get("database").filter(|v| v.is_object()).cloned().map(|v| dbmodel::sanitize_database(&v)).unwrap_or(Value::Null),
+        });
+        write_json(dir.join(format!("{snapshot_id}.json")), &snapshot)?;
+        let all = self.list_history(doc_id)?;
+        for old in all.iter().skip(30) {
+            let _ = fs::remove_file(dir.join(format!("{}.json", old["id"].as_str().unwrap_or(""))));
+        }
+        Ok(json!({ "id": snapshot_id, "label": label, "savedAt": snapshot["savedAt"] }))
+    }
+
+    pub fn maybe_auto_snapshot(&self, file: &Value) {
+        let doc_id = file["id"].as_str().unwrap_or("");
+        let Ok(all) = self.list_history(doc_id) else { return };
+        let last = all.first().and_then(|snapshot| snapshot["savedAt"].as_str()).and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok()).map(|value| value.timestamp_millis()).unwrap_or(0);
+        if crate::util::now_ms() - last > 10 * 60 * 1000 { let _ = self.write_snapshot(file, "自动快照"); }
+    }
+
+    pub fn restore_history(&self, doc_id: &str, snapshot_id: &str) -> Result<Value, AppError> {
+        self.mutate_doc(doc_id, None, |file| {
+            let snapshot = self.get_history(doc_id, snapshot_id)?;
+            self.write_snapshot(file, "回滚前备份")?;
+            file["blocks"] = Value::Array(sanitize_blocks(snapshot.get("blocks").unwrap_or(&Value::Null), 0));
+            if file["kind"] == "whiteboard" { file["whiteboard"] = sanitize_whiteboard(snapshot.get("whiteboard").unwrap_or(&Value::Null)); }
+            if file["kind"] == "database" {
+                let db = snapshot.get("database").filter(|v| v.is_object()).cloned().unwrap_or_else(dbmodel::create_default_database);
+                let db = dbmodel::sanitize_database(&db);
+                self.write_database_file(doc_id, &db)?;
+                file["database"] = db;
+            }
+            Ok(json!({ "restored": snapshot_id, "label": snapshot["label"] }))
+        })
+    }
+
+    pub fn save_asset(&self, bytes: &[u8], mime: &str, name: &str) -> Result<Value, AppError> {
+        if bytes.is_empty() { return Err(AppError::invalid("资产内容不能为空")); }
+        if bytes.len() > 32 * 1024 * 1024 { return Err(AppError::invalid("资产超过 32MiB 上限")); }
+        let id = hex::encode(Sha256::digest(bytes));
+        let bin_path = self.assets_dir.join(&id);
+        let meta_path = self.assets_dir.join(format!("{id}.json"));
+        if !bin_path.exists() {
+            atomic_write(&bin_path, bytes)?;
+            let meta = json!({ "id": id, "mime": mime, "name": truncate_chars(name, 200), "size": bytes.len(), "created": now_iso() });
+            write_json(&meta_path, &meta)?;
+            let mut result = meta;
+            result["deduped"] = json!(false);
+            return Ok(result);
+        }
+        let meta = read_json(&meta_path).unwrap_or_else(|| json!({ "id": id, "mime": mime, "name": truncate_chars(name, 200), "size": bytes.len(), "created": now_iso() }));
+        let mut result = meta;
+        result["deduped"] = json!(true);
+        Ok(result)
+    }
+
+    pub fn asset_meta(&self, id: &str) -> Result<Value, AppError> {
+        if !regex(crate::util::ASSET_ID_RE).is_match(id) { return Err(AppError::invalid(format!("非法资产 id：{id}"))); }
+        let path = self.assets_dir.join(id);
+        let meta = read_json(self.assets_dir.join(format!("{id}.json"))).ok_or_else(|| AppError::not_found(format!("资产不存在：{id}")))?;
+        if !path.exists() { return Err(AppError::not_found(format!("资产不存在：{id}"))); }
+        Ok(meta)
+    }
+
+    pub fn read_asset(&self, id: &str) -> Result<(Value, Vec<u8>), AppError> {
+        let meta = self.asset_meta(id)?;
+        Ok((meta, fs::read(self.assets_dir.join(id))?))
+    }
+
+    pub fn get_context(&self, doc_id: &str) -> Result<Value, AppError> {
+        assert_id(doc_id, "文档 id")?;
+        Ok(read_json(self.context_dir.join(format!("{doc_id}.json"))).unwrap_or(Value::Null))
+    }
+
+    pub fn put_context(&self, doc_id: &str, context: &Value) -> Result<Value, AppError> {
+        assert_id(doc_id, "文档 id")?;
+        let bytes = serde_json::to_vec(context)?;
+        if bytes.len() > 64 * 1024 { return Err(AppError::invalid("上下文超过 64KiB 上限")); }
+        atomic_write(self.context_dir.join(format!("{doc_id}.json")), bytes)?;
+        Ok(context.clone())
+    }
+
+    pub fn bootstrap(&self) -> Result<Value, AppError> {
+        // 一次全库读取同时产出列表、文档树与两个索引，而不是各算各的（每篇只解析一次）
+        let notebooks = self.list_notebooks()?;
+        let files = self.read_all_docs()?;
+        let docs: Vec<Value> = files.iter().map(|file| self.doc_meta(file)).collect();
+        let tree = Self::tree_from(&notebooks, &docs);
+        Ok(json!({
+            "notebooks": notebooks, "docs": docs, "tree": tree,
+            "tags": Self::tags_index_of(&files), "bookmarks": Self::bookmarks_index_of(&files),
+        }))
+    }
+}
+
+impl DbLookup for NotesStore {
+    fn get_database(&self, doc_id: &str) -> Option<Value> {
+        let file = self.get_doc_safe(doc_id)?;
+        if file["kind"] != "database" { return None; }
+        self.read_database_file(doc_id).ok()
+    }
+
+    fn doc_title(&self, doc_id: &str) -> String {
+        self.get_doc_safe(doc_id).map(|file| file["title"].as_str().unwrap_or("").to_string()).unwrap_or_default()
+    }
+}
+
+fn count_blocks(blocks: &[Value]) -> usize {
+    blocks.iter().map(|block| 1 + block.get("children").and_then(Value::as_array).map(|children| count_blocks(children)).unwrap_or(0)).sum()
+}
+
+fn remove_ids(blocks: &mut Vec<Value>, ids: &HashSet<String>) {
+    for index in (0..blocks.len()).rev() {
+        if ids.contains(blocks[index]["id"].as_str().unwrap_or("")) { blocks.remove(index); }
+        else if let Some(children) = blocks[index].get_mut("children").and_then(Value::as_array_mut) { remove_ids(children, ids); }
+    }
+}
+
+fn replace_at_path(blocks: &mut Vec<Value>, path: &[usize], items: Vec<Value>) -> Result<(), AppError> {
+    if path.is_empty() { return Err(AppError::invalid("空块路径")); }
+    if path.len() == 1 {
+        blocks.splice(path[0]..path[0] + 1, items);
+        return Ok(());
+    }
+    let parent = get_block_mut(blocks, &path[..path.len() - 1]).ok_or_else(|| AppError::not_found("父块不存在"))?;
+    let list = parent.get_mut("children").and_then(Value::as_array_mut).ok_or_else(|| AppError::not_found("父块不存在"))?;
+    let index = *path.last().unwrap();
+    if index >= list.len() { return Err(AppError::not_found("块不存在")); }
+    list.splice(index..index + 1, items);
+    Ok(())
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    fn temp_store(tag: &str) -> NotesStore {
+        let dir = std::env::temp_dir().join(format!("bn-store-cache-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        NotesStore::new(&dir, false).unwrap()
+    }
+
+    fn sample_doc(id: &str, title: &str, paragraphs: usize) -> Value {
+        let blocks: Vec<Value> = (0..paragraphs).map(|i| create_block("paragraph", &json!({ "text": format!("第{i}段：块级笔记把每个段落都作为可独立引用的块。") }))).collect();
+        json!({ "id": id, "notebookId": "nb1", "parentId": null, "title": title, "blocks": blocks })
+    }
+
+    #[test]
+    fn cache_hits_until_file_changes() {
+        let store = temp_store("hit");
+        let id = "20260101000000-aa0001";
+        store.write_doc_file(&sample_doc(id, "第一版", 3)).unwrap();
+        let first = store.cached_doc(id).unwrap();
+        let second = store.cached_doc(id).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "mtime+size 未变应命中缓存");
+        // 写路径即时失效
+        store.write_doc_file(&sample_doc(id, "第二版", 5)).unwrap();
+        let third = store.cached_doc(id).unwrap();
+        assert!(!Arc::ptr_eq(&first, &third), "写入后应重新解析");
+        assert_eq!(third["title"], json!("第二版"));
+        assert_eq!(third["blocks"].as_array().unwrap().len(), 5);
+        // 外部改动（体积变化）由 stat 校验发现
+        atomic_write(store.doc_path(id), "外部编辑的正文\n").unwrap();
+        let fourth = store.cached_doc(id).unwrap();
+        assert!(!Arc::ptr_eq(&third, &fourth), "外部改动应触发重新解析");
+        assert_eq!(fourth["blocks"].as_array().unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&store.data_dir);
+    }
+
+    #[test]
+    fn delete_and_legacy_paths_stay_correct() {
+        let store = temp_store("del");
+        let id = "20260101000000-bb0001";
+        store.write_doc_file(&sample_doc(id, "待删", 1)).unwrap();
+        let _ = store.cached_doc(id).unwrap();
+        store.delete_doc(id).unwrap();
+        assert!(store.read_doc_file(id).is_err(), "删除后立即不可读");
+        assert!(store.list_docs(None).unwrap().is_empty(), "删除后列表立即更新");
+        // 旧 JSON 文档仍可读、可进列表
+        write_json(store.legacy_json_path("20260101000000-cc0001"), &sample_doc("20260101000000-cc0001", "旧格式", 1)).unwrap();
+        let legacy = store.read_doc_file("20260101000000-cc0001").unwrap();
+        assert_eq!(legacy["title"], json!("旧格式"));
+        assert_eq!(store.list_docs(None).unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&store.data_dir);
+    }
+}
+
+#[cfg(test)]
+mod bench_list {
+    use super::*;
+    use std::time::Instant;
+
+    fn median(values: &mut [u128]) -> u128 {
+        values.sort_unstable();
+        values[values.len() / 2]
+    }
+
+    // 文档列表热路径基准：202 篇 × 28 段。
+    // cargo test --release -- --ignored --nocapture bench_list_warm
+    #[test]
+    #[ignore]
+    fn bench_list_warm() {
+        let dir = std::env::temp_dir().join(format!("bn-store-bench-list-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = NotesStore::new(&dir, false).unwrap();
+        for i in 0..202 {
+            let blocks: Vec<Value> = (0..28).map(|p| create_block("paragraph", &json!({ "text": format!("文档{i}的第{p}段：块级笔记把每个段落都作为可独立引用的块，正文里输入斜杠唤出菜单，双括号引用其他块，内容长度凑到每篇两 KB 上下。") }))).collect();
+            store.write_doc_file(&json!({ "id": format!("202601010000{i:04x}"), "notebookId": "nb", "title": format!("文档{i}"), "blocks": blocks })).unwrap();
+        }
+        let started = Instant::now();
+        let count = store.list_docs(None).unwrap().len();
+        let cold_us = started.elapsed().as_micros();
+        let mut warm = Vec::new();
+        for _ in 0..20 {
+            let started = Instant::now();
+            store.list_docs(None).unwrap();
+            warm.push(started.elapsed().as_micros());
+        }
+        let mut boot = Vec::new();
+        for _ in 0..10 {
+            let started = Instant::now();
+            store.bootstrap().unwrap();
+            boot.push(started.elapsed().as_micros());
+        }
+        let mut seek = Vec::new();
+        for _ in 0..10 {
+            let started = Instant::now();
+            store.read_doc_file("2026010100000064").unwrap();
+            seek.push(started.elapsed().as_micros());
+        }
+        println!("docs={count} list_cold={cold_us}us list_warm_p50={}us bootstrap_warm_p50={}us get_doc_warm_p50={}us", median(&mut warm), median(&mut boot), median(&mut seek));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

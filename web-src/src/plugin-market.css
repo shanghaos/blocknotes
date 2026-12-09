@@ -1,0 +1,51 @@
+/* 插件市场（plugin-manager.jsx 的「市场」视图）：目录状态条、搜索与筛选、任务进度、仓库地址直装 */
+.cfg-market-status {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 14px; border-bottom: 1px solid var(--border);
+  font-size: 11px; color: var(--fg-faint); line-height: 1.6;
+}
+.cfg-market-status[data-remote-state="stale"],
+.cfg-market-status[data-remote-state="error"] { color: var(--warn); }
+.cfg-market-status .bn-btn { flex: none; padding: 3px 10px; font-size: 12px; }
+.cfg-market-tools { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+.cfg-market-tools .cfg-input { flex: 1 1 160px; width: auto; min-width: 0; }
+.cfg-market-job {
+  display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 10px;
+  padding: 9px 14px; border-bottom: 1px solid var(--border); background: var(--sel);
+}
+.cfg-market-job-text { font-size: 12px; color: var(--fg); overflow-wrap: anywhere; }
+.cfg-market-job-phase { margin-left: 8px; color: var(--fg-mute); font-family: var(--font-mono); }
+.cfg-market-job .bn-btn { padding: 3px 10px; font-size: 12px; }
+.cfg-market-progress { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.cfg-market-progress span { display: block; height: 100%; background: var(--accent); transition: width 0.2s ease; }
+.cfg-market-source { padding: 12px 14px 14px; border-top: 1px solid var(--border); }
+.cfg-market-source .cfg-desc { margin-top: 2px; }
+.cfg-market-source-row { display: flex; gap: 8px; margin-top: 8px; }
+.cfg-market-source-row .cfg-input { flex: 1; width: auto; min-width: 0; }
+
+/* 市场源选择：官方 + 保存的自定义源；新增一行名称 + 地址 */
+.cfg-market-sources {
+  display: grid;
+  gap: 6px;
+  padding: 10px 14px 0;
+  margin-bottom: 10px;
+}
+.cfg-market-sources .cfg-market-source-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.cfg-market-sources select.cfg-input,
+.cfg-market-sources input.cfg-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.cfg-market-sources .bn-btn {
+  flex: 0 0 auto;
+}
+
+/* 伴生服务（2026-12-08 信任模型）：市场卡片的「后台服务」徽标、已安装页待批准行的警示态 */
+.cfg-service-badge { color: var(--warn); border-color: var(--warn); background: rgba(160, 110, 30, 0.08); }
+.cfg-plugin-row[data-awaiting-trust="true"] { background: var(--accent-soft); }
+.cfg-trust-hint { color: var(--warn); font-size: 12px; line-height: 1.6; }
+.cfg-trust-hint strong { font-weight: 600; }

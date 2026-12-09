@@ -1,0 +1,337 @@
+// 页签右键菜单 UI 冒烟：无头 Edge（CDP）驱动真实浏览器。
+// 临时数据目录预置文档，断言文档页签右键菜单（关闭/关闭左侧/关闭右侧/
+// 关闭其他/固定页签）的出现、禁用态与生效，preview 页签按 UI 顺序参与
+// 左/右计算且可固定转正，插件页签右键仅「关闭」，全程零页面异常。
+// 断言全部走 DOM 与 __bnApp 状态不量像素（规避动效/无头几何坑）。
+// 用法：node smoke/smoke_tab_menu.mjs
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const RUST_BIN = process.env.BLOCKNOTES_RUST_BIN || path.join(__dirname, "..", "bin", process.platform === "win32" ? "blocknotes.exe" : "blocknotes");
+const EDGE_CANDIDATES = [
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+];
+
+let passed = 0;
+let failed = 0;
+function check(name, cond, extra = "") {
+  if (cond) {
+    passed += 1;
+    console.log(`  ok ${name}`);
+  } else {
+    failed += 1;
+    console.error(`  FAIL ${name} ${extra}`);
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitFor(fn, timeoutMs = 20000, interval = 250) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if (await fn()) return true;
+    } catch { /* 重试 */ }
+    await sleep(interval);
+  }
+  return false;
+}
+
+async function api(port, method, urlPath, body) {
+  const res = await fetch(`http://127.0.0.1:${port}${urlPath}`, {
+    method,
+    headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch { /* 原样返回 null */ }
+  if (!res.ok) throw new Error(`HTTP ${res.status} ${urlPath}: ${text.slice(0, 200)}`);
+  return data;
+}
+
+// ---------- 最小 CDP 客户端（全局 WebSocket，零依赖，与 smoke_homepage 同构） ----------
+
+class Cdp {
+  constructor(wsUrl) {
+    this.ws = new WebSocket(wsUrl);
+    this.id = 0;
+    this.pending = new Map();
+    this.events = [];
+    this.ws.addEventListener("message", (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
+      } else if (msg.method) {
+        this.events.push(msg);
+      }
+    });
+    this.ready = new Promise((resolve, reject) => {
+      this.ws.addEventListener("open", resolve);
+      this.ws.addEventListener("error", reject);
+    });
+  }
+
+  send(method, params = {}) {
+    const id = ++this.id;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+      setTimeout(() => {
+        if (this.pending.has(id)) {
+          this.pending.delete(id);
+          reject(new Error(`CDP 超时：${method}`));
+        }
+      }, 20000);
+    });
+  }
+
+  // 页面内执行表达式（返回值 JSON 化）
+  async eval(expr) {
+    const res = await this.send("Runtime.evaluate", {
+      expression: expr,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(`页面异常：${res.exceptionDetails.exception?.description || res.exceptionDetails.text}`);
+    }
+    return res.result?.value;
+  }
+}
+
+// ---------- main ----------
+
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bn-tabmenu-"));
+const appPort = await freePort();
+const cdpPort = await freePort();
+const edge = EDGE_CANDIDATES.find((p) => fs.existsSync(p));
+if (!edge) {
+  console.error("未找到 Edge，跳过页签右键菜单 UI 冒烟");
+  process.exit(0);
+}
+const server = spawn(RUST_BIN, ["serve", "--port", String(appPort), "--data", dataDir], { stdio: "ignore" });
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), "bn-edge-tabmenu-"));
+const browser = spawn(edge, [
+  "--headless=new",
+  `--remote-debugging-port=${cdpPort}`,
+  `--user-data-dir=${profile}`,
+  "--no-first-run",
+  "--disable-extensions",
+  "--window-size=1500,950",
+  "about:blank",
+], { stdio: "ignore" });
+
+let cdp = null;
+try {
+  // 等调试端口并开标签
+  let targets = null;
+  await waitFor(async () => {
+    const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+    targets = await res.json();
+    return Array.isArray(targets);
+  }, 20000);
+  const newTab = await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: "PUT" });
+  const tab = await newTab.json();
+  cdp = new Cdp(tab.webSocketDebuggerUrl);
+  await cdp.ready;
+  await cdp.send("Page.enable");
+  await cdp.send("Runtime.enable");
+  await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: "try { localStorage.setItem('bn.lang', 'zh-CN'); } catch {}",
+  });
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1500, height: 950, deviceScaleFactor: 1, mobile: false });
+
+  const errors = [];
+  const drainErrors = () => {
+    for (const ev of cdp.events) {
+      if (ev.method === "Runtime.exceptionThrown") errors.push(ev.params.exceptionDetails?.exception?.description || "exception");
+      if (ev.method === "Runtime.consoleAPICalled" && ev.params.type === "error") {
+        errors.push(ev.params.args?.map((a) => a.value ?? a.description).join(" "));
+      }
+    }
+    cdp.events.length = 0;
+  };
+
+  // 页签状态快照：UI 顺序（preview 在普通页签前）+ 数组 + 当前文档
+  const snap = () => cdp.eval(`(() => ({
+    uiOrder: [...document.querySelectorAll("#tabs .tab")].map((el) => el.querySelector(".tab-title")?.dataset.title || ""),
+    tabs: window.__bnApp.tabs.map((t) => ({ id: t.docId, preview: t.preview === true })),
+    currentDocId: window.__bnApp.currentDocId,
+    pluginTab: window.__bnApp.pluginTab?.key || null,
+    view: window.__bnApp.view,
+  }))()`);
+
+  // 右键页签：dispatch contextmenu（带指针坐标），返回弹出的菜单项文本与禁用态
+  const openTabMenu = (docId) => cdp.eval(`(() => {
+    const el = [...document.querySelectorAll("#tabs .tab")].find((el) => el.__tabId === "${docId}");
+    if (!el) return { found: false };
+    el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 40 }));
+    const menu = document.querySelector(".bn-static-menu");
+    return { found: true, menuShown: Boolean(menu), items: menu ? [...menu.querySelectorAll(".bn-float-item")].map((b) => ({ label: b.textContent.trim(), disabled: b.disabled === true })) : [] };
+  })()`);
+
+  const clickMenuItem = (label) => cdp.eval(`(() => {
+    const menu = document.querySelector(".bn-static-menu");
+    if (!menu) return false;
+    const item = [...menu.querySelectorAll(".bn-float-item")].find((b) => b.textContent.trim() === "${label}");
+    if (!item || item.disabled) return false;
+    item.click();
+    return true;
+  })()`);
+
+  const openDoc = (docId, extra = "") => cdp.eval(`window.__bnApp.openDoc("${docId}"${extra ? `, ${extra}` : ""})`);
+
+  // ---------- S0 加载 + 预置 ----------
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/` });
+  await waitFor(async () => await cdp.eval(`Boolean(window.__bnApp && document.querySelector("#tabs"))`), 20000);
+  drainErrors();
+  check("S0 页面加载零异常", errors.length === 0, JSON.stringify(errors).slice(0, 200));
+
+  const nb = await api(appPort, "POST", "/api/notebooks", { name: "菜单库", icon: "📘" });
+  const mk = (title) => api(appPort, "POST", "/api/docs-import", { notebookId: nb.id, title, markdown: `${title}的正文段落` });
+  const docA = await mk("甲文档");
+  const docB = await mk("乙文档");
+  const docC = await mk("丙文档");
+  const docD = await mk("丁文档");
+  const title2id = { "甲文档": docA.id, "乙文档": docB.id, "丙文档": docC.id, "丁文档": docD.id };
+
+  // 给页签元素挂 docId 标记，方便右键定位（真实 DOM 结构不变）
+  await cdp.eval(`window.__bnTagTabs = () => {
+    document.querySelectorAll("#tabs .tab").forEach((el) => {
+      const t = window.__bnApp.tabs.find((t) => t.title === el.querySelector(".tab-title")?.dataset.title);
+      if (t) el.__tabId = t.docId;
+    });
+  }`);
+
+  // 关掉首启自动打开的欢迎页签，再开三个页签，当前停在甲
+  await cdp.eval(`(() => {
+    const preset = ["${docA.id}", "${docB.id}", "${docC.id}"];
+    window.__bnApp.tabs.filter((t) => !preset.includes(t.docId)).forEach((t) => window.__bnApp.closeTab(t.docId));
+  })()`);
+  for (const id of [docA.id, docB.id, docC.id]) {
+    await openDoc(id);
+    await waitFor(async () => await cdp.eval(`window.__bnApp.currentDocId === "${id}"`), 15000);
+  }
+  await openDoc(docA.id);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.currentDocId === "${docA.id}"`), 15000);
+  await cdp.eval(`window.__bnTagTabs()`);
+  let s = await snap();
+  check("S1 三个页签按打开顺序排列", s.tabs.length === 3 && s.currentDocId === docA.id, JSON.stringify(s));
+
+  // ---------- S2 右键丙：菜单项齐全与禁用态 ----------
+  const menuC = await openTabMenu(docC.id);
+  const labels = menuC.items.map((i) => i.label);
+  const disC = Object.fromEntries(menuC.items.map((i) => [i.label, i.disabled]));
+  check("S2 右键弹出菜单且五项齐全", menuC.menuShown && ["关闭", "关闭左侧", "关闭右侧", "关闭其他", "固定页签"].every((l) => labels.includes(l)), JSON.stringify(menuC));
+  check("S2 丙最右：固定/关闭右侧禁用、左侧可用", disC["固定页签"] === true && disC["关闭右侧"] === true && disC["关闭左侧"] === false, JSON.stringify(disC));
+
+  // ---------- S3 关闭左侧：当前文档甲被关掉 → 导航到丙 ----------
+  await clickMenuItem("关闭左侧");
+  // closeTabsAround 里的 openDoc 是异步导航：等页签数与当前文档一起就绪
+  await waitFor(async () => await cdp.eval(`window.__bnApp.tabs.length === 1 && window.__bnApp.currentDocId === "${docC.id}"`), 10000);
+  s = await snap();
+  check("S3 关闭左侧只剩丙且导航到丙", s.tabs.length === 1 && s.tabs[0].id === docC.id && s.currentDocId === docC.id, JSON.stringify(s));
+
+  // ---------- S4 关闭右侧：右键中间的甲，关掉最右的乙，乙是当前文档 → 导航到甲 ----------
+  await openDoc(docA.id);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.currentDocId === "${docA.id}"`), 15000);
+  await openDoc(docB.id);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.currentDocId === "${docB.id}"`), 15000);
+  await cdp.eval(`window.__bnTagTabs()`);
+  let s4 = await snap();
+  if (s4.tabs.map((t) => t.id).join() !== `${docC.id},${docA.id},${docB.id}`) {
+    console.error(`  (前置) 页签序非 丙甲乙：${JSON.stringify(s4.tabs)}`);
+  }
+  await openTabMenu(docA.id);
+  await clickMenuItem("关闭右侧");
+  await waitFor(async () => await cdp.eval(`window.__bnApp.tabs.length === 2 && window.__bnApp.currentDocId === "${docA.id}"`), 10000);
+  s = await snap();
+  check("S4 关闭右侧只剩丙甲且导航到甲", s.tabs.length === 2 && s.tabs.map((t) => t.id).join() === `${docC.id},${docA.id}` && s.currentDocId === docA.id, JSON.stringify(s));
+
+  // ---------- S5 关闭其他 ----------
+  await openDoc(docC.id);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.currentDocId === "${docC.id}"`), 15000);
+  await cdp.eval(`window.__bnTagTabs()`);
+  await openTabMenu(docA.id);
+  await clickMenuItem("关闭其他");
+  await waitFor(async () => await cdp.eval(`window.__bnApp.tabs.length === 1 && window.__bnApp.currentDocId === "${docA.id}"`), 10000);
+  s = await snap();
+  check("S5 关闭其他只留甲且停在甲", s.tabs.length === 1 && s.tabs[0].id === docA.id && s.currentDocId === docA.id, JSON.stringify(s));
+
+  // ---------- S6 preview 页签按 UI 顺序参与左/右计算 ----------
+  await openDoc(docB.id, `{ preview: true }`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.tabs.some((t) => t.docId === "${docB.id}" && t.preview)`), 15000);
+  await cdp.eval(`window.__bnTagTabs()`);
+  s = await snap();
+  check("S6 乙为预览页签且渲染在最前", s.uiOrder[0] === "乙文档" && s.tabs[s.tabs.length - 1].preview === true, JSON.stringify(s));
+  const menuA2 = await openTabMenu(docA.id);
+  const disA2 = Object.fromEntries(menuA2.items.map((i) => [i.label, i.disabled]));
+  check("S6 甲的关闭左侧可用（乙在 UI 左侧）", disA2["关闭左侧"] === false && disA2["关闭右侧"] === true, JSON.stringify(disA2));
+  await clickMenuItem("关闭左侧");
+  await waitFor(async () => await cdp.eval(`window.__bnApp.tabs.length === 1 && window.__bnApp.currentDocId === "${docA.id}"`), 10000);
+  s = await snap();
+  check("S6 关闭左侧关掉预览乙并导航到甲", s.tabs.length === 1 && s.tabs[0].id === docA.id && s.currentDocId === docA.id, JSON.stringify(s));
+
+  // ---------- S7 固定预览页签转正 ----------
+  await openDoc(docD.id, `{ preview: true }`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.tabs.some((t) => t.docId === "${docD.id}" && t.preview)`), 15000);
+  await cdp.eval(`window.__bnTagTabs()`);
+  const menuD = await openTabMenu(docD.id);
+  const disD = Object.fromEntries(menuD.items.map((i) => [i.label, i.disabled]));
+  check("S7 预览页签的固定项可用", disD["固定页签"] === false, JSON.stringify(disD));
+  await clickMenuItem("固定页签");
+  await waitFor(async () => await cdp.eval(`window.__bnApp.tabs.length === 2 && !window.__bnApp.tabs.some((t) => t.preview)`), 10000);
+  s = await snap();
+  check("S7 固定后丁转正为常驻页签", s.tabs.length === 2 && s.tabs.every((t) => !t.preview) && s.tabs[1].id === docD.id, JSON.stringify(s));
+
+  // ---------- S8 插件页签右键仅「关闭」 ----------
+  await cdp.eval(`window.__bnApp.openPluginTab("testpluginhome", "首页")`);
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('#tabs .tab[data-plugin-tab="testpluginhome"]'))`), 10000);
+  await cdp.eval(`(() => {
+    const el = document.querySelector('#tabs .tab[data-plugin-tab="testpluginhome"]');
+    el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 60, clientY: 40 }));
+  })()`);
+  const pluginMenu = await cdp.eval(`(() => {
+    const menu = document.querySelector(".bn-static-menu");
+    return menu ? [...menu.querySelectorAll(".bn-float-item")].map((b) => b.textContent.trim()) : [];
+  })()`);
+  check("S8 插件页签菜单仅关闭", pluginMenu.length === 1 && pluginMenu[0] === "关闭", JSON.stringify(pluginMenu));
+  await clickMenuItem("关闭");
+  await waitFor(async () => await cdp.eval(`window.__bnApp.pluginTab === null && window.__bnApp.view === "doc"`), 5000);
+  s = await snap();
+  check("S8 关闭插件页签回文档视图且文档页签保留", s.pluginTab === null && s.view === "doc" && s.tabs.length === 2, JSON.stringify(s));
+
+  drainErrors();
+  check("S9 全程零页面异常", errors.length === 0, JSON.stringify([...new Set(errors)]).slice(0, 300));
+} finally {
+  try { browser.kill(); } catch {}
+  try { server.kill(); } catch {}
+  await sleep(400);
+  try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch {}
+  try { fs.rmSync(profile, { recursive: true, force: true }); } catch {}
+}
+
+console.log(`\n通过 ${passed} 项${failed ? `，失败 ${failed} 项` : "，全绿 ✓"}`);
+process.exit(failed ? 1 : 0);

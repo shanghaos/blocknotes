@@ -1,0 +1,197 @@
+{
+  "name": "blocknotes-bazaar",
+  "updated": "2026-12-08T02:30:00Z",
+  "entries": [
+    {
+      "name": "siyuan-migrate",
+      "kind": "plugin",
+      "displayName": {
+        "default": "思源迁移",
+        "zh_CN": "思源迁移",
+        "en_US": "SiYuan Import"
+      },
+      "description": {
+        "default": "把思源笔记的笔记本与文档树（含附件图片）迁移进印记：手动触发、增量跟随思源——已有文档原位更新、新增导入、可选同步删除。左侧 dock 栏进入",
+        "en_US": "Migrate SiYuan notebooks and document trees (with asset files) into buddy blocknotes: manual trigger, incremental — changed documents are updated in place, new ones imported, optional deletion of removed docs. Opened from the left dock."
+      },
+      "version": "0.2.0",
+      "author": "buddy",
+      "category": "官方",
+      "keywords": [
+        "思源",
+        "迁移",
+        "导入",
+        "siyuan",
+        "migrate",
+        "import"
+      ],
+      "compat": "verified",
+      "package": {
+        "type": "local",
+        "path": "plugin/siyuan-migrate"
+      }
+    },
+    {
+      "name": "homepage",
+      "kind": "plugin",
+      "displayName": {
+        "default": "首页",
+        "zh_CN": "首页",
+        "en_US": "Homepage"
+      },
+      "description": {
+        "default": "印记首页仪表盘：今日每日笔记、最近文档、书签标签与全文快捷搜索、新建入口，左侧 dock 栏进入",
+        "en_US": "Homepage dashboard: today's daily note, recent documents, bookmarks and tags, quick search and new-entry shortcuts, opened from the left dock."
+      },
+      "version": "0.2.0",
+      "author": "buddy",
+      "category": "官方",
+      "keywords": [
+        "首页",
+        "仪表盘",
+        "homepage",
+        "dashboard"
+      ],
+      "compat": "verified",
+      "package": {
+        "type": "local",
+        "path": "plugin/siyuan-homepage"
+      }
+    },
+    {
+      "name": "Lucide-icon",
+      "kind": "icons",
+      "displayName": {
+        "default": "Lucide icon",
+        "zh_CN": "圆润弧角",
+        "en_US": "Lucide Icon"
+      },
+      "description": {
+        "default": "圆润轻量的开源 SVG 图标包，基于 Lucide 与 Tabler 图标，可直接用于文档图标与界面图标。",
+        "en_US": "A rounded, lightweight open-source SVG icon pack based on Lucide and Tabler icons, ready for document and interface icons."
+      },
+      "version": "2.1",
+      "author": "mozhux",
+      "repo": "mozhux/Lucide-icon",
+      "homepage": "https://github.com/mozhux/Lucide-icon",
+      "category": "图标",
+      "keywords": [
+        "图标",
+        "圆润",
+        "SVG",
+        "Lucide",
+        "icons"
+      ],
+      "compat": "verified",
+      "package": {
+        "type": "local",
+        "path": "plugin/bundled-plugins/Lucide-icon"
+      }
+    },
+    {
+      "name": "material-file-icons",
+      "kind": "icons",
+      "displayName": {
+        "default": "Material File Icons (Color)",
+        "zh_CN": "Material 文件图标（彩色）",
+        "en_US": "Material File Icons (Color)"
+      },
+      "description": {
+        "default": "1052 个彩色文件类型图标，并映射 199 个思源 UI 图标，适合文件树、文档与界面图标。",
+        "en_US": "1052 colorful file-type icons plus 199 mapped SiYuan UI icons for file trees, documents, and interface controls."
+      },
+      "version": "1.0.0",
+      "author": "shang",
+      "category": "图标",
+      "keywords": [
+        "Material",
+        "文件图标",
+        "彩色",
+        "SVG",
+        "icons"
+      ],
+      "compat": "verified",
+      "package": {
+        "type": "local",
+        "path": "plugin/bundled-plugins/material-file-icons"
+      }
+    },
+    {
+      "name": "siyuan-notehelper",
+      "kind": "plugin",
+      "displayName": {
+        "default": "笔记同步助手",
+        "zh_CN": "笔记同步助手",
+        "en_US": "Note Sync Helper"
+      },
+      "description": {
+        "default": "从微信同步到笔记，支持文字、图片、聊天记录、文章。需关注服务号使用：基础功能免费，进阶功能需付费订阅。",
+        "en_US": "Sync notes from WeChat (text, images, chat records, articles). Requires following the vendor's service account; basic features are free, advanced features need a paid subscription."
+      },
+      "version": "1.8.59",
+      "author": "notesynchelper",
+      "repo": "notesynchelper/siyuan-notehelper",
+      "homepage": "https://github.com/notesynchelper/siyuan-notehelper",
+      "category": "精选",
+      "keywords": [
+        "微信",
+        "同步",
+        "剪藏",
+        "wechat",
+        "sync"
+      ],
+      "compat": "verified",
+      "package": {
+        "type": "local",
+        "path": "plugin/bundled-plugins/siyuan-notehelper"
+      }
+    },
+    {
+      "name": "mermaid",
+      "displayName": {
+        "default": "Mermaid Diagrams",
+        "zh_CN": "Mermaid 图表"
+      },
+      "version": "0.1.0",
+      "package": {
+        "type": "local",
+        "path": "plugin/bundled-plugins/mermaid"
+      }
+    },
+    {
+      "name": "feishu-collector",
+      "displayName": {
+        "default": "Feishu Collector",
+        "zh_CN": "飞书采集",
+        "en_US": "Feishu Collector"
+      },
+      "description": {
+        "default": "Receive Feishu bot messages, parse WeChat Official Account articles, and save them into the current space. Runs as a companion service (Node.js >= 22 required).",
+        "zh_CN": "接收飞书应用机器人消息，解析微信公众号文章并保存到当前笔记空间。以伴生服务运行，需要本机安装 Node.js（>= 22）。",
+        "en_US": "Receive Feishu bot messages, parse WeChat Official Account articles, and save them into the current space. Runs as a companion service (Node.js >= 22 required)."
+      },
+      "version": "0.1.0",
+      "author": "blocknotes",
+      "category": "官方",
+      "keywords": [
+        "飞书",
+        "公众号",
+        "采集",
+        "feishu",
+        "lark",
+        "wechat"
+      ],
+      "compat": "verified",
+      "package": {
+        "type": "local",
+        "path": "plugin/bundled-plugins/feishu-collector"
+      },
+      "service": {
+        "runtime": "node",
+        "minRuntimeVersion": "22",
+        "entry": "service/index.mjs",
+        "mcpTools": true
+      }
+    }
+  ]
+}

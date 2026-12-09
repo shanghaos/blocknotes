@@ -1,0 +1,434 @@
+// 印记原生插件端到端冒烟：无头 Edge（CDP）驱动真实浏览器。
+// 覆盖 M1 验收面（设计 §4/M1）：原生插件加载（GET /api/plugins + import() 链路）、
+// import map 外置 React 的插件 React 岛、私有存储 REST 与 ctx.storage 往返、
+// 命令热键与命令面板、插件设置页、能力声明展示、启停（dock 随启停消长）、
+// 空间切换重载、engines 版本不符拒绝加载并在管理页给原因、
+// /plugins/<名>/… 静态伺服（白名单与越界）、replaceDocBlocks 原生端点。
+// 用法：node smoke/smoke_native_plugin.mjs
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const RUST_BIN = process.env.BLOCKNOTES_RUST_BIN || path.join(__dirname, "..", "bin", process.platform === "win32" ? "blocknotes.exe" : "blocknotes");
+const EDGE_CANDIDATES = [
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+];
+
+const FIXTURE_NAME = "native-fixture";
+const OLD_NAME = "native-oldengine";
+const DOCK_KEY = `${FIXTURE_NAME}main`; // host.registerDock：plugin.name + type
+
+let passed = 0;
+let failed = 0;
+function check(name, cond, extra = "") {
+  if (cond) {
+    passed += 1;
+    console.log(`  ok ${name}`);
+  } else {
+    failed += 1;
+    console.error(`  FAIL ${name} ${extra}`);
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitFor(fn, timeoutMs = 20000, interval = 250) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if (await fn()) return true;
+    } catch { /* 重试 */ }
+    await sleep(interval);
+  }
+  return false;
+}
+
+async function api(port, method, urlPath, body) {
+  const res = await fetch(`http://127.0.0.1:${port}${urlPath}`, {
+    method,
+    headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => null);
+  return { status: res.status, data };
+}
+
+// ---------- 最小 CDP 客户端（全局 WebSocket，零依赖） ----------
+
+class Cdp {
+  constructor(wsUrl) {
+    this.wsUrl = wsUrl;
+    this.mid = 0;
+    this.pending = new Map();
+    this.events = [];
+  }
+
+  async connect() {
+    this.ws = new WebSocket(this.wsUrl);
+    await new Promise((resolve, reject) => {
+      this.ws.onopen = resolve;
+      this.ws.onerror = reject;
+    });
+    this.ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.id && this.pending.has(msg.id)) {
+        this.pending.get(msg.id)(msg);
+        this.pending.delete(msg.id);
+      } else if (msg.method) {
+        this.events.push(msg);
+      }
+    };
+  }
+
+  send(method, params = {}) {
+    return new Promise((resolve) => {
+      const id = ++this.mid;
+      this.pending.set(id, resolve);
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async eval(expr) {
+    const res = await this.send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true });
+    if (res.result?.exceptionDetails) {
+      throw new Error(res.result.exceptionDetails.exception?.description || res.result.exceptionDetails.text || "eval failed");
+    }
+    return res.result?.result?.value;
+  }
+}
+
+// ---------- 夹具插件 ----------
+
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bn-native-"));
+const customRoot = fs.mkdtempSync(path.join(os.tmpdir(), "bn-native-spaces-"));
+const pluginsDir = path.join(dataDir, "siyuan-plugins");
+
+// 主夹具：React 岛（验证 import map 外置 React）+ 命令（热键）+ 设置页 + 存储往返 + 事件
+const fixtureDir = path.join(pluginsDir, FIXTURE_NAME);
+fs.mkdirSync(fixtureDir, { recursive: true });
+fs.writeFileSync(path.join(fixtureDir, "plugin.json"), JSON.stringify({
+  name: FIXTURE_NAME,
+  displayName: { default: "Native Fixture", zh_CN: "原生夹具" },
+  version: "1.0.0",
+  author: "bn",
+  api: "blocknotes",
+  engines: { blocknotes: ">=0.2.0" },
+  main: "index.js",
+  css: "index.css",
+  capabilities: ["notes:read", "storage"],
+  frontends: ["all"],
+  backends: ["all"],
+}));
+fs.writeFileSync(path.join(fixtureDir, "index.js"), `
+import { definePlugin } from "blocknotes";
+import { createElement, useState } from "react";
+import { createRoot } from "react-dom";
+
+function Counter() {
+  const [n, setN] = useState(0);
+  return createElement("button", { className: "native-fixture-react-btn", onClick: () => setN((v) => v + 1) }, String(n));
+}
+
+export default definePlugin({
+  async activate(ctx) {
+    const st = { storageOk: false, docOpens: 0, activatedAt: Date.now() };
+    try {
+      await ctx.storage.set("probe", { at: 1 });
+      const value = await ctx.storage.get("probe");
+      st.storageOk = Boolean(value && value.at === 1);
+    } catch { st.storageOk = false; }
+    ctx.events.on("doc:open", () => { st.docOpens += 1; });
+    window.__fixtureState = st;
+
+    let reactRoot = null;
+    const undoDock = ctx.ui.registerDock({
+      type: "main",
+      title: ctx.i18n.t("夹具面板"),
+      icon: "",
+      open: "tab",
+      mount(element) {
+        element.classList.add("native-fixture");
+        reactRoot = createRoot(element);
+        reactRoot.render(createElement("div", { className: "native-fixture-react" },
+          createElement("span", { className: "native-fixture-react-label" }, "react-island"),
+          createElement(Counter),
+        ));
+      },
+      unmount(element) {
+        reactRoot?.unmount?.();
+        reactRoot = null;
+        element.innerHTML = "";
+      },
+    });
+
+    ctx.commands.register({
+      id: "ping",
+      title: ctx.i18n.t("夹具命令"),
+      hotkey: "Ctrl+Alt+7",
+      run: () => { document.title = "fixture-pinged"; },
+    });
+
+    ctx.ui.registerSettingsPage({
+      id: "fixture-page",
+      label: "夹具设置",
+      icon: "🧩",
+      mount(el) { el.innerHTML = '<div id="fixture-page-ok">page-mounted</div>'; },
+    });
+
+    return () => { undoDock?.(); };
+  },
+});
+`);
+fs.writeFileSync(path.join(fixtureDir, "index.css"), ".native-fixture { padding: 8px; }\n.native-fixture-react { display: flex; gap: 8px; }\n");
+fs.mkdirSync(path.join(fixtureDir, "i18n"), { recursive: true });
+fs.writeFileSync(path.join(fixtureDir, "i18n", "zh_CN.json"), JSON.stringify({ "夹具面板": "夹具面板", "夹具命令": "夹具命令" }));
+
+// 版本不符夹具：engines 要求不存在的版本 → 不加载、管理页给原因、dock 不出现
+const oldDir = path.join(pluginsDir, OLD_NAME);
+fs.mkdirSync(oldDir, { recursive: true });
+fs.writeFileSync(path.join(oldDir, "plugin.json"), JSON.stringify({
+  name: OLD_NAME,
+  displayName: { default: "Old Engine Fixture", zh_CN: "旧引擎夹具" },
+  version: "1.0.0",
+  api: "blocknotes",
+  engines: { blocknotes: ">=999.0.0" },
+  main: "index.js",
+}));
+fs.writeFileSync(path.join(oldDir, "index.js"), `
+import { definePlugin } from "blocknotes";
+export default definePlugin({
+  activate(ctx) {
+    ctx.ui.registerDock({ type: "dock", title: "old", mount() {} });
+  },
+});
+`);
+
+const appPort = await freePort();
+const cdpPort = await freePort();
+const edge = EDGE_CANDIDATES.find((p) => fs.existsSync(p));
+if (!edge) {
+  console.error("未找到 Edge，跳过原生插件冒烟");
+  process.exit(0);
+}
+const server = spawn(RUST_BIN, ["serve", "--port", String(appPort), "--data", dataDir], { stdio: "ignore" });
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), "bn-edge-native-"));
+const browser = spawn(edge, [
+  "--headless=new",
+  `--remote-debugging-port=${cdpPort}`,
+  `--user-data-dir=${profile}`,
+  "--no-first-run",
+  "--disable-extensions",
+  "--window-size=1500,950",
+  "about:blank",
+], { stdio: "ignore" });
+
+try {
+  let targets = null;
+  await waitFor(async () => {
+    const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+    targets = await res.json();
+    return Array.isArray(targets);
+  }, 20000);
+  const newTab = await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: "PUT" });
+  const tab = await newTab.json();
+  const cdp = new Cdp(tab.webSocketDebuggerUrl);
+  await cdp.connect();
+  await cdp.send("Page.enable");
+  await cdp.send("Runtime.enable");
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1500, height: 950, deviceScaleFactor: 1, mobile: false });
+  const errors = [];
+  const drainErrors = () => {
+    for (const event of cdp.events) {
+      if (event.method === "Runtime.exceptionThrown") {
+        errors.push(event.params.exceptionDetails?.exception?.description || "exception");
+      }
+    }
+    cdp.events.length = 0;
+  };
+
+  // ---------- R1 后端侧：清单 / 静态伺服 / 存储 / replace-markdown ----------
+  console.log("[R1] REST");
+  const health = await api(appPort, "GET", "/api/health");
+  check("health", health.status === 200);
+  const list = await api(appPort, "GET", "/api/plugins");
+  const fixture = (list.data.plugins || []).find((p) => p.name === FIXTURE_NAME);
+  const old = (list.data.plugins || []).find((p) => p.name === OLD_NAME);
+  check("清单含原生夹具且 loadable", Boolean(fixture) && fixture.loadable === true && fixture.main === "index.js");
+  check("能力声明透出", Array.isArray(fixture?.capabilities) && fixture.capabilities.join(",") === "notes:read,storage", JSON.stringify(fixture?.capabilities));
+  check("版本不符拒绝加载并给原因", Boolean(old) && old.loadable === false && /999/.test(String(old.reason || "")), JSON.stringify(old?.reason));
+
+  const mainJs = await fetch(`http://127.0.0.1:${appPort}/plugins/${FIXTURE_NAME}/index.js`);
+  check("静态伺服入口", mainJs.status === 200 && (await mainJs.text()).includes("definePlugin"));
+  const css = await fetch(`http://127.0.0.1:${appPort}/plugins/${FIXTURE_NAME}/index.css`);
+  check("静态伺服 css 且 no-cache", css.status === 200 && css.headers.get("cache-control") === "no-cache");
+  const banned = await fetch(`http://127.0.0.1:${appPort}/plugins/${FIXTURE_NAME}/run.exe`);
+  check("扩展名白名单拒绝 exe", banned.status === 404);
+  const trav = await fetch(`http://127.0.0.1:${appPort}/plugins/${FIXTURE_NAME}/..%2F..%2Fsettings.json`);
+  check("路径越界拒绝", trav.status === 404);
+  const missing = await fetch(`http://127.0.0.1:${appPort}/plugins/no-such-plugin/index.js`);
+  check("未安装插件拒绝", missing.status === 404);
+
+  let r = await api(appPort, "PUT", `/api/plugin-storage/${FIXTURE_NAME}/data`, { value: { hello: "世界", n: 1 } });
+  check("私有存储写入", r.status === 200 && r.data.ok === true);
+  check("私有存储落盘 petal 目录", fs.existsSync(path.join(dataDir, "siyuan-storage", "petal", FIXTURE_NAME, "data.json")));
+  r = await api(appPort, "GET", `/api/plugin-storage/${FIXTURE_NAME}/data`);
+  check("私有存储读回", r.status === 200 && r.data.found === true && r.data.value?.hello === "世界");
+  r = await api(appPort, "DELETE", `/api/plugin-storage/${FIXTURE_NAME}/data`);
+  check("私有存储删除", r.status === 200);
+  r = await api(appPort, "GET", `/api/plugin-storage/${FIXTURE_NAME}/data`);
+  check("删除后 found=false", r.data.found === false);
+  r = await api(appPort, "GET", `/api/plugin-storage/bad~name/x`);
+  check("非法插件名拒绝", r.status === 400);
+
+  const nb = (await api(appPort, "GET", "/api/bootstrap")).data.notebooks[0];
+  const doc = (await api(appPort, "POST", "/api/docs", { notebookId: nb.id, title: "原生端点试验" })).data;
+  r = await api(appPort, "POST", `/api/docs/${doc.id}/replace-markdown`, { markdown: "## 替换后\n\n新内容段落" });
+  check("replaceDocBlocks 原生端点", r.status === 200 && r.data.version === 2);
+  const after = (await api(appPort, "GET", `/api/docs/${doc.id}`)).data;
+  check("替换内容落库", after.blocks.some((block) => String(block.content || "").includes("新内容段落")));
+
+  // ---------- R2 页面：加载与 React 岛 ----------
+  console.log("[R2] 页面");
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/` });
+  await waitFor(async () => await cdp.eval(`Boolean(window.__bnApp && window.__bnApp.boot?.docs?.length)`), 20000);
+  await waitFor(async () => await cdp.eval(`window.__fixtureState && window.__fixtureState.storageOk`), 15000);
+  const fixtureState = await cdp.eval(`JSON.stringify(window.__fixtureState || null)`);
+  check("插件激活且 ctx.storage 往返成功", fixtureState?.includes('"storageOk":true'), fixtureState);
+
+  const dockReady = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.sy-dock-rail .dock__item[data-type="${DOCK_KEY}"]'))`), 15000);
+  check("dock 栏出现原生插件入口", dockReady);
+  await cdp.eval(`document.querySelector('.sy-dock-rail .dock__item[data-type="${DOCK_KEY}"]').click()`);
+  const islandReady = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.plugin-tab-view:not(.hidden) .native-fixture-react .native-fixture-react-btn'))`), 15000);
+  check("插件页签打开且 React 岛挂载", islandReady);
+  const clicked = await cdp.eval(`(() => {
+    const btn = document.querySelector(".native-fixture-react-btn");
+    if (!btn) return null;
+    btn.click();
+    return btn.textContent;
+  })()`);
+  await sleep(300);
+  const afterClick = await cdp.eval(`document.querySelector(".native-fixture-react-btn")?.textContent || ""`);
+  check("外置 React 岛状态更新（共享 React 实例可用）", clicked === "0" && afterClick === "1", `${clicked} -> ${afterClick}`);
+
+  // 打开一篇文档 → doc:open 事件到达插件
+  const firstDoc = (await cdp.eval(`window.__bnApp.boot.docs[0].id`));
+  await cdp.eval(`window.__bnApp.openDoc(${JSON.stringify(firstDoc)})`);
+  await waitFor(async () => await cdp.eval(`window.__fixtureState.docOpens >= 1`), 8000);
+  check("ctx.events 收到 doc:open", await cdp.eval(`window.__fixtureState.docOpens >= 1`));
+
+  // 命令热键（宿主捕获阶段路由）
+  await cdp.eval(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "7", ctrlKey: true, altKey: true, bubbles: true }))`);
+  check("命令热键执行", await cdp.eval(`document.title === "fixture-pinged"`));
+
+  // 命令面板：列出插件命令与内核命令
+  await cdp.eval(`window.__bnApp.openCommandPalette()`);
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".cmd-palette"))`), 5000);
+  const paletteItems = await cdp.eval(`[...document.querySelectorAll(".cmd-palette-item")].map((el) => el.dataset.id)`);
+  check("命令面板列出插件与内核命令", paletteItems.includes(`${FIXTURE_NAME}:ping`) && paletteItems.includes("open-settings"), JSON.stringify(paletteItems));
+  const paletteRun = await cdp.eval(`(() => {
+    const input = document.querySelector(".cmd-palette-input");
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    setter.call(input, "夹具");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    return true;
+  })()`);
+  await sleep(200);
+  const filtered = await cdp.eval(`[...document.querySelectorAll(".cmd-palette-item")].map((el) => el.dataset.id)`);
+  check("命令面板过滤生效", filtered.length === 1 && filtered[0] === `${FIXTURE_NAME}:ping`, JSON.stringify(filtered));
+  await cdp.eval(`document.querySelector(".cmd-palette-input") && document.querySelector(".cmd-palette").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
+  await waitFor(async () => await cdp.eval(`!document.querySelector(".cmd-palette")`), 3000);
+
+  // 插件设置页（ctx.ui.registerSettingsPage）
+  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-tab-id="plugin-page:fixture-page"]'))`), 5000);
+  await cdp.eval(`document.querySelector('[data-tab-id="plugin-page:fixture-page"]').click()`);
+  const pageOk = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("#settings-overlay #fixture-page-ok"))`), 5000);
+  check("插件设置页挂载", pageOk);
+  await cdp.eval(`document.querySelector(".settings-close")?.click()`);
+  await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 3000);
+
+  // 能力声明展示（插件管理页）
+  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await waitFor(async () => await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent.includes("插件管理"))`), 5000);
+  await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("插件管理"))?.click()`);
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-plugin-name="${FIXTURE_NAME}"]'))`), 8000);
+  const row = await cdp.eval(`(() => {
+    const el = document.querySelector('[data-plugin-name="${FIXTURE_NAME}"]');
+    return {
+      caps: el?.querySelector("[data-capabilities]")?.getAttribute("data-capabilities") || "",
+      badge: [...(el?.querySelectorAll(".cfg-badge") || [])].map((b) => b.textContent).join(","),
+    };
+  })()`);
+  check("能力声明展示", row.caps === "notes:read storage", JSON.stringify(row));
+  const oldRow = await cdp.eval(`(() => {
+    const el = document.querySelector('[data-plugin-name="${OLD_NAME}"]');
+    return {
+      detail: [...(el?.querySelectorAll(".cfg-desc") || [])].map((d) => d.textContent).join(" "),
+      enabled: el?.getAttribute("data-plugin-enabled"),
+    };
+  })()`);
+  check("版本不符在管理页显示原因", /加载失败：.*999/.test(oldRow.detail), JSON.stringify(oldRow));
+  await cdp.eval(`document.querySelector(".settings-close")?.click()`);
+  await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 3000);
+
+  // ---------- R3 启停与空间切换重载 ----------
+  // 与设置页开关同链路：PATCH 后由前端触发宿主重载（plugin-manager 的 togglePlugin）
+  console.log("[R3] 启停与空间切换");
+  r = await api(appPort, "PATCH", `/api/siyuan/plugins/${FIXTURE_NAME}`, { enabled: false });
+  check("停用接口生效", r.status === 200 && r.data.plugins.find((p) => p.name === FIXTURE_NAME)?.enabled === false);
+  await cdp.eval(`window.__pluginHost.reload()`);
+  const dockGone = await waitFor(async () => await cdp.eval(`!document.querySelector('.sy-dock-rail .dock__item[data-type="${DOCK_KEY}"]')`), 15000);
+  check("停用后 dock 消失", dockGone);
+  await api(appPort, "PATCH", `/api/siyuan/plugins/${FIXTURE_NAME}`, { enabled: true });
+  await cdp.eval(`window.__pluginHost.reload()`);
+  const dockBack = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.sy-dock-rail .dock__item[data-type="${DOCK_KEY}"]'))`), 15000);
+  check("启用后 dock 恢复", dockBack);
+
+  // 空间切换：新空间没装夹具 → dock 消失；切回默认 → 宿主重载 → dock 恢复
+  const spacePath = path.join(customRoot, "native-space");
+  r = await api(appPort, "POST", "/api/spaces", { name: "原生空间", path: spacePath });
+  const spaceId = r.data.space.id;
+  await cdp.eval(`window.__bnApp.switchSpace(${JSON.stringify(spaceId)})`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.spaceId === ${JSON.stringify(spaceId)}`), 10000);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.switchSpaceBusy === false`), 10000);
+  const dockGone2 = await waitFor(async () => await cdp.eval(`!document.querySelector('.sy-dock-rail .dock__item[data-type="${DOCK_KEY}"]')`), 15000);
+  check("切到未安装空间后 dock 消失", dockGone2);
+  await cdp.eval(`window.__bnApp.switchSpace("default")`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.spaceId === "default" && window.__bnApp.boot.docs.length > 0`), 10000);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.switchSpaceBusy === false`), 10000);
+  const dockBack2 = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.sy-dock-rail .dock__item[data-type="${DOCK_KEY}"]'))`), 15000);
+  check("切回默认空间后宿主重载 dock 恢复", dockBack2);
+
+  // 版本不符插件的 dock 不应出现（拒绝加载）
+  check("版本不符插件 dock 不出现", await cdp.eval(`!document.querySelector('.dock__item[data-type="${OLD_NAME}dock"]')`));
+
+  drainErrors();
+  check("全程零页面异常", errors.length === 0, JSON.stringify([...new Set(errors)]).slice(0, 400));
+} finally {
+  try { browser.kill(); } catch { /* 尽力而为 */ }
+  try { server.kill(); } catch { /* 尽力而为 */ }
+  await sleep(400);
+  fs.rmSync(dataDir, { recursive: true, force: true });
+  fs.rmSync(customRoot, { recursive: true, force: true });
+}
+
+console.log(`\n通过 ${passed} 项${failed ? `，失败 ${failed} 项` : "，全绿 ✓"}`);
+process.exit(failed ? 1 : 0);

@@ -1,0 +1,293 @@
+/* 印记「首页」插件面板样式：全部走应用主题变量（--accent/--card/--panel/
+   motion 等），跟随外观设置（含浅色主题与自定义强调色）自动换肤。
+   挂载点为设置对话框插件面板（.settings-plugin-panels .sy-dock-content），
+   容器最小 560 宽；≤700px 折单列。 */
+
+.bnhome {
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: var(--font-ui-size);
+}
+
+.bnhome-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* ---------- 头部 ---------- */
+
+.bnhome-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.bnhome-date {
+  font-size: 12px;
+  color: var(--fg-faint);
+  letter-spacing: 0.02em;
+}
+
+.bnhome-hello {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  margin-top: 2px;
+}
+
+.bnhome-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bnhome-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--fg);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+
+.bnhome-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.bnhome-btn--primary {
+  background: var(--accent);
+  border-color: var(--accent-deep);
+  color: #fff;
+}
+
+.bnhome-btn--primary:hover {
+  background: var(--accent-deep);
+  color: #fff;
+}
+
+.bnhome-btn--icon {
+  width: 30px;
+  padding: 6px 0;
+  text-align: center;
+}
+
+.bnhome-btn--retry {
+  color: var(--accent);
+}
+
+/* ---------- 搜索 ---------- */
+
+.bnhome-search-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+  transition:
+    border-color var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard);
+}
+
+.bnhome-search-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.bnhome-search-input::placeholder {
+  color: var(--fg-faint);
+}
+
+.bnhome-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bnhome-search-results:not(:empty) {
+  margin-top: 6px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.bnhome-search-empty {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--fg-faint);
+}
+
+/* ---------- 区块通用 ---------- */
+
+.bnhome-sec-title {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--fg-mute);
+  letter-spacing: 0.04em;
+}
+
+.bnhome-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bnhome-empty {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--fg-faint);
+}
+
+.bnhome-loading {
+  color: var(--fg-mute);
+}
+
+.bnhome-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  min-width: 0;
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+
+.bnhome-row:hover {
+  background: var(--accent-soft);
+}
+
+.bnhome-row-icon {
+  flex: none;
+  width: 1.4em;
+  text-align: center;
+}
+
+.bnhome-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.bnhome-row-meta {
+  flex: none;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--fg-faint);
+}
+
+.bnhome-row-count {
+  flex: none;
+  font-size: 11px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+/* ---------- 最近文档 / 书签标签 ---------- */
+
+.bnhome-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  align-items: start;
+}
+
+.bnhome-sec--card {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg);
+  padding: 10px 12px;
+}
+
+.bnhome-row--chip.is-open {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.bnhome-row--chip.is-open .bnhome-row-count {
+  background: transparent;
+}
+
+/* ---------- 详情区（书签/标签的块列表） ---------- */
+
+.bnhome-detail:not(:empty) {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg);
+  padding: 10px 12px;
+}
+
+.bnhome-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 10px 8px;
+}
+
+.bnhome-detail-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+  font-size: 13px;
+}
+
+/* ---------- 状态条 ---------- */
+
+.bnhome-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 4px;
+}
+
+.bnhome-status:not(:empty) {
+  font-size: 12px;
+  color: var(--danger);
+}
+
+/* ---------- 窄容器 ---------- */
+
+@media (max-width: 700px) {
+  .bnhome-cols {
+    grid-template-columns: 1fr;
+  }
+
+  .bnhome-row-meta {
+    max-width: 40%;
+  }
+}

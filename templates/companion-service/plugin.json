@@ -1,0 +1,24 @@
+{
+  "name": "my-service-plugin",
+  "displayName": { "default": "My Service Plugin", "zh_CN": "我的伴生服务插件", "en_US": "My Service Plugin" },
+  "version": "0.1.0",
+  "description": {
+    "default": "A native plugin with a declarative companion service (script-only, no npm deps at runtime).",
+    "zh_CN": "带声明式伴生服务的原生插件（纯脚本型，运行期零依赖）。",
+    "en_US": "A native plugin with a declarative companion service (script-only, no npm deps at runtime)."
+  },
+  "author": "you",
+  "api": "blocknotes",
+  "engines": { "blocknotes": ">=0.2.0" },
+  "main": "index.js",
+  "css": "index.css",
+  "capabilities": ["notes:read", "storage", "net"],
+  "service": {
+    "runtime": "node",
+    "minRuntimeVersion": "22",
+    "entry": "service/index.mjs",
+    "health": "/health",
+    "readyTimeoutMs": 15000,
+    "mcpTools": true
+  }
+}

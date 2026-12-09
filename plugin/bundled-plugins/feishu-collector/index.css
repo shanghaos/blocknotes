@@ -1,0 +1,16 @@
+.feishu-collector .cfg-input {
+  width: min(100%, 420px);
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text);
+  font: inherit;
+}
+.feishu-collector textarea.cfg-input { resize: vertical; }
+.feishu-collector .cfg-ctrl { gap: 8px; }
+.feishu-collector .cfg-actions { display: flex; gap: 10px; margin: 22px 0 12px; }
+.feishu-collector .bn-status { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); }
+.feishu-collector .bn-status.ok { color: var(--accent); }
+.feishu-collector .bn-status.ok::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }

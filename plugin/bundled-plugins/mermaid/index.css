@@ -1,0 +1,15 @@
+.bn-mermaid { display: flex; flex-direction: column; gap: 6px; }
+.bn-mermaid-view { overflow: auto; }
+.bn-mermaid-empty { font-size: 12px; opacity: 0.55; padding: 6px 2px; }
+.bn-mermaid-svg .bn-mermaid-box { fill: var(--bg-soft, rgba(127,127,127,0.08)); stroke: var(--line, #bbb); }
+.bn-mermaid-svg .bn-mermaid-label { font-size: 13px; fill: var(--fg, currentColor); }
+.bn-mermaid-svg .bn-mermaid-edge { stroke: var(--line, #999); stroke-width: 1.5; }
+.bn-mermaid-svg .bn-mermaid-arrow-head { fill: var(--line, #999); }
+.bn-mermaid-bar { display: flex; gap: 6px; }
+.bn-mermaid-edit { font-size: 12px; padding: 2px 8px; border: 1px solid var(--line, #ddd); border-radius: 6px; background: transparent; cursor: pointer; }
+.bn-mermaid-code {
+  width: 100%; min-height: 72px; resize: vertical;
+  font: 12px/1.5 ui-monospace, Consolas, monospace;
+  border: 1px solid var(--line, #ddd); border-radius: 8px; padding: 6px 8px;
+  background: var(--bg-soft, rgba(127,127,127,0.06)); color: inherit;
+}

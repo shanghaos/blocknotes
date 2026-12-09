@@ -1,0 +1,11 @@
+.dev-data/
+.dev-data-smoke/
+web-src/node_modules/
+web-src/dist/
+rust/target/
+rust/target-*/
+node_modules/
+.codegraph/
+bin/
+web/
+%SystemDrive%/

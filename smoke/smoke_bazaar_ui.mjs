@@ -1,0 +1,450 @@
+// 插件市场 UI 冒烟：无头 Edge（CDP）驱动真实浏览器。
+// 后端指向回环夹具（集市基址 + GitHub 接口桩，见 bazaar-fixture.mjs），临时数据目录从空开始，
+// 断言「插件管理」默认仍是已装列表、「市场」的目录与搜索筛选、内置条目免确认安装、
+// 需下载条目先弹确认、坏包以 toast 报错、慢包进度与取消、卸载确认、仓库地址直装，并全程零页面异常。
+// 断言全部走 DOM 状态不量像素（规避动效/无头几何坑）。
+// 用法：node smoke/smoke_bazaar_ui.mjs
+//       BLOCKNOTES_ROOT=<目录> 可让后端改用别处的前端产物（验证未入库的构建时用）。
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { startBazaarFixture } from "./bazaar-fixture.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const RUST_BIN = process.env.BLOCKNOTES_RUST_BIN || path.join(__dirname, "..", "bin", process.platform === "win32" ? "blocknotes.exe" : "blocknotes");
+const PLUGIN_ROOT = process.env.BLOCKNOTES_ROOT || path.join(__dirname, "..");
+const EDGE_CANDIDATES = [
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+];
+
+let passed = 0;
+let failed = 0;
+function check(name, cond, extra = "") {
+  if (cond) {
+    passed += 1;
+    console.log(`  ok ${name}`);
+  } else {
+    failed += 1;
+    console.error(`  FAIL ${name} ${extra}`);
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitFor(fn, timeoutMs = 20000, interval = 150) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if (await fn()) return true;
+    } catch { /* 重试 */ }
+    await sleep(interval);
+  }
+  return false;
+}
+
+// ---------- 最小 CDP 客户端（全局 WebSocket，零依赖，与 smoke_homepage 同构） ----------
+
+class Cdp {
+  constructor(wsUrl) {
+    this.ws = new WebSocket(wsUrl);
+    this.id = 0;
+    this.pending = new Map();
+    this.events = [];
+    this.ws.addEventListener("message", (event) => {
+      const message = JSON.parse(event.data);
+      if (message.id && this.pending.has(message.id)) {
+        const { resolve, reject } = this.pending.get(message.id);
+        this.pending.delete(message.id);
+        message.error ? reject(new Error(message.error.message)) : resolve(message.result);
+      } else if (message.method) {
+        this.events.push(message);
+      }
+    });
+    this.ready = new Promise((resolve, reject) => {
+      this.ws.addEventListener("open", resolve);
+      this.ws.addEventListener("error", reject);
+    });
+  }
+
+  send(method, params = {}) {
+    const id = ++this.id;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+      setTimeout(() => {
+        if (this.pending.has(id)) {
+          this.pending.delete(id);
+          reject(new Error(`CDP 超时：${method}`));
+        }
+      }, 20000);
+    });
+  }
+
+  async eval(expr) {
+    const res = await this.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+    if (res.exceptionDetails) {
+      throw new Error(`页面异常：${res.exceptionDetails.exception?.description || res.exceptionDetails.text}`);
+    }
+    return res.result?.value;
+  }
+}
+
+// ---------- main ----------
+
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bn-bazaar-ui-"));
+const fixture = await startBazaarFixture();
+const appPort = await freePort();
+const cdpPort = await freePort();
+const edge = EDGE_CANDIDATES.find((candidate) => fs.existsSync(candidate));
+if (!edge) {
+  console.error("未找到 Edge，跳过插件市场 UI 冒烟");
+  await fixture.close();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+  process.exit(0);
+}
+const server = spawn(RUST_BIN, ["serve", "--port", String(appPort), "--data", dataDir], {
+  stdio: "ignore",
+  env: { ...process.env, ...fixture.env, BLOCKNOTES_ROOT: PLUGIN_ROOT },
+});
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), "bn-edge-bazaar-"));
+const browser = spawn(edge, [
+  "--headless=new",
+  `--remote-debugging-port=${cdpPort}`,
+  `--user-data-dir=${profile}`,
+  "--no-first-run",
+  "--disable-extensions",
+  "--window-size=1500,950",
+  "about:blank",
+], { stdio: "ignore" });
+
+let cdp = null;
+let tracer = null;
+try {
+  await waitFor(async () => {
+    const res = await fetch(`http://127.0.0.1:${appPort}/api/health`);
+    return res.ok;
+  }, 20000);
+  const defaultPluginsResponse = await fetch(`http://127.0.0.1:${appPort}/api/siyuan/plugins`);
+  const defaultPlugins = (await defaultPluginsResponse.json()).plugins || [];
+  check("S0 首次启动默认安装五个内置插件", ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector"].every((name) => defaultPlugins.some((item) => item.name === name && item.enabled)), JSON.stringify(defaultPlugins.map((item) => item.name)));
+  for (const name of ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector"]) {
+    const removed = await fetch(`http://127.0.0.1:${appPort}/api/bazaar/plugins/${name}`, { method: "DELETE" });
+    check(`S0 清理默认插件 ${name} 以验证空列表`, removed.ok);
+  }
+  await waitFor(async () => {
+    const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+    return Array.isArray(await res.json());
+  }, 20000);
+  const newTab = await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: "PUT" });
+  const tab = await newTab.json();
+  cdp = new Cdp(tab.webSocketDebuggerUrl);
+  await cdp.ready;
+  await cdp.send("Page.enable");
+  await cdp.send("Runtime.enable");
+  await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: "try { localStorage.setItem('bn.lang', 'zh-CN'); } catch {}",
+  });
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1500, height: 950, deviceScaleFactor: 1, mobile: false });
+
+  const errors = [];
+  const drainErrors = () => {
+    for (const event of cdp.events) {
+      if (event.method === "Runtime.exceptionThrown") errors.push(event.params.exceptionDetails?.exception?.description || "exception");
+      if (event.method === "Runtime.consoleAPICalled" && event.params.type === "error") {
+        const text = event.params.args?.map((arg) => arg.value ?? arg.description).join(" ");
+        // 宿主对不合规插件（S8b 的 bare-pack）打的诊断日志是预期内的
+        // 宿主更名（siyuan-host → plugin-host）后两种前缀都放行
+        if (!text.includes("[siyuan-host] 加载插件 bare-pack 失败") && !text.includes("[siyuan-host] bare-pack onunload")
+          && !text.includes("[plugin-host] 加载插件 bare-pack 失败") && !text.includes("[plugin-host] bare-pack onunload")) errors.push(text);
+      }
+    }
+    cdp.events.length = 0;
+  };
+
+  // ---------- 页面内的小工具 ----------
+  // 面板顶部页签（已安装 / 市场）；页签已从头部行移到 cfg-panel 首行
+  const TABS = `.settings-content .cfg-tabs [role="tab"]`;
+  const segClick = (label) => cdp.eval(`[...document.querySelectorAll('${TABS}')].find((el) => el.textContent.trim() === "${label}")?.click()`);
+  const entryState = (name) => cdp.eval(`document.querySelector('[data-entry="${name}"]')?.getAttribute("data-entry-state") || "absent"`);
+  const entryNames = () => cdp.eval(`[...document.querySelectorAll('[data-entry]')].map((el) => el.getAttribute("data-entry"))`);
+  const clickEntryAction = (name) => cdp.eval(`document.querySelector('[data-entry="${name}"] .cfg-space-actions button')?.click()`);
+  const waitDialog = () => waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".bn-modal-confirm"))`), 6000, 60);
+  const waitDialogGone = () => waitFor(async () => await cdp.eval(`!document.querySelector(".bn-modal-confirm")`), 6000, 60);
+  const dialogInfo = () => cdp.eval(`(() => {
+    const dialog = document.querySelector(".bn-modal-confirm");
+    return dialog ? {
+      role: dialog.getAttribute("role"),
+      title: dialog.querySelector(".bn-confirm-title")?.textContent || "",
+      lead: dialog.querySelector(".bn-confirm-lead")?.textContent || "",
+      details: [...dialog.querySelectorAll(".bn-confirm-detail p")].map((p) => p.textContent),
+      confirm: dialog.querySelector(".bn-modal-actions .bn-btn:last-child")?.textContent || "",
+    } : null;
+  })()`);
+  const dialogClick = (which) => cdp.eval(`(() => {
+    const buttons = [...document.querySelectorAll(".bn-modal-confirm .bn-modal-actions .bn-btn")];
+    (${which === "confirm" ? "buttons[buttons.length - 1]" : "buttons[0]"})?.click();
+  })()`);
+  const waitToast = (text) => waitFor(async () => await cdp.eval(`(document.getElementById("toast")?.textContent || "").includes(${JSON.stringify(text)})`), 10000, 60);
+  const setInput = (selector, value) => cdp.eval(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return false;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, ${JSON.stringify(value)});
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    return true;
+  })()`);
+
+  // 调试：BLOCKNOTES_SMOKE_DEBUG=1 时打印页面状态快照（定位断言失败时页面处在哪一步）
+  const snapshot = async (label) => {
+    if (process.env.BLOCKNOTES_SMOKE_DEBUG !== "1") return;
+    for (const event of cdp.events.splice(0)) {
+      if (event.method === "Runtime.exceptionThrown") console.log(`[dbg] ${label} exception`, event.params.exceptionDetails?.exception?.description || event.params.exceptionDetails?.text);
+      if (event.method === "Runtime.consoleAPICalled" && ["error", "warning"].includes(event.params.type)) {
+        console.log(`[dbg] ${label} console.${event.params.type}`, event.params.args?.map((arg) => arg.value ?? arg.description).join(" "));
+      }
+    }
+    console.log(`[dbg] ${label}`, JSON.stringify(await cdp.eval(`({
+      toast: document.getElementById("toast")?.textContent || "",
+      overlay: Boolean(document.getElementById("settings-overlay")),
+      view: window.__bnApp?.view,
+      settingsTab: window.__bnApp?.settingsTab,
+      rows: [...document.querySelectorAll("[data-plugin-name]")].map((el) => el.getAttribute("data-plugin-name")),
+      entries: [...document.querySelectorAll("[data-entry]")].map((el) => el.getAttribute("data-entry") + ":" + el.getAttribute("data-entry-state")),
+      dialog: document.querySelector(".bn-modal-confirm .bn-confirm-title")?.textContent || "",
+      banner: document.querySelector(".cfg-market-job")?.textContent || "",
+      toolbar: Boolean(document.getElementById("btn-settings")),
+    })`)));
+  };
+  tracer = process.env.BLOCKNOTES_SMOKE_DEBUG === "1" ? setInterval(() => void snapshot("tick"), 700) : null;
+
+  // ---------- S0 加载并进入「插件管理」 ----------
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/` });
+  await waitFor(async () => await cdp.eval(`Boolean(window.__bnApp && document.getElementById("btn-settings"))`), 20000);
+  drainErrors();
+  check("S0 页面加载零异常", errors.length === 0, JSON.stringify(errors).slice(0, 200));
+  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await waitFor(async () => await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent.includes("插件管理"))`), 5000);
+  await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("插件管理"))?.click()`);
+  await waitFor(async () => await cdp.eval(`document.querySelectorAll('${TABS}').length === 2`), 5000);
+
+  // ---------- S1 默认视图仍是已装列表，市场在旁边一档 ----------
+  await waitFor(async () => await cdp.eval(`(document.querySelector(".settings-content .cfg-empty")?.textContent || "").includes("市场")`), 8000);
+  const initial = await cdp.eval(`(() => ({
+    selected: document.querySelector('${TABS}[aria-selected="true"]')?.textContent.trim(),
+    tabs: [...document.querySelectorAll('${TABS}')].map((el) => el.textContent.trim()),
+    empty: document.querySelector(".settings-content .cfg-empty")?.textContent || "",
+    hasMarket: Boolean(document.querySelector(".cfg-market-tools")),
+  }))()`);
+  check("S1 插件管理默认停在已装列表", initial.selected === "已安装" && initial.tabs.join(",") === "已安装,市场" && !initial.hasMarket, JSON.stringify(initial));
+  check("S1 空列表提示指向市场", initial.empty.includes("市场"), initial.empty);
+
+  // ---------- S2 市场：目录、徽标、是否需要确认 ----------
+  await segClick("市场");
+  // 首次打开时远程目录缓存为空：后端另起后台刷新，界面应自己回读把条目带出来（不点刷新）
+  const listed = await waitFor(async () => await entryState("fixture-pack") !== "absent", 25000);
+  const market = await cdp.eval(`(() => {
+    const row = (name) => document.querySelector("[data-entry='" + name + "']");
+    const badge = (name) => [...(row(name)?.querySelectorAll(".cfg-badge") || [])].map((el) => el.textContent);
+    return {
+      status: document.querySelector(".cfg-market-status span")?.textContent || "",
+      state: document.querySelector(".cfg-market-status span")?.getAttribute("data-remote-state"),
+      names: [...document.querySelectorAll("[data-entry]")].map((el) => el.getAttribute("data-entry")),
+      homepageBadges: badge("homepage"),
+      remoteConfirm: row("slow-pack")?.querySelector("button")?.getAttribute("data-needs-confirm"),
+      homeConfirm: row("homepage")?.querySelector("button")?.getAttribute("data-needs-confirm"),
+      iconBadges: badge("Lucide-icon"),
+      homeAction: row("homepage")?.querySelector("button")?.getAttribute("data-entry-action"),
+    };
+  })()`);
+  check("S2 市场列出四个内置插件与远程条目", listed && ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "fixture-pack"].every((name) => market.names.includes(name)), JSON.stringify(market.names));
+  check("S2 远程目录状态如实显示", market.state === "ok" && market.status.includes("目录更新于"), JSON.stringify(market));
+  check("S2 随应用自带的条目带「内置」徽标且免确认", market.homepageBadges.includes("内置") && market.homeConfirm === "false" && market.iconBadges.includes("内置"), JSON.stringify(market));
+  check("S2 需下载的第三方条目安装前要确认", market.remoteConfirm === "true", JSON.stringify(market));
+
+  // ---------- S3 搜索与类型筛选 ----------
+  await setInput(".cfg-market-tools input[type='search']", "fixture");
+  await waitFor(async () => (await entryNames()).join(",") === "fixture-pack", 5000);
+  check("S3 搜索按名称过滤条目", (await entryNames()).join(",") === "fixture-pack");
+  await setInput(".cfg-market-tools input[type='search']", "");
+  await waitFor(async () => (await entryNames()).includes("homepage"), 5000);
+  await cdp.eval(`[...document.querySelectorAll('.cfg-market-tools .cfg-seg button')].find((el) => el.textContent.trim() === "图标包")?.click()`);
+  await waitFor(async () => (await entryNames()).includes("Lucide-icon"), 5000);
+  const iconEntries = await entryNames();
+  check("S3 类型筛选显示两个内置图标包", ["Lucide-icon", "material-file-icons"].every((name) => iconEntries.includes(name)), JSON.stringify(iconEntries));
+  await setInput(".cfg-market-tools input[type='search']", "no-such-icon");
+  await waitFor(async () => await cdp.eval(`(document.querySelector(".cfg-space-list .cfg-empty")?.textContent || "").includes("没有匹配")`), 5000);
+  check("S3 类型筛选没有匹配时给出空态", await cdp.eval(`document.querySelectorAll("[data-entry]").length === 0`));
+  await setInput(".cfg-market-tools input[type='search']", "");
+  await cdp.eval(`[...document.querySelectorAll('.cfg-market-tools .cfg-seg button')].find((el) => el.textContent.trim() === "全部")?.click()`);
+  await waitFor(async () => (await entryNames()).includes("homepage"), 5000);
+
+  // ---------- S4 内置条目免确认安装（全程不点任何确认） ----------
+  await clickEntryAction("homepage");
+  const homeInstalled = await waitFor(async () => await entryState("homepage") === "installed", 15000);
+  // 「已安装」来自目录回读，dock 入口来自其后的宿主重载：各等各的，别在前者出现的一瞬间读后者
+  const homeSettled = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.sy-dock-rail .dock__item[data-type="homepagehome"]')) && !document.querySelector(".cfg-market-job")`), 15000);
+  const afterHome = await cdp.eval(`(() => ({
+    badges: [...document.querySelectorAll('[data-entry="homepage"] .cfg-badge')].map((el) => el.textContent),
+    action: document.querySelector('[data-entry="homepage"] button')?.getAttribute("data-entry-action"),
+    label: document.querySelector('[data-entry="homepage"] button')?.textContent.trim(),
+    dock: Boolean(document.querySelector('.sy-dock-rail .dock__item[data-type="homepagehome"]')),
+    banner: Boolean(document.querySelector(".cfg-market-job")),
+  }))()`);
+  check("S4 内置条目直接装好并标注已安装", homeInstalled && afterHome.badges.includes("已安装") && afterHome.action === "reinstall" && afterHome.label === "重装", JSON.stringify(afterHome));
+  check("S4 装完即重载宿主：dock 出现首页入口，任务条消失", homeSettled && afterHome.dock && !afterHome.banner, JSON.stringify(afterHome));
+
+  // ---------- S5 需下载条目：先确认，取消不装，确认后装 ----------
+  await clickEntryAction("fixture-pack");
+  await waitDialog();
+  const first = await dialogInfo();
+  check("S5 安装前弹出确认并写明来源与风险", first?.title === "安装「fixture-pack」" && first.details.some((line) => line.startsWith("作者：")) && first.details.some((line) => line.includes("可以读取你的全部笔记")) && first.confirm === "安装", JSON.stringify(first));
+  await dialogClick("cancel");
+  await waitDialogGone();
+  check("S5 取消确认不安装", await entryState("fixture-pack") === "none");
+  await clickEntryAction("fixture-pack");
+  await waitDialog();
+  await dialogClick("confirm");
+  const packInstalled = await waitFor(async () => await entryState("fixture-pack") === "installed", 15000);
+  check("S5 确认后装好", packInstalled && await cdp.eval(`!document.querySelector(".cfg-market-job")`));
+
+  // ---------- S6 坏包：以 toast 报错，条目保持未安装 ----------
+  await clickEntryAction("bad-hash");
+  await waitDialog();
+  await dialogClick("confirm");
+  check("S6 校验失败以 toast 报出原因", await waitToast("SHA-256"));
+  check("S6 失败的包不落为已安装", await entryState("bad-hash") === "none");
+
+  // ---------- S7 慢包：进度条、禁用其它安装、取消 ----------
+  await clickEntryAction("slow-pack");
+  await waitDialog();
+  await dialogClick("confirm");
+  // 等到进度过 0% 再读：轮询恰好落在下载刚开始时文案是「0%」、进度条宽度也是 0%，那不是断言要的时点
+  const progress = await waitFor(async () => await cdp.eval(`/(?:[1-9]\\d?|100)%/.test(document.querySelector(".cfg-market-job")?.textContent || "")`), 10000, 60);
+  const during = await cdp.eval(`(() => ({
+    title: document.querySelector(".cfg-market-job-text")?.textContent || "",
+    barWidth: document.querySelector(".cfg-market-progress span")?.style.width || "",
+    othersDisabled: document.querySelector('[data-entry="homepage"] button')?.disabled,
+    sourceDisabled: document.querySelector(".cfg-market-source .cfg-market-source-row .bn-btn")?.disabled,
+  }))()`);
+  check("S7 下载中显示进度百分比", progress && during.title.includes("正在安装「slow-pack」") && during.barWidth !== "" && during.barWidth !== "0%", JSON.stringify(during));
+  check("S7 下载期间禁用其它安装入口", during.othersDisabled === true && during.sourceDisabled === true, JSON.stringify(during));
+  await cdp.eval(`document.querySelector(".cfg-market-job .bn-btn")?.click()`);
+  const cancelled = await waitFor(async () => await cdp.eval(`!document.querySelector(".cfg-market-job")`), 10000);
+  check("S7 取消后任务条消失并提示", cancelled && await waitToast("已取消"));
+  check("S7 取消的包不落为已安装", await entryState("slow-pack") === "none");
+
+  // ---------- S8 已装列表：来源标签与卸载 ----------
+  await segClick("已安装");
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-plugin-name="fixture-pack"]'))`), 8000);
+  const installedRows = await cdp.eval(`(() => ({
+    names: [...document.querySelectorAll("[data-plugin-name]")].map((el) => el.getAttribute("data-plugin-name")),
+    meta: document.querySelector('[data-plugin-name="fixture-pack"] .cfg-space-meta')?.textContent || "",
+    buttons: [...document.querySelectorAll('[data-plugin-name="fixture-pack"] .cfg-space-actions .bn-btn')].map((el) => el.textContent.trim()),
+  }))()`);
+  check("S8 已装列表含两个集市安装的插件", installedRows.names.includes("homepage") && installedRows.names.includes("fixture-pack"), JSON.stringify(installedRows.names));
+  check("S8 标出来源为集市并提供卸载", installedRows.meta.includes("集市") && installedRows.buttons.includes("卸载"), JSON.stringify(installedRows));
+  await cdp.eval(`[...document.querySelectorAll('[data-plugin-name="fixture-pack"] .cfg-space-actions .bn-btn')].find((el) => el.textContent.trim() === "卸载")?.click()`);
+  await waitDialog();
+  const uninstallDialog = await dialogInfo();
+  check("S8 卸载需确认，并说明插件数据保留", uninstallDialog?.role === "alertdialog" && uninstallDialog.title === "卸载「fixture-pack」" && uninstallDialog.lead.includes("数据会保留") && uninstallDialog.confirm === "卸载", JSON.stringify(uninstallDialog));
+  await dialogClick("confirm");
+  const removed = await waitFor(async () => await cdp.eval(`!document.querySelector('[data-plugin-name="fixture-pack"]')`), 10000);
+  check("S8 确认后从已装列表移除", removed);
+  await cdp.eval(`document.querySelector(".settings-close")?.click()`);
+  await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 5000);
+
+  // ---------- S8b 不合规插件：只显示「加载失败」，界面不能崩 ----------
+  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  // 重新打开设置默认回到「外观」，不记住上次的页签：每次都重新进入「插件管理」
+  await waitFor(async () => await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent.includes("插件管理"))`), 5000);
+  await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("插件管理"))?.click()`);
+  await waitFor(async () => await cdp.eval(`document.querySelectorAll('${TABS}').length === 2`), 5000);
+  await segClick("市场");
+  await waitFor(async () => await entryState("bare-pack") !== "absent", 10000);
+  await clickEntryAction("bare-pack");
+  await waitDialog();
+  await dialogClick("confirm");
+  check("S8b 不合规插件也能装上（文件层面）", await waitToast("已安装「bare-pack」"));
+  await segClick("已安装");
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-plugin-name="bare-pack"]'))`), 8000);
+  // 「加载失败」徽标来自宿主重载后才有的错误表，比已装行晚一拍：等徽标出现再读
+  const bareSettled = await waitFor(async () => await cdp.eval(`[...document.querySelectorAll('[data-plugin-name="bare-pack"] .cfg-badge')].some((el) => el.textContent === "加载失败")`), 10000);
+  const bare = await cdp.eval(`(() => ({
+    badges: [...document.querySelectorAll('[data-plugin-name="bare-pack"] .cfg-badge')].map((el) => el.textContent),
+    detail: [...document.querySelectorAll('[data-plugin-name="bare-pack"] .cfg-desc')].map((el) => el.textContent).join(" "),
+    toolbar: Boolean(document.getElementById("btn-settings")),
+    dock: Boolean(document.querySelector(".sy-dock-rail")),
+    overlay: Boolean(document.getElementById("settings-overlay")),
+  }))()`);
+  check("S8b 不合规插件显示为加载失败并给出原因", bareSettled && bare.badges.includes("加载失败") && bare.detail.includes("加载失败："), JSON.stringify(bare));
+  check("S8b 整个界面照常在（工具栏、dock、设置浮层）", bare.toolbar && bare.dock && bare.overlay, JSON.stringify(bare));
+  await cdp.eval(`[...document.querySelectorAll('[data-plugin-name="bare-pack"] .cfg-space-actions .bn-btn')].find((el) => el.textContent.trim() === "卸载")?.click()`);
+  await waitDialog();
+  await dialogClick("confirm");
+  await waitFor(async () => await cdp.eval(`!document.querySelector('[data-plugin-name="bare-pack"]')`), 10000);
+  await cdp.eval(`document.querySelector(".settings-close")?.click()`);
+  await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 5000);
+
+  // ---------- S9 仓库地址直装 ----------
+  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  // 重新打开设置默认回到「外观」，不记住上次的页签：每次都重新进入「插件管理」
+  await waitFor(async () => await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent.includes("插件管理"))`), 5000);
+  await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("插件管理"))?.click()`);
+  await waitFor(async () => await cdp.eval(`document.querySelectorAll('${TABS}').length === 2`), 5000);
+  await segClick("市场");
+  await waitFor(async () => await entryState("homepage") !== "absent", 8000);
+  await setInput(".cfg-market-source .cfg-market-source-row input", "acme/widgets");
+  await waitFor(async () => await cdp.eval(`document.querySelector(".cfg-market-source .cfg-market-source-row .bn-btn")?.disabled === false`), 5000);
+  await cdp.eval(`document.querySelector(".cfg-market-source .cfg-market-source-row .bn-btn")?.click()`);
+  await waitDialog();
+  const sourceDialog = await dialogInfo();
+  check("S9 直装前确认并写明来源仓库", sourceDialog?.details.some((line) => line === "来源：acme/widgets"), JSON.stringify(sourceDialog));
+  await dialogClick("confirm");
+  check("S9 从 GitHub 装好并提示", await waitToast("已安装「widgets」"));
+  await segClick("已安装");
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-plugin-name="widgets"]'))`), 8000);
+  check("S9 已装列表标出 GitHub 来源", await cdp.eval(`(document.querySelector('[data-plugin-name="widgets"] .cfg-space-meta')?.textContent || "").includes("GitHub 安装")`));
+
+  // ---------- S10 英文界面（走应用自己的跨窗口语言同步：storage 事件） ----------
+  const switchLanguage = (lang) => cdp.eval(`(() => { localStorage.setItem("bn.lang", ${JSON.stringify(lang)}); window.dispatchEvent(new StorageEvent("storage", { key: "bn.lang", newValue: ${JSON.stringify(lang)} })); })()`);
+  await switchLanguage("en");
+  const englishShown = await waitFor(async () => await cdp.eval(`[...document.querySelectorAll('${TABS}')].some((el) => el.textContent.trim() === "Marketplace")`), 5000);
+  const english = await cdp.eval(`({
+    tabs: [...document.querySelectorAll('${TABS}')].map((el) => el.textContent.trim()),
+    title: document.querySelector(".settings-head-title")?.textContent.trim() || "",
+    overlay: Boolean(document.getElementById("settings-overlay")),
+  })`);
+  check("S10 切到英文后市场文案已翻译", englishShown && english.title === "Plugin Management" && english.tabs.includes("Marketplace"), JSON.stringify(english));
+  await switchLanguage("zh-CN");
+  await waitFor(async () => await cdp.eval(`[...document.querySelectorAll('${TABS}')].some((el) => el.textContent.trim() === "市场")`), 5000);
+
+  drainErrors();
+  check("S11 全程零页面异常", errors.length === 0, JSON.stringify([...new Set(errors)]).slice(0, 400));
+} finally {
+  if (tracer) clearInterval(tracer);
+  try { browser.kill(); } catch { /* 尽力而为 */ }
+  try { server.kill(); } catch { /* 尽力而为 */ }
+  await fixture.close();
+  await sleep(400);
+  try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* 尽力而为 */ }
+  try { fs.rmSync(profile, { recursive: true, force: true }); } catch { /* 尽力而为 */ }
+}
+
+console.log(`\n通过 ${passed} 项${failed ? `，失败 ${failed} 项` : "，全绿 ✓"}`);
+process.exit(failed ? 1 : 0);

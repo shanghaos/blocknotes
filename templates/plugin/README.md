@@ -1,0 +1,71 @@
+# 印记原生插件模板
+
+这是印记（blocknotes）**原生方言**插件的最小模板。原生方言与思源方言的关系见
+`docs/2026-12-07-blocknotes-native-plugin-system.zh-CN.md`：一个宿主、两种方言，
+原生方言走 ES module 与 `ctx` 能力面。
+
+## 包结构
+
+```
+my-plugin/
+  plugin.json      清单（api: "blocknotes" 是原生方言的标识）
+  index.js         ES module 入口（清单 main 字段指向，默认 index.js）
+  index.css        可选样式（清单 css 字段指向）
+  i18n/zh_CN.json  文案（宿主读入，ctx.i18n 按应用语言取用）
+  i18n/en_US.json
+```
+
+## 清单关键字段
+
+```json
+{
+  "api": "blocknotes",                  // 原生方言；缺省按思源方言加载
+  "engines": { "blocknotes": ">=0.2.0" }, // 应用版本门槛，不满足不加载并在管理页给原因
+  "main": "index.js",                   // ES module 入口（必须真实存在，市场会校验）
+  "css": "index.css",                   // 可选；同样校验存在
+  "capabilities": ["notes:read"]        // 能力声明：安装展示与集市扫描用，非技术边界
+}
+```
+
+能力词表（起步）：`notes:read`、`notes:write`、`storage`、`net`。
+
+## 构建与安装
+
+```bash
+pnpm install
+pnpm build        # vite 库模式；react / react-dom / blocknotes 保持 external
+```
+
+构建产物（index.js / index.css）放回包根，然后把整个目录拷进当前空间的
+`siyuan-plugins/<插件名>/`，在印记「设置 → 插件管理」点「刷新并重载」。
+
+## 与宿主共享依赖
+
+宿主页面带 import map：`react`、`react-dom`、`blocknotes` 映射到宿主构建产物的
+固定文件名。插件构建时把这三者设为 external（模板的 vite.config.mjs 已配置），
+运行时 `import { definePlugin } from "blocknotes"` 拿到宿主 SDK，
+`import * as React from "react"` 拿到与宿主同一份 React 实例——全局只有一份 React，
+插件里的 React 岛可以正常工作。
+
+## ctx 能力面（M1）
+
+| 命名空间 | 能力 |
+| --- | --- |
+| `ctx.app` | openDoc / openDaily / newDoc / newWhiteboard / newDatabase / openSearch / openSettings / activeDoc / theme / language |
+| `ctx.notes` | bootstrap / search / listDocs / getDoc / createDoc / renameDoc / moveDoc / deleteDoc / importMarkdown / replaceDocBlocks / uploadAsset / exportMarkdown |
+| `ctx.storage` | get / set / remove（JSON；物理位置 `siyuan-storage/petal/<插件名>/`） |
+| `ctx.ui` | registerDock / registerTopbar / registerSettingsPage / toast / confirm / showMenu |
+| `ctx.commands` | register（无热键进命令面板 Ctrl+Shift+P）/ execute |
+| `ctx.i18n` | language / t / messages / onChange |
+| `ctx.events` | on / off（app:ready、space:changed、doc:open、doc:close、doc:changed、doc:saved、selection:changed、plugins:changed；只带标识不带内容） |
+| `ctx.docKinds` | register / unregister —— 文档类型（kind 合规格式 `^[a-z][a-z0-9-]{1,31}$`，不得与内核类型重名）；component 收 `{doc, data, readonly, onChange(data)}`，数据走 `plugin-docs/` sidecar |
+| `ctx.blocks` | register / unregister —— 信封块渲染器（id 必须以 `插件名/` 开头）；登记即进斜杠菜单，块存储为 `lang=blocknotes-widget` 的代码块，载荷 JSON 携带类型 |
+| `ctx.editor`（experimental） | registerBlockMenu / getSelection / getBlocks / insertBlocks / updateBlock |
+
+`activate(ctx)` 返回的函数会在插件停用、卸载或重载时被调用——清理 DOM、定时器、
+监听器都放在这里。`ctx.ui.register*` 返回撤销函数（宿主也会按插件名统一撤销）。
+
+`ctx.docKinds` / `ctx.blocks` / `ctx.editor` 为 M2 编辑层接口；`ctx.editor` 标
+experimental，接口面可能调整。信封块与文档类型的完整契约见
+`docs/2026-12-07-blocknotes-native-plugin-system.zh-CN.md` §3.5 / §3.6，
+可运行的示例见 `plugin/bundled-plugins/mermaid/`。

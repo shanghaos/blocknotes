@@ -1,0 +1,1069 @@
+// 设置对话框（思源风格）：左侧导航（外观/同步/关于）+ 右侧内容面板，
+// 遮罩点击 / Esc / ✕ 关闭。数据面全部走既有 REST：
+// GET/PUT /api/settings（宿主设置）、GET /api/sync/status、POST /api/sync/run|test。
+// 后端若是旧版本（无 /api/sync）同步页降级提示，不影响其余页签。
+// 头部提供最大化按钮：最大化后全屏铺开、左导航变成顶部页签条（同移动端布局），
+// 拖拽把手与调整大小把手隐藏，还原时按当前视口重新夹取几何。
+// 进出场由 App 的 AnimatePresence 驱动（motion）；退出期间 useIsPresent() 为 false，对话框置为不可交互。
+
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { motion, useIsPresent } from "motion/react";
+import { api, fmtTime, toast, UI_FONT_PRESETS, UI_FONT_SIZES } from "./api.js";
+import { IconGlyph } from "./doc-icon.jsx";
+import { SlotIcon, setUiIconPack, uiIconValue, useUiIcons } from "./ui-icons.jsx";
+import { siyuanHost } from "./plugins/host.js";
+import { pluginRegistry } from "./plugins/registry.js";
+import { SpacesTab } from "./spaces.jsx";
+import { PluginsTab } from "./plugin-manager.jsx";
+import { SnapshotsTab } from "./snapshots.jsx";
+import { backdropVariants, surfaceVariants } from "./ui-motion.js";
+import { getLocale, LANGUAGES, t, useI18n } from "./i18n.js";
+
+// 左导航页签：slot 为界面图标库槽位名（随所选图标包解析），插件页可另带 icon（svg 引用或 Emoji）
+const BASE_TABS = [
+  { id: "appearance", label: "外观", slot: "appearance" },
+  { id: "spaces", label: "空间", slot: "space" },
+  { id: "plugins", label: "插件管理", slot: "plugins" },
+  { id: "snapshots", label: "数据快照", slot: "snapshots" },
+  { id: "sync", label: "同步", slot: "syncTab" },
+  { id: "about", label: "关于", slot: "about" },
+];
+
+const pluginTabId = (key) => `plugin:${key}`;
+const settingsPagePrefix = "plugin-page:";
+const settingsPageTabId = (id) => `${settingsPagePrefix}${id}`;
+const ACCENT_PRESETS = [
+  { name: "朱砂", value: "#b7442e" },
+  { name: "青瓷", value: "#3e6b5f" },
+  { name: "黛蓝", value: "#3575f0" },
+  { name: "紫棠", value: "#7c5cbf" },
+  { name: "琥珀", value: "#b7791f" },
+  { name: "玫红", value: "#c2416b" },
+];
+const DEFAULT_ACCENTS = { light: "#b7442e", dark: "#e06a50", gradient: "#b7442e" };
+const SETTINGS_DEFAULT_SIZE = { width: 880, height: 800 };
+const SETTINGS_MIN_SIZE = { width: 560, height: 420 };
+const SETTINGS_VIEWPORT_GAP = 48;
+
+function clampSettingsSize(size) {
+  const maxWidth = Math.max(1, window.innerWidth - SETTINGS_VIEWPORT_GAP);
+  const maxHeight = Math.max(1, window.innerHeight - SETTINGS_VIEWPORT_GAP);
+  return {
+    width: Math.min(Math.max(size.width, Math.min(SETTINGS_MIN_SIZE.width, maxWidth)), maxWidth),
+    height: Math.min(Math.max(size.height, Math.min(SETTINGS_MIN_SIZE.height, maxHeight)), maxHeight),
+  };
+}
+
+function clampSettingsPosition(position, size) {
+  const margin = SETTINGS_VIEWPORT_GAP / 2;
+  const width = Math.min(size.width, Math.max(1, window.innerWidth - SETTINGS_VIEWPORT_GAP));
+  const height = Math.min(size.height, Math.max(1, window.innerHeight - SETTINGS_VIEWPORT_GAP));
+  return {
+    left: Math.min(Math.max(position.left, margin), Math.max(margin, window.innerWidth - width - margin)),
+    top: Math.min(Math.max(position.top, margin), Math.max(margin, window.innerHeight - height - margin)),
+  };
+}
+
+function writeDialogGeometry(element, size, position) {
+  if (!element) return;
+  element.style.setProperty("--settings-width", `${size.width}px`);
+  element.style.setProperty("--settings-height", `${size.height}px`);
+  if (position) {
+    element.dataset.positioned = "true";
+    element.style.setProperty("--settings-left", `${position.left}px`);
+    element.style.setProperty("--settings-top", `${position.top}px`);
+  } else {
+    delete element.dataset.positioned;
+    element.style.removeProperty("--settings-left");
+    element.style.removeProperty("--settings-top");
+  }
+}
+
+export function SettingsDialog({ app }) {
+  const { t } = useI18n();
+  const isPresent = useIsPresent();
+  const [tab, setTab] = useState(() => app.settingsTab || "appearance");
+  const [size, setSize] = useState(SETTINGS_DEFAULT_SIZE);
+  const [position, setPosition] = useState(null);
+  const [resizing, setResizing] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [maximized, setMaximized] = useState(false);
+  const dialogRef = useRef(null);
+  const resizeRef = useRef(null);
+  const dragRef = useRef(null);
+  const sizeRef = useRef(size);
+  const positionRef = useRef(position);
+  const maximizedRef = useRef(false);
+  const frameRef = useRef(0);
+  const pendingGeometryRef = useRef(null);
+  useSyncExternalStore(siyuanHost.subscribe, siyuanHost.getSnapshot);
+  useSyncExternalStore(pluginRegistry.settingsPages.subscribe, () => pluginRegistry.settingsPages.version);
+  const uiSnap = useUiIcons();
+  const tabs = [
+    ...BASE_TABS,
+    // open:"tab" 的插件 dock 走主区插件页签（如「首页」），不在设置对话框出配置页
+    ...siyuanHost.docks.filter((dock) => dock.open !== "tab").map((dock) => ({
+      id: pluginTabId(dock.key),
+      label: dock.title,
+      slot: "plugins",
+    })),
+    // 原生方言插件的设置页（ctx.ui.registerSettingsPage，M1）
+    ...pluginRegistry.settingsPages.all().map((page) => ({
+      id: settingsPageTabId(page.id),
+      label: page.label,
+      slot: "plugins",
+      icon: page.icon || "", // 插件自带图标优先，缺省回落 plugins 槽位
+    })),
+  ];
+  const activeTab = tabs.find((t) => t.id === tab) || BASE_TABS[0];
+  const pluginKey = tab.startsWith("plugin:") ? tab.slice("plugin:".length) : null;
+  const settingsPageId = tab.startsWith(settingsPagePrefix) ? tab.slice(settingsPagePrefix.length) : null;
+  const settingsPage = settingsPageId
+    ? pluginRegistry.settingsPages.all().find((page) => page.id === settingsPageId) : null;
+  const selectTab = (id) => {
+    setTab(id);
+    if (app.settingsTab !== id) app.setSettingsTab(id);
+  };
+
+  useEffect(() => {
+    if (app.settingsTab) setTab(app.settingsTab);
+  }, [app.settingsTab]);
+
+  // Esc 关闭（捕获阶段，避免编辑器等消费按键）；搜索浮层开着时让给它先收
+  useEffect(() => {
+    if (!isPresent) return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape" && !app.searchOpen) {
+        e.stopPropagation();
+        app.closeSettings();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [app, isPresent]);
+
+  useLayoutEffect(() => {
+    sizeRef.current = size;
+    positionRef.current = position;
+    writeDialogGeometry(dialogRef.current, size, position);
+  }, [size, position]);
+
+  useEffect(() => {
+    const onViewportResize = () => {
+      if (maximizedRef.current) return; // 最大化期间几何全由 CSS 接管，不写回尺寸状态
+      const nextSize = clampSettingsSize(sizeRef.current);
+      const nextPosition = positionRef.current
+        ? clampSettingsPosition(positionRef.current, nextSize)
+        : null;
+      sizeRef.current = nextSize;
+      positionRef.current = nextPosition;
+      writeDialogGeometry(dialogRef.current, nextSize, nextPosition);
+      setSize(nextSize);
+      setPosition(nextPosition);
+    };
+    window.addEventListener("resize", onViewportResize);
+    return () => window.removeEventListener("resize", onViewportResize);
+  }, []);
+
+  useEffect(() => () => {
+    if (frameRef.current) cancelAnimationFrame(frameRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!resizing && !dragging) return;
+    const previousCursor = document.body.style.cursor;
+    const previousUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = resizing ? "nwse-resize" : "grabbing";
+    document.body.style.userSelect = "none";
+    return () => {
+      document.body.style.cursor = previousCursor;
+      document.body.style.userSelect = previousUserSelect;
+    };
+  }, [resizing, dragging]);
+
+  const applyGeometry = (nextSize, nextPosition) => {
+    if (frameRef.current) cancelAnimationFrame(frameRef.current);
+    frameRef.current = 0;
+    pendingGeometryRef.current = null;
+    sizeRef.current = nextSize;
+    positionRef.current = nextPosition;
+    writeDialogGeometry(dialogRef.current, nextSize, nextPosition);
+  };
+
+  // pointermove 只合并为每帧一次 DOM 几何写入，避免拖拽时整棵设置内容随 React 重渲染。
+  const queueGeometry = (nextSize, nextPosition) => {
+    sizeRef.current = nextSize;
+    positionRef.current = nextPosition;
+    pendingGeometryRef.current = { size: nextSize, position: nextPosition };
+    if (frameRef.current) return;
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = 0;
+      const pending = pendingGeometryRef.current;
+      pendingGeometryRef.current = null;
+      if (pending) writeDialogGeometry(dialogRef.current, pending.size, pending.position);
+    });
+  };
+
+  const flushGeometry = () => {
+    if (frameRef.current) cancelAnimationFrame(frameRef.current);
+    frameRef.current = 0;
+    const pending = pendingGeometryRef.current;
+    pendingGeometryRef.current = null;
+    if (pending) writeDialogGeometry(dialogRef.current, pending.size, pending.position);
+  };
+
+  const commitGeometry = () => {
+    flushGeometry();
+    setSize(sizeRef.current);
+    setPosition(positionRef.current);
+  };
+
+  // 最大化 / 还原：最大化期间几何交给 CSS（全屏 + 顶部页签条），
+  // 还原时按当前视口重新夹取尺寸与位置，避免最大化期间视口缩小导致越界。
+  const toggleMaximize = () => {
+    const next = !maximizedRef.current;
+    maximizedRef.current = next;
+    setMaximized(next);
+    if (!next) {
+      const nextSize = clampSettingsSize(sizeRef.current);
+      const nextPosition = positionRef.current
+        ? clampSettingsPosition(positionRef.current, nextSize)
+        : null;
+      applyGeometry(nextSize, nextPosition);
+      setSize(nextSize);
+      setPosition(nextPosition);
+    }
+  };
+
+  const onDragDown = (e) => {
+    if (e.button !== 0 || window.matchMedia("(max-width: 640px)").matches) return;
+    e.preventDefault();
+    const rect = dialogRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const startPosition = clampSettingsPosition(
+      { left: rect.left, top: rect.top },
+      { width: rect.width, height: rect.height },
+    );
+    dragRef.current = {
+      pointerId: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      width: rect.width,
+      height: rect.height,
+      ...startPosition,
+    };
+    applyGeometry({ width: rect.width, height: rect.height }, startPosition);
+    setDragging(true);
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const onDragMove = (e) => {
+    const start = dragRef.current;
+    if (!start || start.pointerId !== e.pointerId) return;
+    queueGeometry(sizeRef.current, clampSettingsPosition({
+      left: start.left + e.clientX - start.x,
+      top: start.top + e.clientY - start.y,
+    }, { width: start.width, height: start.height }));
+  };
+
+  const finishDrag = (e) => {
+    const start = dragRef.current;
+    if (!start || start.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    commitGeometry();
+    setDragging(false);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  };
+
+  const onDragKeyDown = (e) => {
+    const direction = {
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+      ArrowUp: [0, -1],
+      ArrowDown: [0, 1],
+    }[e.key];
+    if (!direction) return;
+    e.preventDefault();
+    const step = e.shiftKey ? 40 : 16;
+    const rect = dialogRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const start = positionRef.current ?? { left: rect.left, top: rect.top };
+    const nextPosition = clampSettingsPosition({
+      left: start.left + direction[0] * step,
+      top: start.top + direction[1] * step,
+    }, { width: rect.width, height: rect.height });
+    applyGeometry(sizeRef.current, nextPosition);
+    setPosition(nextPosition);
+  };
+
+  const onResizeDown = (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const rect = dialogRef.current?.getBoundingClientRect();
+    const startSize = rect
+      ? { width: Math.round(rect.width), height: Math.round(rect.height) }
+      : sizeRef.current;
+    resizeRef.current = {
+      pointerId: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      ...startSize,
+    };
+    applyGeometry(startSize, positionRef.current);
+    setResizing(true);
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const onResizeMove = (e) => {
+    const start = resizeRef.current;
+    if (!start || start.pointerId !== e.pointerId) return;
+    const nextSize = clampSettingsSize({
+      width: start.width + e.clientX - start.x,
+      height: start.height + e.clientY - start.y,
+    });
+    const nextPosition = positionRef.current
+      ? clampSettingsPosition(positionRef.current, nextSize)
+      : null;
+    queueGeometry(nextSize, nextPosition);
+  };
+
+  const finishResize = (e) => {
+    const start = resizeRef.current;
+    if (!start || start.pointerId !== e.pointerId) return;
+    resizeRef.current = null;
+    commitGeometry();
+    setResizing(false);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  };
+
+  const onResizeKeyDown = (e) => {
+    const direction = {
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+      ArrowUp: [0, -1],
+      ArrowDown: [0, 1],
+    }[e.key];
+    if (!direction) return;
+    e.preventDefault();
+    const step = e.shiftKey ? 40 : 16;
+    const nextSize = clampSettingsSize({
+      width: sizeRef.current.width + direction[0] * step,
+      height: sizeRef.current.height + direction[1] * step,
+    });
+    const nextPosition = positionRef.current
+      ? clampSettingsPosition(positionRef.current, nextSize)
+      : null;
+    applyGeometry(nextSize, nextPosition);
+    setSize(nextSize);
+    setPosition(nextPosition);
+  };
+
+  return (
+    <motion.div
+      id="settings-overlay"
+      className="settings-overlay"
+      role="dialog"
+      aria-label={t("设置")}
+      aria-hidden={!isPresent}
+      inert={!isPresent}
+      initial="closed"
+      animate="open"
+      exit="closed"
+      variants={backdropVariants}
+      onMouseDown={(e) => { if (isPresent && e.target === e.currentTarget) app.closeSettings(); }}
+    >
+      <motion.div
+        ref={dialogRef}
+        className="settings-dialog"
+        data-resizing={resizing ? "true" : undefined}
+        data-dragging={dragging ? "true" : undefined}
+        data-maximized={maximized ? "true" : undefined}
+        variants={surfaceVariants()}
+      >
+        <nav className="settings-nav" role="tablist">
+          {tabs.map((item) => (
+            <button
+              key={item.id}
+              role="tab"
+              aria-selected={tab === item.id}
+              data-tab-id={item.id}
+              className={`settings-nav-item${tab === item.id ? " active" : ""}`}
+              onClick={() => selectTab(item.id)}
+            >
+              <span className="ico">
+                {item.icon
+                  ? <IconGlyph icon={item.icon} fallback={uiIconValue(uiSnap, item.slot)} />
+                  : <SlotIcon slot={item.slot} />}
+              </span>
+              {t(item.label)}
+            </button>
+          ))}
+          <div className="settings-nav-foot">印记 v{app.health?.version || "?"}</div>
+        </nav>
+        <div className="settings-main">
+          <div className="settings-head">
+            <div className="settings-head-leading">
+              <button
+                type="button"
+                className="settings-drag-handle"
+                aria-label={t("拖拽移动设置窗口")}
+                title={t("拖拽移动位置；方向键微调")}
+                onPointerDown={onDragDown}
+                onPointerMove={onDragMove}
+                onPointerUp={finishDrag}
+                onPointerCancel={finishDrag}
+                onLostPointerCapture={finishDrag}
+                onKeyDown={onDragKeyDown}
+              >
+                <span aria-hidden="true" />
+              </button>
+              <span className="settings-head-title">{t(activeTab.label)}</span>
+            </div>
+            <div className="settings-head-actions">
+              <button
+                type="button"
+                className="settings-maximize"
+                aria-label={t(maximized ? "还原设置窗口" : "最大化设置窗口")}
+                title={t(maximized ? "还原设置窗口" : "最大化设置窗口")}
+                onClick={toggleMaximize}
+              ><SlotIcon slot={maximized ? "restore" : "maximize"} /></button>
+              <button className="settings-close" title={t("关闭 (Esc)")} onClick={() => app.closeSettings()}><SlotIcon slot="close" /></button>
+            </div>
+          </div>
+          <div className="settings-content">
+            {tab === "appearance" && <AppearanceTab app={app} />}
+            {tab === "spaces" && <SpacesTab app={app} />}
+            {tab === "plugins" && <PluginsTab app={app} />}
+            {tab === "snapshots" && <SnapshotsTab app={app} />}
+            {tab === "sync" && <SyncTab />}
+            {tab === "about" && <AboutTab app={app} />}
+            {pluginKey && <PluginDockPanel dockKey={pluginKey} />}
+            {settingsPage && <SettingsPagePanel page={settingsPage} />}
+          </div>
+        </div>
+        <button
+          type="button"
+          className="settings-resize-handle"
+          aria-label={t("拖拽调整设置窗口大小")}
+          title={t("拖拽调整大小；方向键微调")}
+          onPointerDown={onResizeDown}
+          onPointerMove={onResizeMove}
+          onPointerUp={finishResize}
+          onPointerCancel={finishResize}
+          onLostPointerCapture={finishResize}
+          onKeyDown={onResizeKeyDown}
+        >
+          <span aria-hidden="true" />
+        </button>
+      </motion.div>
+    </motion.div>
+  );
+}
+
+// 原生方言插件的设置页：mount(el) 挂内容，离开页签/关闭对话框时 unmount
+function SettingsPagePanel({ page }) {
+  const hostRef = useRef(null);
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    try { page.mount?.(el); } catch (e) { console.error(`[settings] 插件设置页 ${page.id} 挂载失败`, e); }
+    return () => {
+      try { page.unmount?.(el); } catch { /* 尽力而为 */ }
+    };
+  }, [page]);
+  return <div ref={hostRef} className="settings-plugin-panels" data-settings-page={page.id} />;
+}
+
+function PluginDockPanel({ dockKey }) {
+  const hostRef = useRef(null);
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    siyuanHost.attachPanelHost(el);
+    siyuanHost.activateDock(dockKey);
+    return () => siyuanHost.detachPanelHost(el);
+  }, [dockKey]);
+  return (
+    <div
+      ref={hostRef}
+      className="sy-dock-panels settings-plugin-panels"
+      data-active={dockKey}
+    />
+  );
+}
+
+// ---------- 外观：主题 / 界面图标库 / 图标包启停 ----------
+
+function AppearanceTab({ app }) {
+  const { t, setLanguage, language } = useI18n();
+  const uiSnap = useUiIcons();
+  // 图标包清单（/icons/packs.json）与停用清单（/api/settings）；记停用不记启用
+  const [packs, setPacks] = useState([]);
+  const [disabled, setDisabled] = useState(() => new Set());
+  const [refreshing, setRefreshing] = useState(false);
+
+  useEffect(() => {
+    let dead = false;
+    Promise.all([
+      fetch("/icons/packs.json").then((r) => (r.ok ? r.json() : { packs: [] })).catch(() => ({ packs: [] })),
+      api("GET", "/api/settings").catch(() => null),
+    ]).then(([data, settings]) => {
+      if (dead) return;
+      setPacks((data?.packs || []).filter((p) => p?.id && Array.isArray(p.icons) && p.icons.length > 0));
+      if (Array.isArray(settings?.iconPacks?.disabled)) setDisabled(new Set(settings.iconPacks.disabled));
+    });
+    return () => { dead = true; };
+  }, []);
+
+  useEffect(() => {
+    const reload = () => {
+      fetch("/icons/packs.json")
+        .then((r) => (r.ok ? r.json() : { packs: [] }))
+        .then((data) => setPacks((data?.packs || []).filter((p) => p?.id && Array.isArray(p.icons) && p.icons.length > 0)))
+        .catch(() => {});
+    };
+    window.addEventListener("blocknotes:icons-refresh", reload);
+    return () => window.removeEventListener("blocknotes:icons-refresh", reload);
+  }, []);
+
+  const refreshIconPacks = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const data = await api("POST", "/api/icons/refresh");
+      setPacks((data?.packs || []).filter((p) => p?.id && Array.isArray(p.icons) && p.icons.length > 0));
+      window.dispatchEvent(new Event("blocknotes:icons-refresh"));
+      if (Array.isArray(data?.warnings) && data.warnings.length) toast(data.warnings[0], "error");
+      else toast(t("图标包已刷新"));
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  // 勾选/取消图标包：乐观更新本地，落 /api/settings（失败仅提示，不回滚勾选态）
+  const togglePack = (packId) => {
+    const next = new Set(disabled);
+    if (next.has(packId)) next.delete(packId); else next.add(packId);
+    setDisabled(next);
+    api("PUT", "/api/settings", { iconPacks: { disabled: [...next] } })
+      .catch(() => toast(t("图标包设置保存失败"), "error"));
+  };
+
+  const setTheme = (mode) => {
+    if (app.theme !== mode) app.setTheme(mode);
+  };
+  const currentAccent = app.accent || DEFAULT_ACCENTS[app.theme] || DEFAULT_ACCENTS.light;
+
+  return (
+    <>
+      <div className="cfg-panel">
+        <div className="cfg-item">
+          <div className="cfg-meta">
+            <div className="cfg-label">{t("界面语言")}</div>
+            <div className="cfg-desc">{t("界面语言说明")}</div>
+          </div>
+          <div className="cfg-ctrl">
+            <select
+              id="ui-language"
+              className="cfg-select"
+              aria-label={t("界面语言")}
+              value={language}
+              onChange={(event) => setLanguage(event.target.value)}
+            >
+              {LANGUAGES.map((item) => (
+                <option key={item.id} value={item.id}>{item.label}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="cfg-item">
+          <div className="cfg-meta">
+            <div className="cfg-label">{t("主题模式")}</div>
+            <div className="cfg-desc">{t("青瓷纸 / 墨夜 / 浅色（藕粉→天青渐变），顶栏月亮/太阳按钮切换亮暗")}</div>
+          </div>
+          <div className="cfg-seg" role="radiogroup" aria-label={t("主题模式")}>
+            <button className={app.theme === "light" ? "active" : ""} onClick={() => setTheme("light")}><SlotIcon slot="sun" />{t("青瓷纸")}</button>
+            <button className={app.theme === "dark" ? "active" : ""} onClick={() => setTheme("dark")}><SlotIcon slot="moon" />{t("深色")}</button>
+            <button className={app.theme === "gradient" ? "active" : ""} onClick={() => setTheme("gradient")}><SlotIcon slot="gradient" />{t("浅色")}</button>
+          </div>
+        </div>
+        <div className="cfg-item">
+          <div className="cfg-meta">
+            <div className="cfg-label">{t("主题色")}</div>
+            <div className="cfg-desc">{t("用于链接、选中态、按钮与焦点描边；选择「跟随主题」恢复各主题默认色")}</div>
+          </div>
+          <div className="cfg-theme-color">
+            <div className="cfg-swatches" role="radiogroup" aria-label={t("主题色预设")}>
+              {ACCENT_PRESETS.map((preset) => (
+                <button
+                  key={preset.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={currentAccent === preset.value}
+                  aria-label={t(preset.name)}
+                  title={t(preset.name)}
+                  data-accent={preset.value}
+                  className={`cfg-swatch${currentAccent === preset.value ? " active" : ""}`}
+                  style={{ "--swatch": preset.value }}
+                  onClick={() => app.setAccent(preset.value)}
+                />
+              ))}
+            </div>
+            <label className="cfg-color-custom" title={t("自定义主题色")}>
+              <input
+                id="theme-accent"
+                type="color"
+                aria-label={t("自定义主题色")}
+                value={currentAccent}
+                onChange={(e) => app.setAccent(e.target.value)}
+              />
+              <span>{t("自定义")}</span>
+            </label>
+            <button id="theme-accent-reset" className="bn-btn" disabled={!app.accent}
+              onClick={() => app.setAccent(null)}>{t("跟随主题")}</button>
+          </div>
+        </div>
+        <div className="cfg-item">
+          <div className="cfg-meta">
+            <div className="cfg-label">{t("页签顶线")}</div>
+            <div className="cfg-desc">{t("在当前页签顶部画一条主题色短线；关闭后当前页签只靠纸色与加粗标题区分")}</div>
+          </div>
+          <button
+            id="tab-accent-line"
+            type="button"
+            className={`cfg-switch${app.tabAccentLine ? " on" : ""}`}
+            role="switch"
+            aria-checked={!!app.tabAccentLine}
+            aria-label={t("页签顶线")}
+            onClick={() => app.setTabAccentLine(!app.tabAccentLine)}
+          />
+        </div>
+        <div className="cfg-item">
+          <div className="cfg-meta">
+            <div className="cfg-label">{t("界面字体")}</div>
+            <div className="cfg-desc">{t("应用于导航、按钮、菜单与正文；代码和块 ID 仍使用等宽字体")}</div>
+          </div>
+          <div className="cfg-ctrl">
+            <select
+              id="ui-font-family"
+              className="cfg-select"
+              aria-label={t("界面字体")}
+              value={app.uiFont || ""}
+              onChange={(e) => app.setUiFont(e.target.value)}
+            >
+              <option value="">{t("跟随主题默认")}</option>
+              {UI_FONT_PRESETS.map((font) => (
+                <option key={font.id} value={font.id}>{t(font.label)}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="cfg-item">
+          <div className="cfg-meta">
+            <div className="cfg-label">{t("界面字号")}</div>
+            <div className="cfg-desc">{t("默认 14 px；调整后立即生效，并随浏览器缩放保持可读")}</div>
+          </div>
+          <div className="cfg-ctrl">
+            <select
+              id="ui-font-size"
+              className="cfg-select"
+              aria-label={t("界面字号")}
+              value={app.uiFontSize || 14}
+              onChange={(e) => app.setUiFontSize(Number(e.target.value))}
+            >
+              {UI_FONT_SIZES.map((size) => (
+                <option key={size} value={size}>{size} px{size === 14 ? t("（默认）") : ""}</option>
+              ))}
+            </select>
+            <button
+              id="ui-font-reset"
+              className="bn-btn"
+              disabled={!app.uiFont && !app.uiFontSize}
+              onClick={() => app.resetUiFont()}>{t("恢复默认")}</button>
+          </div>
+        </div>
+        <div className="cfg-item">
+          <div className="cfg-meta">
+            <div className="cfg-label">{t("界面图标库")}</div>
+            <div className="cfg-desc">{t("顶栏按钮、文档树与设置页导航图标按候选名自动匹配所选图标包；未覆盖的槽位保持内置 Emoji")}</div>
+          </div>
+          <select
+            className="cfg-select"
+            value={uiSnap.uiIconPack}
+            title={t("顶栏按钮、文档树与设置页导航图标所用图标库")}
+            onChange={(e) => setUiIconPack(e.target.value).catch(() => toast(t("界面图标库保存失败"), "error"))}
+          >
+            <option value="">{t("内置 Emoji")}</option>
+            {packs.map((p) => (
+              <option key={p.id} value={p.id}>{p.name || p.id}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <div className="cfg-panel">
+        <div className="cfg-panel-title">{t("文档图标包")}</div>
+        <div className="cfg-item">
+          <div className="cfg-meta">
+            <div className="cfg-label">{t("自动发现")}</div>
+            <div className="cfg-desc">{t("扫描当前空间 siyuan-plugins/ 中的图标插件，并合并手工 icons/ 图标包；只读取资源，不执行插件代码。")}</div>
+          </div>
+          <div className="cfg-ctrl">
+            <button id="icon-packs-refresh" type="button" className="bn-btn" disabled={refreshing} onClick={refreshIconPacks}>
+              {refreshing ? t("刷新中…") : t("刷新图标包")}
+            </button>
+          </div>
+        </div>
+        {packs.length === 0 ? (
+          <div className="cfg-empty">{t("暂未发现图标包。把 SVG 拷进 icons/&lt;包名&gt;/，或将图标插件放入当前空间的 siyuan-plugins/ 后点击“刷新图标包”。")}</div>
+        ) : packs.map((p) => (
+          <div key={p.id} className="cfg-item cfg-item-pack">
+            <label className="cfg-pack-row">
+              <input
+                type="checkbox"
+                checked={!disabled.has(p.id)}
+                onChange={() => togglePack(p.id)}
+              />
+              <IconGlyph icon={`svg:${p.id}/${p.icons[0]}`} />
+              <span className="cfg-pack-name">{p.name || p.id}</span>
+              <span className="cfg-pack-count">{t("{count} 个图标", { count: p.icons.length })} · {t(p.source === "siyuan" ? "思源插件" : "手工目录")}</span>
+            </label>
+            <div className="cfg-desc">{t("取消勾选后图标选择器中停用该包")}</div>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+// ---------- 同步：S3 / WebDAV 双向增量同步的配置 / 状态 / 日志 ----------
+
+const SYNC_STATE_LABEL = {
+  idle: "空闲",
+  syncing: "同步中",
+  error: "异常",
+};
+
+function SyncTab() {
+  const { t } = useI18n();
+  const [form, setForm] = useState(null); // GET /api/settings 的 sync 子对象
+  const [secret, setSecret] = useState(""); // S3 Secret Key 输入（空 = 保持已存值不变）
+  const [password, setPassword] = useState(""); // WebDAV 密码输入（空 = 保持已存值不变）
+  const [status, setStatus] = useState(null);
+  const [unavailable, setUnavailable] = useState(false); // 旧后端无 /api/sync
+  const [busy, setBusy] = useState(false);
+  const set = (key, value) => setForm((f) => ({ ...f, [key]: value }));
+
+  const load = async () => {
+    const settings = await api("GET", "/api/settings").catch(() => null);
+    if (settings?.sync) setForm(settings.sync);
+    try {
+      setStatus(await api("GET", "/api/sync/status"));
+      setUnavailable(false);
+    } catch {
+      setUnavailable(true); // 404 等：后端进程是旧版本
+    }
+  };
+
+  useEffect(() => { load(); }, []);
+  // 页签打开期间轮询同步状态（同步中密一点，完成后回到疏轮询）
+  useEffect(() => {
+    const t = setInterval(load, status?.syncing ? 2500 : 8000);
+    return () => clearInterval(t);
+  }, [status?.syncing]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const save = async () => {
+    if (!form) return;
+    const patch = {
+      enabled: !!form.enabled,
+      provider: form.provider === "webdav" ? "webdav" : "s3",
+      endpoint: String(form.endpoint || "").trim(),
+      region: String(form.region || "").trim() || "us-east-1",
+      bucket: String(form.bucket || "").trim(),
+      prefix: String(form.prefix || "").trim(),
+      accessKey: String(form.accessKey || ""),
+      username: String(form.username || ""),
+      pathStyle: !!form.pathStyle,
+      autoStart: !!form.autoStart,
+      intervalMin: Number(form.intervalMin) || 0,
+    };
+    if (secret) patch.secretKey = secret;
+    if (password) patch.password = password;
+    try {
+      const out = await api("PUT", "/api/settings", { sync: patch });
+      setForm(out.sync);
+      setSecret("");
+      setPassword("");
+      toast(t("同步设置已保存"));
+      load();
+    } catch (e) { toast(e.message, "error"); }
+  };
+
+  const clearSecret = async () => {
+    try {
+      const patch = form?.provider === "webdav" ? { password: "__clear__" } : { secretKey: "__clear__" };
+      const out = await api("PUT", "/api/settings", { sync: patch });
+      setForm(out.sync);
+      setSecret("");
+      setPassword("");
+      toast(t("已清除保存的密钥"));
+    } catch (e) { toast(e.message, "error"); }
+  };
+
+  const testConnection = async () => {
+    if (!status?.configured) { toast(t("请先保存完整配置"), "error"); return; }
+    setBusy(true);
+    try {
+      const r = await api("POST", "/api/sync/test");
+      r.ok ? toast(r.message || t("连接成功")) : toast(t("连接失败：{error}", { error: r.error }), "error");
+    } catch (e) { toast(e.message, "error"); }
+    setBusy(false);
+  };
+
+  const runNow = async () => {
+    setBusy(true);
+    try {
+      setStatus(await api("POST", "/api/sync/run"));
+      toast(t("同步完成"));
+    } catch (e) { toast(e.message, "error"); }
+    setBusy(false);
+    load();
+  };
+
+  if (unavailable) {
+    return (
+      <div className="cfg-panel">
+        <div className="cfg-empty">{t("后端进程不支持同步接口（旧版本）。重启插件服务或重新安装后可用。")}</div>
+      </div>
+    );
+  }
+
+  const st = status?.state || "idle";
+  const isWebDav = form?.provider === "webdav";
+  const badgeTone = !status?.configured || !status?.enabled ? "off" : st === "error" ? "error" : st === "syncing" ? "warn" : "ok";
+  const badgeText = !status ? "…" : !status.configured ? t("未配置") : !status.enabled ? t("已停用") : t(SYNC_STATE_LABEL[st] || st);
+
+  return (
+    <>
+      <div className="cfg-panel">
+        <div className="cfg-item">
+          <div className="cfg-meta">
+            <div className="cfg-label">{t("同步状态")}</div>
+            <div className="cfg-desc">
+              {status
+                ? [
+                  status.lastRunAt ? t("上次：{time}", { time: fmtTime(status.lastRunAt) }) : t("尚未运行过"),
+                  status.nextRunAt ? t(" · 下次：{time}", { time: fmtTime(status.nextRunAt) }) : "",
+                  status.lastResult && !status.lastResult.ok ? t(" · 上次失败：{error}", { error: status.lastResult.error }) : "",
+                ].join("")
+                : t("加载中…")}
+            </div>
+          </div>
+          <div className="cfg-ctrl">
+            <span className={`cfg-badge ${badgeTone}`}>{badgeText}</span>
+            <button className="bn-btn" disabled={busy || !status?.configured || !status?.enabled}
+              title={t("立即执行一次双向同步")} onClick={runNow}>{t("立即同步")}</button>
+          </div>
+        </div>
+      </div>
+
+      <div className="cfg-panel">
+        <div className="cfg-panel-title">{isWebDav ? t("WebDAV 存储（支持 Basic Auth 的标准 WebDAV 服务）") : t("S3 存储（S3 兼容：AWS S3 / MinIO / R2 / OSS 等）")}</div>
+        {form ? (
+          <>
+            <div className="cfg-item">
+              <div className="cfg-meta">
+                <div className="cfg-label">{t("同步后端")}</div>
+                <div className="cfg-desc">{t("选择 S3 兼容存储或 WebDAV；同步配置与密钥只保留在本机")}</div>
+              </div>
+              <select className="cfg-select" value={isWebDav ? "webdav" : "s3"}
+                onChange={(e) => set("provider", e.target.value)}>
+                <option value="s3">{t("S3 兼容存储")}</option>
+                <option value="webdav">WebDAV</option>
+              </select>
+            </div>
+            <div className="cfg-item">
+              <div className="cfg-meta">
+                <div className="cfg-label">{t("启用同步")}</div>
+                <div className="cfg-desc">{t("开启后按下方间隔自动执行；数据目录与远端互为镜像，冲突保留双份副本")}</div>
+              </div>
+              <button
+                className={`cfg-switch${form.enabled ? " on" : ""}`}
+                role="switch"
+                aria-checked={!!form.enabled}
+                aria-label={t("启用同步")}
+                onClick={() => set("enabled", !form.enabled)}
+              />
+            </div>
+            <div className="cfg-item cfg-item-col">
+              <div className="cfg-meta"><div className="cfg-label">{isWebDav ? t("WebDAV 地址") : t("端点 Endpoint")}</div></div>
+              <input className="cfg-input" value={form.endpoint || ""} spellCheck={false}
+                placeholder={isWebDav ? "https://dav.example.com/remote.php/dav/files/user/" : "https://s3.example.com"}
+                onChange={(e) => set("endpoint", e.target.value)} />
+            </div>
+            {isWebDav ? (
+              <>
+                <div className="cfg-item">
+                  <div className="cfg-meta"><div className="cfg-label">{t("用户名 Username")}</div></div>
+                  <input className="cfg-input" value={form.username || ""} spellCheck={false}
+                    autoComplete="off" onChange={(e) => set("username", e.target.value)} />
+                </div>
+                <div className="cfg-item">
+                  <div className="cfg-meta">
+                    <div className="cfg-label">{t("密码 Password")}</div>
+                    <div className="cfg-desc">{t(form.hasPassword ? "已保存——留空保持不变，输入新值即覆盖" : "尚无密钥，保存后仅在服务端留存（REST 永不回传）")}</div>
+                  </div>
+                  <div className="cfg-ctrl">
+                    <input className="cfg-input" type="password" value={password} spellCheck={false}
+                      placeholder={form.hasPassword ? "••••••••" : t("未设置")}
+                      autoComplete="new-password" onChange={(e) => setPassword(e.target.value)} />
+                    {form.hasPassword && (
+                      <button className="bn-btn" title={t("清除已保存的密钥")} onClick={clearSecret}>{t("清除")}</button>
+                    )}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="cfg-item">
+                  <div className="cfg-meta"><div className="cfg-label">{t("存储桶 Bucket")}</div></div>
+                  <input className="cfg-input" value={form.bucket || ""} spellCheck={false}
+                    onChange={(e) => set("bucket", e.target.value)} />
+                </div>
+                <div className="cfg-item">
+                  <div className="cfg-meta"><div className="cfg-label">{t("区域 Region")}</div></div>
+                  <input className="cfg-input" value={form.region || ""} spellCheck={false}
+                    placeholder="us-east-1" onChange={(e) => set("region", e.target.value)} />
+                </div>
+                <div className="cfg-item">
+                  <div className="cfg-meta">
+                    <div className="cfg-label">{t("路径风格 Path-Style")}</div>
+                    <div className="cfg-desc">{t("MinIO / 自建网关常开；AWS / R2 等云商保持关闭")}</div>
+                  </div>
+                  <button
+                    className={`cfg-switch${form.pathStyle ? " on" : ""}`}
+                    role="switch"
+                    aria-checked={!!form.pathStyle}
+                    aria-label={t("路径风格")}
+                    onClick={() => set("pathStyle", !form.pathStyle)}
+                  />
+                </div>
+                <div className="cfg-item">
+                  <div className="cfg-meta"><div className="cfg-label">Access Key</div></div>
+                  <input className="cfg-input" value={form.accessKey || ""} spellCheck={false}
+                    onChange={(e) => set("accessKey", e.target.value)} />
+                </div>
+                <div className="cfg-item">
+                  <div className="cfg-meta">
+                    <div className="cfg-label">Secret Key</div>
+                    <div className="cfg-desc">{t(form.hasSecretKey ? "已保存——留空保持不变，输入新值即覆盖" : "尚无密钥，保存后仅在服务端留存（REST 永不回传）")}</div>
+                  </div>
+                  <div className="cfg-ctrl">
+                    <input className="cfg-input" type="password" value={secret} spellCheck={false}
+                      placeholder={form.hasSecretKey ? "••••••••" : t("未设置")}
+                      onChange={(e) => setSecret(e.target.value)} />
+                    {form.hasSecretKey && (
+                      <button className="bn-btn" title={t("清除已保存的密钥")} onClick={clearSecret}>{t("清除")}</button>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+            <div className="cfg-item">
+              <div className="cfg-meta"><div className="cfg-label">{t("远端前缀 Prefix")}</div></div>
+              <input className="cfg-input" value={form.prefix || ""} spellCheck={false}
+                placeholder="blocknotes" onChange={(e) => set("prefix", e.target.value)} />
+            </div>
+            <div className="cfg-item">
+              <div className="cfg-meta"><div className="cfg-label">{t("自动同步间隔（分钟）")}</div><div className="cfg-desc">{t("0 = 不自动，仅手动「立即同步」；上限 1440")}</div></div>
+              <input className="cfg-input cfg-input-num" type="number" min={0} max={1440}
+                value={form.intervalMin ?? 5} onChange={(e) => set("intervalMin", e.target.value)} />
+            </div>
+            <div className="cfg-item">
+              <div className="cfg-meta">
+                <div className="cfg-label">{t("服务启动即同步一次")}</div>
+                <div className="cfg-desc">{t("配置完整且启用时，插件服务启动约 2 秒后自动执行")}</div>
+              </div>
+              <button
+                className={`cfg-switch${form.autoStart ? " on" : ""}`}
+                role="switch"
+                aria-checked={!!form.autoStart}
+                aria-label={t("启动即同步")}
+                onClick={() => set("autoStart", !form.autoStart)}
+              />
+            </div>
+            <div className="cfg-item">
+              <div className="cfg-meta">
+                <div className="cfg-label">{t("操作")}</div>
+                <div className="cfg-desc">{t("测试针对已保存的配置（改动请先保存）")}</div>
+              </div>
+              <div className="cfg-ctrl">
+                <button className="bn-btn primary" onClick={save}>{t("保存")}</button>
+                <button className="bn-btn" disabled={busy} onClick={testConnection}>{t("测试连接")}</button>
+              </div>
+            </div>
+          </>
+        ) : (
+          <div className="cfg-empty">{t("加载中…")}</div>
+        )}
+      </div>
+
+      <div className="cfg-panel">
+        <div className="cfg-panel-title">{t("同步日志（最近 {count} 条）", { count: Math.min(status?.log?.length || 0, 50) })}</div>
+        <div className="cfg-log">
+          {status?.log?.length
+            ? [...status.log].reverse().map((l, i) => (
+              <div key={i} className="cfg-log-line">
+                <span className="cfg-log-t">{new Date(l.t).toLocaleTimeString(getLocale(), { hour12: false })}</span>
+                {l.msg}
+              </div>
+            ))
+            : t("暂无日志")}
+        </div>
+        <div className="cfg-desc cfg-desc-pad">{t("本机设备 ID：{id}（远端锁防多设备并发，陈锁 5 分钟可接管）", { id: status?.deviceId || "…" })}</div>
+      </div>
+    </>
+  );
+}
+
+// ---------- 关于 ----------
+
+function AboutTab({ app }) {
+  const { t } = useI18n();
+  const health = app.health || {};
+  return (
+    <>
+      <div className="cfg-panel">
+        <div className="cfg-item">
+          <div className="cfg-meta"><div className="cfg-label">{t("插件版本")}</div><div className="cfg-desc">{t("侧栏底部同源显示，安装副本新旧一眼可辨")}</div></div>
+          <span className="cfg-mono">v{health.version || "?"}</span>
+        </div>
+        <div className="cfg-item">
+          <div className="cfg-meta"><div className="cfg-label">{t("引擎与存储模式")}</div><div className="cfg-desc">{t("域逻辑版本 / 文档落盘格式，二者一致才能互相同步")}</div></div>
+          <span className="cfg-mono">{health.engine || "?"} · {health.schema || "?"}</span>
+        </div>
+        <div className="cfg-item">
+          <div className="cfg-meta"><div className="cfg-label">{t("服务地址")}</div><div className="cfg-desc">{t("仅绑定回环地址、本机可用（loopback 无鉴权）")}</div></div>
+          <span className="cfg-mono">{typeof location !== "undefined" ? location.host : ""}</span>
+        </div>
+      </div>
+      <div className="cfg-panel">
+        <div className="cfg-panel-title">印记</div>
+        <div className="cfg-about">
+          <p>{t("思源风格的块级笔记：笔记本 / 多级文档树、12 类内容块所见即所得编辑、块引用与反向链接、块嵌入、大纲、历史快照、全文检索。内容块设计借鉴开源项目 ")}<a href="https://github.com/siyuan-note/siyuan" target="_blank" rel="noreferrer">siyuan-note/siyuan</a>{t("，代码独立实现。")}</p>
+          <p>{t("Agent 可经 MCP 工具（notes_* 14 个）直接读写笔记，与 UI 共用同一 REST 与乐观锁。")}</p>
+        </div>
+        <div className="cfg-item">
+          <div className="cfg-meta"><div className="cfg-label">{t("常用快捷键")}</div></div>
+          <div className="cfg-desc">{t("Ctrl+K 全库搜索 · Ctrl+S 立即保存 · / 斜杠菜单 · (( 块引用 · Alt+Shift+↑/↓ 块上下移")}</div>
+        </div>
+      </div>
+    </>
+  );
+}

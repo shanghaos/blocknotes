@@ -1,0 +1,324 @@
+/* 印记「思源迁移」插件面板样式：全部走应用主题变量（--accent/--card/--panel/
+   --danger/--warn/motion 等），跟随外观设置（含浅色主题与自定义强调色）自动换肤。
+   挂载点为主区插件页签（.plugin-tab-view），设置对话框形态（.sy-dock-content）同样适配。 */
+
+.bnmigrate {
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: var(--font-ui-size);
+}
+
+.bnmigrate-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* ---------- 头部 ---------- */
+
+.bnmigrate-title {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.bnmigrate-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--fg-faint);
+  line-height: 1.5;
+}
+
+/* ---------- 区块 ---------- */
+
+.bnmigrate-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bnmigrate-sec--card {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.bnmigrate-sec-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--fg-mute);
+  letter-spacing: 0.04em;
+}
+
+/* ---------- 连接表单 ---------- */
+
+.bnmigrate-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bnmigrate-field-label {
+  font-size: 12px;
+  color: var(--fg-mute);
+}
+
+.bnmigrate-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+  transition:
+    border-color var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard);
+}
+
+.bnmigrate-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.bnmigrate-input::placeholder {
+  color: var(--fg-faint);
+}
+
+.bnmigrate-input:disabled {
+  opacity: 0.55;
+}
+
+.bnmigrate-conn-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.bnmigrate-conn-status {
+  font-size: 12px;
+  color: var(--fg-faint);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bnmigrate-conn-status[data-ok="true"] {
+  color: var(--accent);
+}
+
+.bnmigrate-conn-status[data-ok="false"]:not(:empty) {
+  color: var(--danger);
+}
+
+/* ---------- 按钮 ---------- */
+
+.bnmigrate-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--fg);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard),
+    color var(--motion-fast) var(--ease-standard);
+}
+
+.bnmigrate-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.bnmigrate-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.bnmigrate-btn--primary {
+  background: var(--accent);
+  border-color: var(--accent-deep);
+  color: #fff;
+}
+
+.bnmigrate-btn--primary:hover:not(:disabled) {
+  background: var(--accent-deep);
+  color: #fff;
+}
+
+.bnmigrate-btn--stop {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.bnmigrate-btn--stop:hover:not(:disabled) {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.bnmigrate-btn--icon {
+  width: 30px;
+  padding: 6px 0;
+  text-align: center;
+}
+
+/* ---------- 笔记本列表 ---------- */
+
+.bnmigrate-nb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bnmigrate-nb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bnmigrate-empty {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--fg-faint);
+}
+
+.bnmigrate-nb-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  min-width: 0;
+}
+
+.bnmigrate-nb-row:hover {
+  background: var(--panel);
+}
+
+.bnmigrate-nb-row input[type="checkbox"] {
+  accent-color: var(--accent);
+  flex: none;
+}
+
+.bnmigrate-nb-name {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bnmigrate-nb-meta {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--fg-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.bnmigrate-select {
+  flex: none;
+  max-width: 180px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.bnmigrate-select:focus {
+  border-color: var(--accent);
+}
+
+.bnmigrate-select:disabled {
+  opacity: 0.55;
+}
+
+/* ---------- 选项 ---------- */
+
+.bnmigrate-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.bnmigrate-option input[type="checkbox"] {
+  accent-color: var(--accent);
+  flex: none;
+}
+
+/* ---------- 动作区与日志 ---------- */
+
+.bnmigrate-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.bnmigrate-progress {
+  font-size: 12px;
+  color: var(--fg-mute);
+  font-variant-numeric: tabular-nums;
+}
+
+.bnmigrate-log {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  padding: 10px 12px;
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.bnmigrate-log:empty {
+  display: none;
+}
+
+.bnmigrate-log-line {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-mute);
+  word-break: break-all;
+}
+
+.bnmigrate-log-line.is-ok {
+  color: var(--accent);
+}
+
+.bnmigrate-log-line.is-warn {
+  color: var(--warn);
+}
+
+.bnmigrate-log-line.is-err {
+  color: var(--danger);
+}
+
+.bnmigrate-log-line.is-dim {
+  color: var(--fg-faint);
+}

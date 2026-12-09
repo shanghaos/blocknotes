@@ -1,0 +1,844 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { api, fmtTime, toast } from "./api.js";
+import { confirmDialog } from "./confirm-dialog.jsx";
+import { siyuanHost } from "./plugins/host.js";
+import { useI18n } from "./i18n.js";
+import "./plugin-market.css";
+
+function pluginStatus(plugin, loaded, errors, hostStatus) {
+  if (!plugin.enabled) return { label: "已停用", tone: "warn" };
+  if (plugin.iconOnly) return { label: "已启用", tone: "ok" };
+  if (errors.has(plugin.name)) return { label: "加载失败", tone: "error" };
+  if (loaded.has(plugin.name)) return { label: "已启用", tone: "ok" };
+  if (hostStatus === "loading") return { label: "加载中", tone: "warn" };
+  return { label: "未加载", tone: "warn" };
+}
+
+// ---------- 插件市场 ----------
+
+const JOB_PHASE_LABELS = {
+  queued: "等待中",
+  resolve: "解析地址",
+  download: "下载中",
+  verify: "校验中",
+  unpack: "解包中",
+  commit: "安装中",
+};
+
+const KIND_FILTERS = [["all", "全部"], ["plugin", "插件"], ["icons", "图标包"], ["service", "后台服务"]];
+
+const TRUST_NOTICE = "插件在页面内运行，可以读取你的全部笔记并访问网络，请只安装你信任的来源。";
+
+// 伴生服务运行态 → 管理页徽标（服务快照来自 GET /api/services）
+const SERVICE_STATUS = {
+  running: { label: "服务运行中", tone: "ok" },
+  starting: { label: "服务启动中", tone: "warn" },
+  restarting: { label: "服务重启中", tone: "warn" },
+  awaiting_trust: { label: "待本机批准", tone: "warn" },
+  error: { label: "服务出错", tone: "error" },
+  stopped: { label: "服务已停止", tone: "muted" },
+};
+
+// awaiting_trust 的原因 → 人话（对应 service_trust::TrustState 的 reason）
+const TRUST_REASON_TEXT = {
+  first_run: "首次在本机出现（直装、手动放入，或来自其他设备的同步）",
+  content_changed: "服务文件内容已变更（同步更新或被手工修改）",
+  bundled_modified: "内置服务文件已被修改",
+};
+
+function serviceRuntimeLabel(service) {
+  if (!service || typeof service !== "object") return "";
+  return `${service.runtime || ""}${service.minRuntimeVersion ? ` ≥${service.minRuntimeVersion}` : ""}`;
+}
+
+// 目录条目的本地化文本：字符串，或思源清单同形的 { default, zh_CN, en_US }
+function catalogText(value, language) {
+  if (typeof value === "string") return value;
+  if (!value || typeof value !== "object") return "";
+  return (language === "en" && value.en_US) || (language === "zh-CN" && value.zh_CN) || value.default || "";
+}
+
+function formatBytes(count) {
+  const value = Number(count);
+  if (!Number.isFinite(value) || value <= 0) return "";
+  if (value < 1024 * 1024) return `${Math.max(1, Math.round(value / 1024))} KB`;
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function remoteStatusText(remote, t) {
+  if (!remote || remote.state === "disabled") return t("未配置远程集市，当前只有随应用自带的条目");
+  if (remote.state === "missing") return t("尚未取到集市目录");
+  if (remote.state === "error") return t("目录获取失败：{error}", { error: remote.error || "" });
+  const time = remote.fetchedAt ? fmtTime(new Date(remote.fetchedAt).toISOString()) : "";
+  if (remote.state === "stale") return t("目录缓存已过期（{time}），刷新失败时沿用旧目录", { time });
+  return t("目录更新于 {time}", { time });
+}
+
+function jobTitle(job, t) {
+  if (job.kind === "refresh") return t("刷新目录中");
+  if (job.kind === "source") return t("正在从 {target} 安装", { target: job.target });
+  return t("正在安装「{target}」", { target: job.target });
+}
+
+export function PluginsTab({ app }) {
+  const { t, language } = useI18n();
+  useSyncExternalStore(siyuanHost.subscribe, siyuanHost.getSnapshot);
+  const [view, setView] = useState("installed");
+  const [plugins, setPlugins] = useState(null);
+  // 伴生服务运行态（GET /api/services）：与插件清单合并展示，待批准的走审批闭环
+  const [services, setServices] = useState([]);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  // 集市：目录、任务轮询、搜索筛选、仓库地址直装
+  const [catalog, setCatalog] = useState(null);
+  const [catalogError, setCatalogError] = useState("");
+  const [jobs, setJobs] = useState([]);
+  const [polling, setPolling] = useState(false);
+  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState("all");
+  const [source, setSource] = useState("");
+  // 市场源：官方（默认）+ 保存的自定义源；GET/PUT /api/bazaar/source
+  const [sourceInfo, setSourceInfo] = useState(null);
+  const [sourceDraft, setSourceDraft] = useState({ label: "", url: "" });
+  const seenActive = useRef(new Set());
+
+  const loadServices = async () => {
+    try {
+      const data = await api("GET", "/api/services");
+      setServices(Array.isArray(data?.services) ? data.services : []);
+    } catch {
+      setServices([]);
+    }
+  };
+
+  // 服务状态在内核侧异步变化（拉起/健康检查需几秒），稍后再读一次把结果带回来
+  const refreshServicesSoon = () => {
+    setTimeout(() => void loadServices(), 1500);
+    setTimeout(() => void loadServices(), 4000);
+  };
+
+  const load = async () => {
+    const [data] = await Promise.all([
+      api("GET", "/api/siyuan/plugins"),
+      loadServices(),
+    ]);
+    const list = Array.isArray(data?.plugins) ? data.plugins : [];
+    setPlugins(list);
+    setError("");
+    return list;
+  };
+
+  const loadCatalog = async () => {
+    try {
+      const data = await api("GET", "/api/bazaar/catalog");
+      setCatalog(data);
+      setCatalogError("");
+    } catch (e) {
+      setCatalog(null);
+      setCatalogError(e.status === 404 ? t("当前后端不支持插件市场") : e.message);
+    }
+  };
+
+  useEffect(() => {
+    load().catch((e) => {
+      setPlugins([]);
+      setError(e.message);
+    });
+  }, []);
+
+  // 伴生服务状态在内核侧异步变化（拉起/冻结/重启），轻量轮询保持已安装页及时反映；
+  // 批准/撤销等显式动作另有即时回读（setServices）。
+  useEffect(() => {
+    const timer = setInterval(() => void loadServices(), 5000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (view === "market") {
+      void loadCatalog();
+      void loadSources();
+    }
+  }, [view]);
+
+  const loadSources = async () => {
+    try {
+      setSourceInfo(await api("GET", "/api/bazaar/source"));
+    } catch {
+      setSourceInfo(null);
+    }
+  };
+
+  // 切换 / 增删市场源：后端落设置并切基址；目录重读（repoll 重新计数，别把旧源的失败带到新源上）
+  const applySources = async (active, list) => {
+    try {
+      const data = await api("PUT", "/api/bazaar/source", { active, sources: list });
+      setSourceInfo(data);
+      repoll.current = 0;
+      setCatalog(null);
+      setCatalogError("");
+      await loadCatalog();
+      toast(t("已切换市场源"));
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  };
+
+  const addSource = () => {
+    const label = sourceDraft.label.trim();
+    const url = sourceDraft.url.trim().replace(/\/+$/, "");
+    if (!label || !url) {
+      toast(t("填写源名称与地址"), "error");
+      return;
+    }
+    const normalized = `${url}/`;
+    const list = [...(sourceInfo?.sources || [])];
+    const sameUrl = (candidate) => `${String(candidate || "").trim().replace(/\/+$/, "")}/` === normalized;
+    if (sameUrl(sourceInfo?.default) || [...(sourceInfo?.presets || []), ...list].some((item) => sameUrl(item.url))) {
+      toast(t("该地址已在源列表里"), "error");
+      return;
+    }
+    list.push({ label, url: normalized });
+    void applySources(normalized, list);
+    setSourceDraft({ label: "", url: "" });
+  };
+
+  const removeSource = (url) => {
+    const list = (sourceInfo?.sources || []).filter((item) => item.url !== url);
+    const active = sourceInfo?.active === url ? "" : sourceInfo?.active;
+    void applySources(active, list);
+  };
+
+  // 目录在后端只读缓存：缺失或过期时后端会另起后台刷新，界面隔一会儿再读一次把结果带回来。
+  // 有限次：刷新一直失败就停在如实标注的状态上，不空转。
+  const remoteState = catalog?.source?.remote?.state;
+  const repoll = useRef(0);
+  useEffect(() => {
+    repoll.current = 0;
+  }, [view]);
+  useEffect(() => {
+    if (view !== "market" || (remoteState !== "missing" && remoteState !== "stale")) return undefined;
+    if (repoll.current >= 8) return undefined;
+    repoll.current += 1;
+    const timer = setTimeout(() => void loadCatalog(), 1500);
+    return () => clearTimeout(timer);
+  }, [view, remoteState, catalog]);
+
+  // 安装 / 直装 / 刷新在锁外跑，进度靠轮询；任务从进行中变为结束时在界面里收尾
+  const onFinish = useRef(null);
+  const finishJob = async (job) => {
+    if (job.kind === "refresh") {
+      await loadCatalog();
+      if (job.phase === "failed") toast(t("目录获取失败：{error}", { error: job.error || "" }), "error");
+      else if (job.phase === "done") toast(t("目录已刷新"));
+      return;
+    }
+    if (job.phase === "done") {
+      toast(t("已安装「{name}」v{version}", { name: job.result?.name || job.target, version: job.result?.version || "?" }));
+      // T2 直装的伴生服务不预授信：装完冻结在 awaiting_trust，提示去已安装页审查批准
+      if (job.result?.awaitingTrust) {
+        toast(t("「{name}」已安装，但其后台服务需在本机审查批准后才会运行", { name: job.result?.name || job.target }), "warn");
+        setView("installed");
+      }
+      await load();
+      await loadCatalog();
+      try {
+        await siyuanHost.reload();
+      } catch (e) {
+        toast(e.message, "error");
+      }
+    } else if (job.phase === "failed") {
+      toast(job.error || t("安装失败"), "error");
+    } else if (job.phase === "cancelled") {
+      toast(t("已取消"));
+    }
+  };
+  onFinish.current = finishJob;
+
+  useEffect(() => {
+    if (!polling) return undefined;
+    let stopped = false;
+    const tick = async () => {
+      try {
+        const data = await api("GET", "/api/bazaar/jobs");
+        if (stopped) return;
+        const list = Array.isArray(data?.jobs) ? data.jobs : [];
+        setJobs(list);
+        for (const job of list) {
+          if (job.active) seenActive.current.add(job.id);
+          else if (seenActive.current.delete(job.id)) void onFinish.current(job);
+        }
+        setPolling(list.some((job) => job.active));
+      } catch { /* 瞬时报错：下一拍再试 */ }
+    };
+    void tick();
+    const timer = setInterval(tick, 500);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [polling]);
+
+  const reloadHost = async () => {
+    if (busy) return;
+    setBusy("reload");
+    setError("");
+    try {
+      await siyuanHost.reload();
+      await load();
+      toast(t("插件已重新加载"));
+    } catch (e) {
+      setError(e.message);
+      toast(e.message, "error");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const togglePlugin = async (plugin) => {
+    if (busy) return;
+    setBusy(plugin.name);
+    setError("");
+    try {
+      const data = await api("PATCH", `/api/siyuan/plugins/${encodeURIComponent(plugin.name)}`, {
+        enabled: !plugin.enabled,
+      });
+      setPlugins(Array.isArray(data?.plugins) ? data.plugins : []);
+      if (!plugin.iconOnly) await siyuanHost.reload();
+      refreshServicesSoon();
+      toast(plugin.enabled ? t("已停用「{name}」", { name: plugin.displayName }) : t("已启用「{name}」", { name: plugin.displayName }));
+    } catch (e) {
+      setError(e.message);
+      toast(e.message, "error");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const openDirectory = async () => {
+    if (busy) return;
+    setBusy("reveal");
+    setError("");
+    try {
+      await api("POST", "/api/siyuan/plugins/reveal");
+      toast(t("已打开当前空间的插件目录"));
+    } catch (e) {
+      setError(e.message);
+      toast(e.message, "error");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const openConfig = (plugin) => {
+    const dock = siyuanHost.docks.find((item) => item.pluginName === plugin.name);
+    if (dock) app.openSettings(`plugin:${dock.key}`);
+  };
+
+  // ---------- 集市动作 ----------
+
+  const install = async (entry, anchor) => {
+    const name = catalogText(entry.displayName, language) || entry.name;
+    const updating = entry.state !== "none";
+    // T1 高危二次确认（2026-12-08 §3.1）：非内置且带伴生服务的条目——将启动本机后台
+    // 进程，必须勾选授权才随请求携带 approveService，装完当场写入本机指纹账本并运行
+    if (!entry.bundled && entry.service) {
+      const ok = await confirmDialog({
+        title: t("安装「{name}」（含后台服务）", { name }),
+        lead: catalogText(entry.description, language) || t("该插件将申请在本机启动常驻后台进程。"),
+        details: [
+          t("后台服务：{summary}", { summary: `${entry.service.runtime} ${entry.service.entry || ""}`.trim() }),
+          entry.service.minRuntimeVersion ? t("需要本机运行时：{runtime} ≥ {version}", { runtime: entry.service.runtime, version: entry.service.minRuntimeVersion }) : "",
+          entry.service.mcpTools ? t("将注册 MCP 工具（可被 AI 助手调用）") : "",
+          t("作者：{author}", { author: entry.author || "—" }),
+          entry.repo ? t("仓库：{repo}", { repo: entry.repo }) : "",
+          entry.sha256 ? t("SHA-256：按目录登记值校验") : "",
+          updating ? t("更新将替换后台服务代码，批准记录随内容指纹失效") : "",
+          t(TRUST_NOTICE),
+        ].filter(Boolean),
+        danger: true,
+        checkbox: { label: t("我了解该插件将在本机启动后台进程，并信任其来源") },
+        confirmLabel: updating ? t("更新") : t("安装"),
+        anchor,
+      });
+      if (!ok) return;
+      await startJob("POST", "/api/bazaar/install", { name: entry.name, reinstall: updating, approveService: true });
+      return;
+    }
+    // 代码随应用自带的条目免确认；要下载的（含内置目录里登记的第三方条目）先看清楚来源
+    if (!entry.bundled) {
+      const ok = await confirmDialog({
+        title: t("安装「{name}」", { name }),
+        lead: catalogText(entry.description, language) || t("暂无描述"),
+        details: [
+          t("作者：{author}", { author: entry.author || "—" }),
+          entry.repo ? t("仓库：{repo}", { repo: entry.repo }) : "",
+          t("版本：{version} · 大小：{size}", { version: entry.version, size: formatBytes(entry.size) || "—" }),
+          entry.compat === "unknown" ? t("该插件尚未在印记中验证。") : "",
+          t(TRUST_NOTICE),
+        ].filter(Boolean),
+        confirmLabel: t("安装"),
+        anchor,
+      });
+      if (!ok) return;
+    }
+    await startJob("POST", "/api/bazaar/install", { name: entry.name, reinstall: updating });
+  };
+
+  // ---------- 伴生服务本机授信（2026-12-08 §4-S3 审批闭环） ----------
+
+  const approveService = async (plugin, svc, anchor) => {
+    const fingerprint = String(svc?.trustInfo?.fingerprint || "");
+    if (!fingerprint) {
+      toast(t("缺少待批准的指纹，请刷新后重试"), "error");
+      return;
+    }
+    const info = plugin.serviceInfo || {};
+    const origin = plugin.origin || {};
+    const ok = await confirmDialog({
+      title: t("批准「{name}」的后台服务在本机运行", { name: plugin.displayName || plugin.name }),
+      lead: t("批准后内核将以你的用户权限在本机启动该服务进程。"),
+      details: [
+        t("将运行：{summary}", { summary: svc?.trustInfo?.specSummary || info.summary || "?" }),
+        Array.isArray(plugin.capabilities) && plugin.capabilities.length > 0 ? t("能力声明：{caps}", { caps: plugin.capabilities.join(", ") }) : "",
+        origin.pinned === false ? t("来源未校验哈希（仓库直装），请格外确认来源可信") : "",
+        t("指纹：{fp}", { fp: fingerprint.replace(/^sha256:/, "").slice(0, 12) }),
+        t("目录内容变动后服务会再次冻结，需要重新批准。"),
+      ].filter(Boolean),
+      danger: true,
+      confirmLabel: t("批准运行"),
+      anchor,
+    });
+    if (!ok) return;
+    try {
+      const data = await api("POST", `/api/services/${encodeURIComponent(plugin.name)}/trust`, { fingerprint });
+      setServices(Array.isArray(data?.services) ? data.services : []);
+      refreshServicesSoon();
+      toast(t("已批准「{name}」的后台服务", { name: plugin.displayName || plugin.name }));
+    } catch (e) {
+      if (e.code === "FINGERPRINT_CHANGED") await loadServices();
+      toast(e.message, "error");
+    }
+  };
+
+  const revokeService = async (plugin, anchor) => {
+    const ok = await confirmDialog({
+      title: t("撤销「{name}」的运行授权", { name: plugin.displayName || plugin.name }),
+      lead: t("服务将立即停止；目录内容不变的情况下，下次启用需重新批准。"),
+      danger: true,
+      confirmLabel: t("撤销授权"),
+      anchor,
+    });
+    if (!ok) return;
+    try {
+      const data = await api("DELETE", `/api/services/${encodeURIComponent(plugin.name)}/trust`);
+      setServices(Array.isArray(data?.services) ? data.services : []);
+      toast(t("已撤销「{name}」的运行授权", { name: plugin.displayName || plugin.name }));
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  };
+
+  const startJob = async (method, urlPath, body) => {
+    try {
+      await api(method, urlPath, body);
+      setPolling(true);
+    } catch (e) {
+      if (e.code === "BAZAAR_LATEST") void loadCatalog();
+      else toast(e.message, "error");
+    }
+  };
+
+  const installFromSource = async (anchor) => {
+    const value = source.trim();
+    if (!value) {
+      toast(t("请输入仓库地址"), "error");
+      return;
+    }
+    const ok = await confirmDialog({
+      title: t("从仓库安装"),
+      lead: t("优先下载该仓库 Release 里的 package.zip；没有 Release 附件时取默认分支或指定标签的源码。"),
+      details: [
+        t("来源：{source}", { source: value }),
+        t("若插件声明后台服务，装完会冻结在本机待批准状态，审查后才运行"),
+        t(TRUST_NOTICE),
+      ],
+      confirmLabel: t("安装"),
+      anchor,
+    });
+    if (!ok) return;
+    await startJob("POST", "/api/bazaar/install-source", { source: value });
+    setSource("");
+  };
+
+  const uninstall = async (plugin, anchor) => {
+    const name = plugin.displayName || plugin.name;
+    const ok = await confirmDialog({
+      title: t("卸载「{name}」", { name }),
+      lead: t("将从当前空间删除插件文件。插件自己的数据会保留，随时可以重新安装。"),
+      danger: true,
+      confirmLabel: t("卸载"),
+      anchor,
+    });
+    if (!ok) return;
+    setBusy(plugin.name);
+    try {
+      const data = await api("DELETE", `/api/bazaar/plugins/${encodeURIComponent(plugin.name)}`);
+      setPlugins(Array.isArray(data?.plugins) ? data.plugins : []);
+      await siyuanHost.reload();
+      await loadCatalog();
+      await loadServices();
+      toast(t("已卸载「{name}」", { name }));
+    } catch (e) {
+      toast(e.message, "error");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const loaded = new Map(siyuanHost.petals.map((petal) => [petal.name, petal]));
+  const errors = new Map();
+  for (const item of siyuanHost.errors) {
+    if (item.name !== "(loadPetals)") errors.set(item.name, item.message);
+  }
+  const enabledCount = (plugins || []).filter((plugin) => plugin.enabled).length;
+
+  const serviceByName = new Map(services.map((svc) => [svc.name, svc]));
+  const awaitingTrustCount = services.filter((svc) => svc.status === "awaiting_trust").length;
+
+  const activeJob = jobs.find((job) => job.active && job.kind !== "refresh") || jobs.find((job) => job.active) || null;
+  const refreshing = jobs.some((job) => job.active && job.kind === "refresh");
+  const byName = new Map((catalog?.entries || []).map((entry) => [entry.name, entry]));
+  const needle = query.trim().toLowerCase();
+  const visible = (catalog?.entries || []).filter((entry) => {
+    if (kind === "service") { if (!entry.service) return false; }
+    else if (kind !== "all" && (entry.kind || "plugin") !== kind) return false;
+    if (!needle) return true;
+    const haystack = [
+      entry.name,
+      catalogText(entry.displayName, language),
+      catalogText(entry.description, language),
+      entry.author,
+      ...(Array.isArray(entry.keywords) ? entry.keywords : []),
+    ].filter(Boolean).join(" ").toLowerCase();
+    return haystack.includes(needle);
+  });
+  const remote = catalog?.source?.remote;
+  const percent = activeJob?.total ? Math.min(100, Math.round((activeJob.received / activeJob.total) * 100)) : null;
+  const installBlocked = Boolean(activeJob);
+
+  const originLabel = (plugin) => {
+    if (!plugin.managed) return t("手动安装");
+    const map = { github: "GitHub 安装", gitee: "Gitee 安装", gitea: "Gitea 安装" };
+    return map[plugin.origin?.source] ? t(map[plugin.origin?.source]) : t("集市");
+  };
+
+  const presetSources = sourceInfo?.presets || [];
+  const presetUrls = new Set(presetSources.map((item) => item.url));
+  const customSources = (sourceInfo?.sources || []).filter((item) => !presetUrls.has(item.url));
+  const isCustomActive = Boolean(sourceInfo?.active) && customSources.some((item) => item.url === sourceInfo.active);
+
+  const marketView = (
+    <>
+      {sourceInfo && (
+        <div className="cfg-market-sources">
+          <div className="cfg-label">{t("市场源")}</div>
+          <div className="cfg-market-source-row">
+            <select
+              className="cfg-input"
+              value={sourceInfo.active || ""}
+              onChange={(e) => void applySources(e.target.value, sourceInfo.sources || [])}
+              aria-label={t("市场源")}
+            >
+              <option value="">{t("官方")}</option>
+              {presetSources.map((item) => (
+                <option key={item.url} value={item.url}>{t(item.label)}</option>
+              ))}
+              {customSources.map((item) => (
+                <option key={item.url} value={item.url}>{item.label}</option>
+              ))}
+            </select>
+            {isCustomActive && (
+              <button type="button" className="bn-btn" onClick={() => removeSource(sourceInfo.active)}>
+                {t("删除此源")}
+              </button>
+            )}
+          </div>
+          <div className="cfg-market-source-row">
+            <input
+              className="cfg-input"
+              value={sourceDraft.label}
+              onChange={(e) => setSourceDraft((draft) => ({ ...draft, label: e.target.value }))}
+              placeholder={t("源名称")}
+              aria-label={t("源名称")}
+            />
+            <input
+              className="cfg-input"
+              value={sourceDraft.url}
+              onChange={(e) => setSourceDraft((draft) => ({ ...draft, url: e.target.value }))}
+              onKeyDown={(e) => { if (e.key === "Enter") addSource(); }}
+              placeholder="https://git.example.com/bazaar/raw/branch/main"
+              aria-label={t("源地址")}
+            />
+            <button type="button" className="bn-btn" onClick={addSource}>
+              {t("添加")}
+            </button>
+          </div>
+          <div className="cfg-desc">{t("目录需带官方签名（index.json.sig），验不过的源会被拒收")}</div>
+        </div>
+      )}
+      <div className="cfg-market-status">
+        <span data-remote-state={remote?.state || "unavailable"}>
+          {catalogError || remoteStatusText(remote, t)}
+        </span>
+        <button
+          type="button"
+          className="bn-btn"
+          disabled={!catalog || remote?.state === "disabled" || refreshing}
+          onClick={() => startJob("POST", "/api/bazaar/refresh")}
+        >
+          {refreshing ? t("刷新目录中") : t("刷新目录")}
+        </button>
+      </div>
+      <div className="cfg-market-tools">
+        <input
+          className="cfg-input"
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={t("搜索插件")}
+          aria-label={t("搜索插件")}
+        />
+        <div className="cfg-seg">
+          {KIND_FILTERS.map(([id, label]) => (
+            <button key={id} type="button" className={kind === id ? "active" : ""} onClick={() => setKind(id)}>
+              {t(label)}
+            </button>
+          ))}
+        </div>
+      </div>
+      {activeJob && (
+        <div className="cfg-market-job" role="status" data-job-phase={activeJob.phase}>
+          <div className="cfg-market-job-text">
+            {jobTitle(activeJob, t)}
+            <span className="cfg-market-job-phase">
+              {t(JOB_PHASE_LABELS[activeJob.phase] || activeJob.phase)}
+              {percent === null ? (activeJob.received ? ` · ${formatBytes(activeJob.received)}` : "") : ` · ${percent}%`}
+            </span>
+          </div>
+          <div className="cfg-market-progress" aria-hidden="true">
+            <span style={{ width: percent === null ? "8%" : `${percent}%` }} />
+          </div>
+          <button type="button" className="bn-btn" onClick={() => api("POST", `/api/bazaar/jobs/${encodeURIComponent(activeJob.id)}/cancel`).catch((e) => toast(e.message, "error"))}>
+            {t("取消")}
+          </button>
+        </div>
+      )}
+      <div className="cfg-space-list">
+        {catalogError && <div className="cfg-empty">{catalogError}</div>}
+        {catalog && visible.length === 0 && <div className="cfg-empty">{t("没有匹配的插件")}</div>}
+        {catalog && visible.map((entry) => {
+          const title = catalogText(entry.displayName, language) || entry.name;
+          const size = formatBytes(entry.size);
+          const needsConfirm = !entry.bundled;
+          return (
+            <div key={entry.name} className="cfg-space-row cfg-plugin-row" data-entry={entry.name} data-entry-state={entry.state}>
+              <div className="cfg-space-icon" aria-hidden="true">{entry.kind === "icons" ? "🎨" : "🧩"}</div>
+              <div className="cfg-space-main">
+                <div className="cfg-space-name">
+                  <span className="truncate">{title}</span>
+                  {entry.bundled && <span className="cfg-badge">{t("内置")}</span>}
+                  {entry.service && (
+                    <span className="cfg-badge cfg-service-badge" title={t("伴生服务：内核拉起的常驻进程，需要本机提供运行时")}>
+                      ⚙ {t("后台服务")}{serviceRuntimeLabel(entry.service) ? ` · ${serviceRuntimeLabel(entry.service)}` : ""}
+                    </span>
+                  )}
+                  {entry.state === "installed" && <span className="cfg-badge ok">{t("已安装")}</span>}
+                  {entry.state === "update" && <span className="cfg-badge warn">{t("可更新")}</span>}
+                  {entry.compat === "unknown" && <span className="cfg-badge warn">{t("未验证")}</span>}
+                </div>
+                <div className="cfg-space-meta">
+                  v{entry.version}{entry.author ? ` · ${entry.author}` : ""}{size ? ` · ${size}` : ""}
+                </div>
+                <div className="cfg-desc">{catalogText(entry.description, language) || t("暂无描述")}</div>
+              </div>
+              <div className="cfg-space-actions">
+                <button
+                  type="button"
+                  className={`bn-btn${entry.state === "installed" ? "" : " primary"}`}
+                  disabled={installBlocked}
+                  data-entry-action={entry.state === "none" ? "install" : entry.state === "update" ? "update" : "reinstall"}
+                  data-needs-confirm={needsConfirm ? "true" : "false"}
+                  onClick={(e) => install(entry, e.currentTarget)}
+                >
+                  {entry.state === "none" ? t("安装") : entry.state === "update" ? t("更新") : t("重装")}
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div className="cfg-market-source">
+        <div className="cfg-label">{t("从 GitHub / Gitee / Gitea 仓库安装")}</div>
+        <div className="cfg-desc">{t("支持 owner/repo@标签、github.com/gitee.com 的仓库地址，或自部署 Gitea 的仓库地址")}</div>
+        <div className="cfg-market-source-row">
+          <input
+            className="cfg-input"
+            value={source}
+            onChange={(e) => setSource(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") void installFromSource(e.currentTarget); }}
+            placeholder="owner/repo"
+            aria-label={t("从 GitHub / Gitee / Gitea 仓库安装")}
+          />
+          <button type="button" className="bn-btn primary" disabled={installBlocked || !source.trim()} onClick={(e) => installFromSource(e.currentTarget)}>
+            {t("安装")}
+          </button>
+        </div>
+      </div>
+    </>
+  );
+
+  const installedView = (
+    <>
+      {plugins === null ? (
+        <div className="cfg-empty">{t("正在加载插件…")}</div>
+      ) : plugins.length === 0 ? (
+        <div className="cfg-empty">
+          {t("当前空间还没有思源插件。可到「市场」安装，或点击“打开插件目录”，把插件目录（包含 plugin.json 与 index.js）放入")}
+          <span className="cfg-mono"> siyuan-plugins/</span>{t("，再点“刷新并重载”。")}
+        </div>
+      ) : plugins.map((plugin) => {
+        const status = pluginStatus(plugin, loaded, errors, siyuanHost.status);
+        const dock = siyuanHost.docks.find((item) => item.pluginName === plugin.name);
+        const loadError = errors.get(plugin.name);
+        const entry = byName.get(plugin.name);
+        // 伴生服务运行态（2026-12-08 信任模型）：与插件清单合并展示；待批准的给审批入口
+        const svc = serviceByName.get(plugin.name);
+        const serviceStatus = plugin.service && svc ? SERVICE_STATUS[svc.status] || null : null;
+        const awaitingTrust = svc?.status === "awaiting_trust";
+        // T0 内置条目由随包指纹管理，无需显式授权；其余（集市/直装/手动）可撤销
+        const canRevokeTrust = plugin.service && svc && !awaitingTrust && plugin.origin?.catalog !== "builtin";
+        return (
+          <div
+            key={plugin.name}
+            className="cfg-space-row cfg-plugin-row"
+            data-plugin-name={plugin.name}
+            data-plugin-enabled={plugin.enabled ? "true" : "false"}
+            data-awaiting-trust={awaitingTrust ? "true" : "false"}
+          >
+            <div className="cfg-space-icon" aria-hidden="true">🧩</div>
+            <div className="cfg-space-main">
+              <div className="cfg-space-name">
+                <span className="truncate">{plugin.displayName || plugin.name}</span>
+                {plugin.api === "blocknotes" && <span className="cfg-badge">{t("原生")}</span>}
+                {plugin.service && <span className="cfg-badge" title={t("伴生服务：内核拉起的常驻进程，需要本机提供运行时")}>{t("伴生服务")}</span>}
+                <span className={`cfg-badge ${status.tone}`}>{t(status.label)}</span>
+                {serviceStatus && <span className={`cfg-badge ${serviceStatus.tone}`} data-service-status={svc.status}>{t(serviceStatus.label)}</span>}
+              </div>
+              <div className="cfg-space-meta">
+                v{plugin.version || "0.0.0"}{plugin.author ? ` · ${plugin.author}` : ""} · {plugin.name} · {originLabel(plugin)}
+              </div>
+              <div className="cfg-desc">{plugin.description || t("暂无描述")}</div>
+              {/* 能力声明（§3.1）：安装确认/管理页如实展示；一期不是技术边界 */}
+              {Array.isArray(plugin.capabilities) && plugin.capabilities.length > 0 && (
+                <div className="cfg-desc" data-capabilities={plugin.capabilities.join(" ")}>
+                  {t("能力声明")}：{plugin.capabilities.join(", ")}
+                </div>
+              )}
+              {awaitingTrust && (
+                <div className="cfg-trust-hint" data-trust-reason={svc.trustInfo?.reason || "first_run"}>
+                  <strong>{t("后台服务待本机批准")}</strong>
+                  {" · "}{t(TRUST_REASON_TEXT[svc.trustInfo?.reason] || TRUST_REASON_TEXT.first_run)}
+                  {svc.trustInfo?.specSummary ? ` · ${svc.trustInfo.specSummary}` : ""}
+                </div>
+              )}
+              {svc?.status === "error" && svc.lastError && (
+                <div className="cfg-desc">{t("服务错误：{error}", { error: svc.lastError })}</div>
+              )}
+              {loadError && <div className="cfg-desc">{t("加载失败：{error}", { error: loadError })}</div>}
+            </div>
+            <div className="cfg-space-actions">
+              {awaitingTrust && (
+                <button type="button" className="bn-btn primary" data-service-action="approve" onClick={(e) => approveService(plugin, svc, e.currentTarget)}>
+                  {t("查看并批准运行")}
+                </button>
+              )}
+              {canRevokeTrust && (
+                <button type="button" className="bn-btn" data-service-action="revoke" onClick={(e) => revokeService(plugin, e.currentTarget)}>
+                  {t("撤销运行授权")}
+                </button>
+              )}
+              {dock && plugin.enabled && (
+                <button type="button" className="bn-btn" onClick={() => openConfig(plugin)}>
+                  {t("配置")}
+                </button>
+              )}
+              {entry?.state === "update" && (
+                <button type="button" className="bn-btn" disabled={Boolean(busy)} onClick={(e) => install(entry, e.currentTarget)}>
+                  {t("更新")}
+                </button>
+              )}
+              <button type="button" className="bn-btn danger" disabled={Boolean(busy)} onClick={(e) => uninstall(plugin, e.currentTarget)}>
+                {t("卸载")}
+              </button>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={plugin.enabled}
+                aria-label={`${t(plugin.enabled ? "停用" : "启用")} ${plugin.displayName || plugin.name}`}
+                className={`cfg-switch${plugin.enabled ? " on" : ""}`}
+                disabled={Boolean(busy)}
+                onClick={() => togglePlugin(plugin)}
+              />
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+
+  return (
+    <div className="cfg-panel">
+      {/* 视图页签固定在面板顶部（面板内首行），下面的头部行只留说明与动作 */}
+      <div className="cfg-tabs" role="tablist" aria-label={t("插件视图")}>
+        <button type="button" role="tab" aria-selected={view === "installed"} className={view === "installed" ? "active" : ""} onClick={() => setView("installed")}>
+          {t("已安装")}
+          {awaitingTrustCount > 0 && (
+            <span className="cfg-badge warn" style={{ marginLeft: 6 }} data-awaiting-count={awaitingTrustCount}>
+              {t("待批准 {count}", { count: awaitingTrustCount })}
+            </span>
+          )}
+        </button>
+        <button type="button" role="tab" aria-selected={view === "market"} className={view === "market" ? "active" : ""} onClick={() => setView("market")}>
+          {t("市场")}
+        </button>
+      </div>
+
+      <div className="cfg-item">
+        <div className="cfg-meta">
+          <div className="cfg-label">{view === "market" ? t("插件市场") : t("当前空间插件")}</div>
+          <div className="cfg-desc">
+            {view === "market"
+              ? t("安装到当前空间；同一时刻只进行一个安装任务。")
+              : t("管理印记加载的思源插件；启停后立即重载。")}
+            {view === "installed" && plugins ? ` ${t("已启用 {enabled}/{total}", { enabled: enabledCount, total: plugins.length })}` : ""}
+          </div>
+        </div>
+        {view === "installed" && (
+          <div className="cfg-ctrl">
+            <button type="button" className="bn-btn" disabled={Boolean(busy)} onClick={reloadHost}>
+              {busy === "reload" ? t("重载中…") : t("刷新并重载")}
+            </button>
+            <button type="button" className="bn-btn" disabled={Boolean(busy)} onClick={openDirectory}>
+              {t("打开插件目录")}
+            </button>
+          </div>
+        )}
+      </div>
+      {error && (
+        <div className="cfg-form-error" role="alert">
+          {error}
+          <button type="button" className="bn-btn ml-2" onClick={() => load().catch((e) => setError(e.message))}>{t("重试")}</button>
+        </div>
+      )}
+
+      {view === "market" ? marketView : installedView}
+    </div>
+  );
+}
