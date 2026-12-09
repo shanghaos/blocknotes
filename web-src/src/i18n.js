@@ -468,6 +468,7 @@ const EN_MESSAGES = {
   "导入": "Import",
   "点击在画布上定位": "Click to locate on the canvas",
   "调整大纲宽度": "Resize outline",
+  "调整面板宽度": "Resize pane",
   "反链": "Backlinks",
   "方向：{direction}（点击切换）": "Direction: {direction} (click to toggle)",
   "服务": "Service",
