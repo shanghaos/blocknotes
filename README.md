@@ -234,6 +234,34 @@ ES module 入口 + `definePlugin`；八张贡献点注册表、docKinds、信封
   界面是内置插件 `model-center`（设置页页签：提供方卡片、厂商目录预填、模型发现、连通性测试、
   密钥录入走内核渲染的弹窗）；页面内插件经 `ctx.llm.*` 消费「能力」而不是「钥匙」。
   llm 缝被提供方插件接管时，`/api/llm/models` 合并提供方自报清单（`providerModels`）。
+### 决断钩子、无界面插件与内置笔记助手（M5）
+
+设计见 `docs/2026-12-09-blocknotes-ai-native-harness-m4-m6.zh-CN.md` §3.6–§3.8。
+
+- **决断钩子总线**（§3.6）：原生插件清单声明 `hooks: ["tool:before"]`（或
+  `{ event, timeoutMs }`，钳制 500–15000ms）即可在 Agent 执行工具前表态。
+  内核并行问全部运行中的提供方（`POST /hooks/evaluate`），合并三态
+  deny > ask > allow（全部未表态即 abstain，无提供方零请求）；超时/报错视为
+  未表态并计入熔断（连续失败 5 次跳过，恢复运行即重置）。`GET /api/hooks`
+  看提供方与熔断状态、最近 200 条决断审计。钩子 ask 在 auto 模式下仍强制出卡。
+- **{kernel_exe} 与无界面插件**（§3.8）：`service.command` 为 `{kernel_exe}` 时
+  程序取内核可执行文件自身（仅 T0 内置可用）；环境变量 `BLOCKNOTES_KERNEL_EXE`。
+  清单没有 `main` 的原生插件是「无界面插件」：只参与服务、缝与 MCP 聚合，
+  不进 `/api/plugins`，管理页标注「后台插件」。
+- **外部 MCP 服务器**（决策 4 后半）：定义存根数据目录 `.blocknotes-mcp.json`
+  （带令牌，不随同步走），`GET/POST /api/mcp/servers`、`PATCH/DELETE
+  /api/mcp/servers/:id` 管理；拉起与调用在 Agent 侧（stdio 与 Streamable HTTP），
+  显式启用的服务器才接入，工具名 `mcp_<服务器短id>_<工具名>`。
+- **内置笔记助手**（§3.7/§3.8）：`plugin/bundled-plugins/agent/` 是 `agent` 缝的
+  内置提供方——无界面插件，伴生服务就是内核自身（`blocknotes agent-serve`
+  子命令，无需 Node.js）。协议：会话/轮次/审批/事件（SSE 先 snapshot）、
+  权限三模式（ask/acceptEdits/auto）、「Agent 修改前」历史快照（右栏「历史」
+  可回滚整轮修改）、上下文压缩、外部 MCP 接入。聊天面板是内核界面（右栏
+  「助手」、命令面板「打开助手」、块菜单「问助手」）；模型经内核网关，
+  密钥到「模型中心」配置。默认插件清单 +1（老空间按补装规则自动补装）。
+- **上下文贡献**（第十张注册表，experimental）：`ctx.agent.registerContext`
+  给面板贡献上下文（收集而非拦截）；内核自登记「当前文档」与「协作上下文」。
+
 - **伴生服务缓存目录**：`<空间>/.plugin-cache/<插件名>/`，内核拉起服务前创建，经环境变量
   `BLOCKNOTES_CACHE_DIR` 与占位符 `{cache_dir}` 取得；卸载插件时一并删除。不进同步（点前缀）、
   不进快照与迁移（白名单未列入）。约束：缓存不得写进插件目录——信任指纹按插件目录内容算，
@@ -628,8 +656,11 @@ node smoke/smoke_plugin_service.mjs # 114 项：M3/M4 伴生服务端到端—�
                                     #        夹具服务启停与占位符/缓存目录透传、流式反代（SSE 逐块透传、流中建快照
                                     #        不被门禁拒、停用即断、慢 JSON 仍非流式）、engines 门槛、空间切换重启、
                                     #        旧版飞书采集迁移、MCP 工具聚合（清单增减、多提供方路由、停用与内核退出的如实降级）
-node smoke/smoke_llm.mjs            # 41 项：LLM 网关与 llm 缝——双协议夹具上游回放 SSE、事件序列/首增量/工具调用/取消、
-                                    #        非流式与 /api/llm/complete、未配置错误码、掩码兜底、缝提供方替换与停用回落
+node smoke/smoke_llm.mjs            # 54 项：LLM 网关与 llm 缝——双协议夹具上游回放 SSE、事件序列/首增量/工具调用/取消、
+                                    #        非流式与 /api/llm/complete、未配置错误码、掩码兜底、缝提供方替换与停用回落、
+                                    #        真实 Agent 链路（读笔记→写笔记→docs.changed→审批卡 allow→完成）
+node smoke/smoke_agent.mjs          # 29 项：Agent 插件协议——脚本化夹具 Agent 验证会话/轮次/审批/SSE snapshot 语义/取消幂等，
+                                    #        无头 Edge 面板接线与停用回落（§3.7 契约由此守住）
 node smoke/smoke_model_center.mjs   # 15 项：模型中心插件 UI 冒烟——提供方卡片、厂商目录预填、模型发现、连通性测试、
                                     #        密钥弹窗（内核渲染）、停用插件后网关照常可用（无头 Edge）
 ```

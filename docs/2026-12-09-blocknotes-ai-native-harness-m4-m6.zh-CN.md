@@ -772,16 +772,18 @@ M4 → M5 → M6。每项拆成独立可发布的提交，主题行格式 `type(
 | `smoke_llm.mjs` | — | | | |
 | `smoke_model_center.mjs` | — | | | |
 | `smoke_agent.mjs` | — | | | |
-| `smoke_extension_catalog.mjs`、`smoke_search_seam.mjs`、`smoke_plugin_studio.mjs` | — | | | |
-| `smoke_plugin_service.mjs` | 104 | | | |
-| `smoke_native_plugin.mjs` | 35 | | | |
+| `smoke_extension_catalog.mjs`、`smoke_search_seam.mjs`、`smoke_plugin_studio.mjs` | — | | | —（M6） |
+| `smoke_plugin_service.mjs` | 104 | | | 114 |
+| `smoke_native_plugin.mjs` | 35 | | | 43 |
 | `smoke.mjs` | 216 | | | |
 | `smoke_bazaar.mjs` / `smoke_bazaar_ui.mjs` | 110 / 39 | | | |
 | `smoke_webdav.mjs` | 38 | | | |
 | `smoke_plugin_doc_kind.mjs` / `smoke_plugin_block.mjs` / `smoke_host_bare.mjs` | 33 / 27 / 5 | | | |
 | `smoke_siyuan.mjs` / `smoke_database.mjs` | 56 / 27 | | | |
-| feishu-collector 服务单测 | 20 | | | |
-| search-vector 服务单测 | — | | | |
+| feishu-collector 服务单测 | 20 | | | 24 |
+| search-vector 服务单测 | — | | | —（M6） |
+
+> **落地记录（2026-12-09，M5 全部完成）**：5.1–5.7 全绿——`cargo test` 122 通过（M4 后 106 + M5 新增 16）；`smoke_agent` 29（协议冒烟+面板）、`smoke_llm` 54（新增 R12 真实 Agent 链路）、`smoke_native_plugin` 43 回归全绿。提交链：`937cabb`（invoke 抽取）→ hooks 总线 → `{kernel_exe}`/无界面插件 → agent-serve 核心 → 外部 MCP 注册表 → 内置 agent 插件与补装（合并了计划的 5.5 与 5.7 前半，校验与补装在 bazaar.rs 交织）→ agent 声明展示 → 聊天面板与第十张表 → 验收冒烟。偏差：① 循环文件名 `turn.rs` 替代 `loop.rs`（loop 是 Rust 关键字）；② 协议客户端的 SSE 未做 Last-Event-ID 断点续传——重连语义本就是 snapshot 覆盖（§3.7 自身的设计），Last-Event-ID 仅作为事件 id 透传；③ `templates/agent-service/` Node 骨架未做（内置 agent-serve 即参考实现，第三方起步协议文档足够，骨架延后到有第一个第三方需求时）；④ agent 路由初版误用 axum 0.7 的 `:id` 语法导致服务卡 starting，验收冒烟抓到后当场修复；⑤ 集市 agent 条目不能带 service 摘要（目录摘要闭集只认 node/python），内置条目本就不需要。
 
 ### 每期交付后的文档同步
 
