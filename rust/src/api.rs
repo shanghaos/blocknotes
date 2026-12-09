@@ -1398,6 +1398,29 @@ async fn dispatch_api(state: &mut AppState, method: &Method, uri: &Uri, path: &s
         }
     }
 
+    // M5 外部 MCP 服务器注册表（§3.8 决策 4 后半）：内核管理、内核不用——
+    // Agent 进程经回环读同一份定义。定义存点前缀文件，不随同步走。
+    if parts.get(1).map(String::as_str) == Some("mcp") && parts.get(2).map(String::as_str) == Some("servers") {
+        let root = state.root_dir.clone();
+        if parts.len() == 3 && method == Method::GET {
+            return Ok(json_response(StatusCode::OK, crate::mcp_servers::list(&root)));
+        }
+        if parts.len() == 3 && method == Method::POST {
+            let body = json_body(bytes)?;
+            let record = crate::mcp_servers::create(&root, &body)?;
+            return Ok(json_response(StatusCode::CREATED, record));
+        }
+        if parts.len() == 4 && method == Method::PATCH {
+            let body = json_body(bytes)?;
+            let record = crate::mcp_servers::update(&root, &parts[3], &body)?;
+            return Ok(json_response(StatusCode::OK, record));
+        }
+        if parts.len() == 4 && method == Method::DELETE {
+            crate::mcp_servers::remove(&root, &parts[3])?;
+            return Ok(json_response(StatusCode::OK, json!({ "ok": true })));
+        }
+    }
+
     // M5 决断钩子总线（§3.6）：GET 看提供方与熔断/审计，POST 由 Agent 在决断点调用
     if parts.get(1).map(String::as_str) == Some("hooks") {
         if parts.len() == 2 && method == Method::GET {

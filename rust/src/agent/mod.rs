@@ -7,6 +7,7 @@
 //! 模型通道走内核 LLM 网关（§3.3 归一协议）：密钥只存在于内核。
 
 pub mod http;
+pub mod mcp_client;
 pub mod perm;
 pub mod prompt;
 pub mod sessions;
@@ -117,6 +118,7 @@ pub async fn serve() -> crate::Result<()> {
         sessions: sessions.clone(),
         spaces: Arc::new(tokio::sync::Mutex::new(spaces)),
         notes: Arc::new(tokio::sync::Mutex::new(notes)),
+        external: Arc::new(mcp_client::Registry::new(format!("http://127.0.0.1:{}", config.kernel_port))),
     });
     let state = Arc::new(http::HttpState { config: Arc::new(config.clone()), sessions, ctx });
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port)).await?;

@@ -23,6 +23,8 @@ pub struct TurnContext {
     pub sessions: Arc<SessionStore>,
     pub spaces: Arc<AsyncMutex<crate::spaces::SpaceManager>>,
     pub notes: Arc<AsyncMutex<crate::store::NotesStore>>,
+    /// 外部 MCP 服务器（§3.8 决策 4 后半）：按需连接，目录里合并其工具
+    pub external: Arc<super::mcp_client::Registry>,
 }
 
 /// 一轮的模型回复（网关归一后的形态）。
@@ -220,10 +222,12 @@ pub async fn run_turn(
         }
     }
 
-    let catalog = {
+    let mut catalog = {
         let mut spaces = ctx.spaces.lock().await;
         tools::tool_catalog(&spaces).await
     };
+    // 外部 MCP 工具（§3.8）：每轮开跑前刷新索引；未启用/不可达的服务器静默缺席
+    catalog.extend(ctx.external.refresh().await);
     let mut usage_total = (0u64, 0u64);
     let mut snapshot_done_docs: HashSet<String> = HashSet::new();
     let mut changed_docs: HashSet<String> = HashSet::new();
@@ -488,6 +492,17 @@ async fn execute_one(
             } else {
                 let error = answer.get("error").and_then(Value::as_str).unwrap_or("用户未回答").to_string();
                 ToolOutcome { ok: false, content: format!("用户未回答：{error}"), summary: "提问未回答".to_string(), docs: vec![], decided_by }
+            }
+        }
+        other if ctx.external.is_external(other).await => {
+            let result = ctx.external.call(other, args).await;
+            match result {
+                Ok(value) => {
+                    let content = value.get("content").cloned().unwrap_or_else(|| value.clone());
+                    let ok = value.get("isError").and_then(Value::as_bool) != Some(true);
+                    ToolOutcome { ok, content: tools::govern_output(&content), summary: if ok { "完成".to_string() } else { "外部工具报错".to_string() }, docs: vec![], decided_by }
+                }
+                Err(error) => ToolOutcome { ok: false, content: error.clone(), summary: error, docs: vec![], decided_by },
             }
         }
         other => {

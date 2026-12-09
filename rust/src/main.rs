@@ -11,6 +11,7 @@ mod llm;
 mod lock;
 mod markdown;
 mod mcp;
+mod mcp_servers;
 mod plugin_docs;
 mod s3;
 mod seams;
