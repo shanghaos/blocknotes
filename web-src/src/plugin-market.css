@@ -49,3 +49,8 @@
 .cfg-plugin-row[data-awaiting-trust="true"] { background: var(--accent-soft); }
 .cfg-trust-hint { color: var(--warn); font-size: 12px; line-height: 1.6; }
 .cfg-trust-hint strong { font-weight: 600; }
+
+/* 能力提供方（M4 §3.2）：每个缝一行——缝名、生效徽标、下拉切换 */
+.cfg-seams-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.cfg-seams-name { min-width: 56px; font-size: 13px; color: var(--dim, #666); }
+.cfg-seams-select { max-width: 300px; flex: 0 1 300px; }

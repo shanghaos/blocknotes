@@ -46,6 +46,25 @@ const TRUST_REASON_TEXT = {
   bundled_modified: "内置服务文件已被修改",
 };
 
+// 能力缝（M4 §3.2）：缝名 → 标签；provides 声明 → 审批界面的一行说明。
+// 人话口径与设计文档一致：如实说明提供方将经手什么。
+const SEAM_LABELS = { llm: "模型", agent: "Agent", search: "检索" };
+const PROVIDES_TEXT = {
+  llm: "提供模型能力：经手全部模型请求",
+  search: "提供检索能力：经手全部搜索词",
+  agent: "将作为 Agent 运行，可读取全部笔记与对话",
+};
+
+// provides 条目兼容字符串与 { seam, priority } 两种形态（目录 raw 与清单同形）
+function providesLines(list, t) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((item) => (typeof item === "string" ? item : item?.seam))
+    .map((seam) => PROVIDES_TEXT[seam])
+    .filter(Boolean)
+    .map((text) => t(text));
+}
+
 function serviceRuntimeLabel(service) {
   if (!service || typeof service !== "object") return "";
   return `${service.runtime || ""}${service.minRuntimeVersion ? ` ≥${service.minRuntimeVersion}` : ""}`;
@@ -100,6 +119,8 @@ export function PluginsTab({ app }) {
   // 市场源：官方（默认）+ 保存的自定义源；GET/PUT /api/bazaar/source
   const [sourceInfo, setSourceInfo] = useState(null);
   const [sourceDraft, setSourceDraft] = useState({ label: "", url: "" });
+  // 能力缝状态（GET /api/seams）：与伴生服务轮询同拍，候选运行态随之刷新
+  const [seams, setSeams] = useState(null);
   const seenActive = useRef(new Set());
 
   const loadServices = async () => {
@@ -108,6 +129,15 @@ export function PluginsTab({ app }) {
       setServices(Array.isArray(data?.services) ? data.services : []);
     } catch {
       setServices([]);
+    }
+  };
+
+  const loadSeams = async () => {
+    try {
+      const data = await api("GET", "/api/seams");
+      setSeams(data?.seams && typeof data.seams === "object" ? data.seams : null);
+    } catch {
+      setSeams(null);
     }
   };
 
@@ -121,6 +151,7 @@ export function PluginsTab({ app }) {
     const [data] = await Promise.all([
       api("GET", "/api/siyuan/plugins"),
       loadServices(),
+      loadSeams(),
     ]);
     const list = Array.isArray(data?.plugins) ? data.plugins : [];
     setPlugins(list);
@@ -147,11 +178,26 @@ export function PluginsTab({ app }) {
   }, []);
 
   // 伴生服务状态在内核侧异步变化（拉起/冻结/重启），轻量轮询保持已安装页及时反映；
-  // 批准/撤销等显式动作另有即时回读（setServices）。
+  // 批准/撤销等显式动作另有即时回读（setServices）。能力缝的候选运行态同拍刷新。
   useEffect(() => {
-    const timer = setInterval(() => void loadServices(), 5000);
+    const timer = setInterval(() => {
+      void loadServices();
+      void loadSeams();
+    }, 5000);
     return () => clearInterval(timer);
   }, []);
+
+  // 切换某缝的提供方（PUT /api/seams/:seam）：回读单缝状态就地更新，失败则整表重拉
+  const setSeamProvider = async (seam, provider) => {
+    try {
+      const status = await api("PUT", `/api/seams/${encodeURIComponent(seam)}`, { provider });
+      if (status?.seam) setSeams((prev) => ({ ...(prev || {}), [status.seam]: status }));
+      toast(t("能力提供方已切换"));
+    } catch (e) {
+      toast(e.message, "error");
+      void loadSeams();
+    }
+  };
 
   useEffect(() => {
     if (view === "market") {
@@ -346,6 +392,7 @@ export function PluginsTab({ app }) {
           t("后台服务：{summary}", { summary: `${entry.service.runtime} ${entry.service.entry || ""}`.trim() }),
           entry.service.minRuntimeVersion ? t("需要本机运行时：{runtime} ≥ {version}", { runtime: entry.service.runtime, version: entry.service.minRuntimeVersion }) : "",
           entry.service.mcpTools ? t("将注册 MCP 工具（可被 AI 助手调用）") : "",
+          ...providesLines(entry.provides, t),
           t("作者：{author}", { author: entry.author || "—" }),
           entry.repo ? t("仓库：{repo}", { repo: entry.repo }) : "",
           entry.sha256 ? t("SHA-256：按目录登记值校验") : "",
@@ -397,6 +444,7 @@ export function PluginsTab({ app }) {
       details: [
         t("将运行：{summary}", { summary: svc?.trustInfo?.specSummary || info.summary || "?" }),
         Array.isArray(plugin.capabilities) && plugin.capabilities.length > 0 ? t("能力声明：{caps}", { caps: plugin.capabilities.join(", ") }) : "",
+        ...providesLines(svc?.trustInfo?.provides, t),
         origin.pinned === false ? t("来源未校验哈希（仓库直装），请格外确认来源可信") : "",
         t("指纹：{fp}", { fp: fingerprint.replace(/^sha256:/, "").slice(0, 12) }),
         t("目录内容变动后服务会再次冻结，需要重新批准。"),
@@ -501,6 +549,15 @@ export function PluginsTab({ app }) {
 
   const serviceByName = new Map(services.map((svc) => [svc.name, svc]));
   const awaitingTrustCount = services.filter((svc) => svc.status === "awaiting_trust").length;
+
+  // 能力提供方（M4 §3.2）：每缝一行——当前生效者、下拉切换；候选运行态来自 5 秒轮询
+  const seamEntries = seams ? Object.values(seams) : [];
+  const pluginName = (name) => (plugins || []).find((item) => item.name === name)?.displayName || name;
+  const providerLabel = (seam) => {
+    if (!seam.provider) return t("无提供方");
+    if (seam.provider === "builtin") return t("内置缺省");
+    return pluginName(seam.provider);
+  };
 
   const activeJob = jobs.find((job) => job.active && job.kind !== "refresh") || jobs.find((job) => job.active) || null;
   const refreshing = jobs.some((job) => job.active && job.kind === "refresh");
@@ -696,6 +753,38 @@ export function PluginsTab({ app }) {
 
   const installedView = (
     <>
+      {seams && (
+        <div className="cfg-item" data-seams="">
+          <div className="cfg-meta">
+            <div className="cfg-label">{t("能力提供方")}</div>
+            <div className="cfg-desc">{t("内核消费的能力由声明 provides 的伴生服务提供；提供方停用即回落内置，进行中的请求不中断。")}</div>
+          </div>
+          {seamEntries.map((seam) => (
+            <div key={seam.seam} className="cfg-seams-row" data-seam={seam.seam} data-provider={seam.provider}>
+              <span className="cfg-seams-name">{t(SEAM_LABELS[seam.seam] || seam.seam)}</span>
+              <span className={`cfg-badge ${!seam.provider ? "warn" : seam.provider === "builtin" ? "" : "ok"}`}>{providerLabel(seam)}</span>
+              <select
+                className="cfg-input cfg-seams-select"
+                value={seam.override || seam.provider || ""}
+                aria-label={t("{seam} 缝的提供方", { seam: t(SEAM_LABELS[seam.seam] || seam.seam) })}
+                onChange={(e) => void setSeamProvider(seam.seam, e.target.value)}
+              >
+                {!seam.provider && <option value="" disabled>{t("无提供方")}</option>}
+                {(seam.builtinAvailable || seam.override === "builtin") && <option value="builtin">{t("内置缺省")}</option>}
+                {(seam.candidates || []).map((candidate) => {
+                  const suffix = candidate.status === "running" ? "" : `（${t(SERVICE_STATUS[candidate.status]?.label || candidate.status)}）`;
+                  return <option key={candidate.name} value={candidate.name}>{pluginName(candidate.name)}{suffix}</option>;
+                })}
+                {/* 覆盖指向的插件不在候选里（如清单后来失效）时保留显示，别让下拉悄悄跳值 */}
+                {seam.override && seam.override !== "builtin" && !(seam.candidates || []).some((candidate) => candidate.name === seam.override) && (
+                  <option value={seam.override}>{pluginName(seam.override)}</option>
+                )}
+              </select>
+              {seam.overrideIssue && <div className="cfg-desc" data-override-issue="">{seam.overrideIssue}</div>}
+            </div>
+          ))}
+        </div>
+      )}
       {plugins === null ? (
         <div className="cfg-empty">{t("正在加载插件…")}</div>
       ) : plugins.length === 0 ? (
@@ -740,6 +829,15 @@ export function PluginsTab({ app }) {
                 <div className="cfg-desc" data-capabilities={plugin.capabilities.join(" ")}>
                   {t("能力声明")}：{plugin.capabilities.join(", ")}
                 </div>
+              )}
+              {/* 能力缝声明（M4 §3.2）：合法条目展示参与的缝；本地手工放入的非法声明给原因 */}
+              {Array.isArray(plugin.provides) && plugin.provides.length > 0 && (
+                <div className="cfg-desc" data-provides={plugin.provides.map((item) => item?.seam || item).join(" ")}>
+                  {t("提供能力")}：{plugin.provides.map((item) => t(SEAM_LABELS[item?.seam || item] || (item?.seam || item))).join(", ")}
+                </div>
+              )}
+              {plugin.providesIssue && (
+                <div className="cfg-desc" data-provides-issue="">{t("能力缝声明有问题：{issue}", { issue: plugin.providesIssue })}</div>
               )}
               {awaitingTrust && (
                 <div className="cfg-trust-hint" data-trust-reason={svc.trustInfo?.reason || "first_run"}>
