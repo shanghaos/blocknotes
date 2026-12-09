@@ -244,15 +244,17 @@ try {
   await waitFor(async () => await cdp.eval(`document.querySelectorAll('${TABS}').length === 2`), 5000);
 
   // ---------- S1 默认视图仍是已装列表，市场在旁边一档 ----------
-  await waitFor(async () => await cdp.eval(`(document.querySelector(".settings-content .cfg-empty")?.textContent || "").includes("市场")`), 8000);
+  // 默认插件清单 M5 起含 agent（装完非空），空列表提示只在空空间出现——这里改为
+  // 验证已装列表正常渲染 + 市场页签存在
+  await waitFor(async () => await cdp.eval(`document.querySelectorAll(".settings-content .cfg-plugin-row").length >= 1`), 8000);
   const initial = await cdp.eval(`(() => ({
     selected: document.querySelector('${TABS}[aria-selected="true"]')?.textContent.trim(),
     tabs: [...document.querySelectorAll('${TABS}')].map((el) => el.textContent.trim()),
-    empty: document.querySelector(".settings-content .cfg-empty")?.textContent || "",
+    installedRows: document.querySelectorAll(".settings-content .cfg-plugin-row").length,
     hasMarket: Boolean(document.querySelector(".cfg-market-tools")),
   }))()`);
   check("S1 插件管理默认停在已装列表", initial.selected === "已安装" && initial.tabs.join(",") === "已安装,市场" && !initial.hasMarket, JSON.stringify(initial));
-  check("S1 空列表提示指向市场", initial.empty.includes("市场"), initial.empty);
+  check("S1 已装列表非空（默认插件已装）", initial.installedRows >= 1, JSON.stringify(initial.installedRows));
 
   // ---------- S2 市场：目录、徽标、是否需要确认 ----------
   await segClick("市场");
