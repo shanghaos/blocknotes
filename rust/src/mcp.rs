@@ -123,6 +123,51 @@ pub async fn run(data_dir: PathBuf) -> crate::Result<()> {
     Ok(())
 }
 
+/// 笔记工具统一入口（M5 §3.8）：stdio MCP 与 Agent 循环共用一份路由——
+/// 切空间检测（必要时重开 store）、聚合工具经内核反代、写工具过跨进程写锁。
+/// 「聚合调用不持跨进程写锁」的既有纪律在这里实现，两条路径行为一致。
+pub async fn invoke(spaces: &mut SpaceManager, store: &mut NotesStore, name: &str, args: &Value) -> Result<Value, AppError> {
+    spaces.refresh()?;
+    let next = spaces.get_active()?;
+    let current = store.data_dir.clone();
+    if next["id"].as_str() != Some(store.data_dir.file_name().and_then(|v| v.to_str()).unwrap_or("")) {
+        let path = spaces.path_of(next["id"].as_str().unwrap())?;
+        if path != current {
+            // 切到新空间时的挂载（含旧 JSON 迁移）在该空间的写锁内执行，避免与另一进程同时迁移
+            let target = path.clone();
+            *store = with_startup_lock(&path, || NotesStore::new(target, false)).await?;
+        }
+    }
+    // 伴生服务聚合工具（§3.8 冲突二）：带「插件名__」前缀且该插件服务在运行。
+    // 刻意不走跨进程写锁——服务可能回调内核 REST 写数据，这里持锁会同名锁
+    // 自我死锁；一致性由服务自己的内核调用（各自持锁）保证，空间切换时服务
+    // 被停、调用如实报错。
+    let mut service_route = None;
+    if name.contains("__") {
+        if let Some(kernel) = kernel_base(spaces) {
+            let candidates = mcp_service_names(&kernel).await;
+            if let Some(plugin) = candidates.into_iter().find(|candidate| name.starts_with(&format!("{candidate}__"))) {
+                let original = name[plugin.len() + 2..].to_string();
+                service_route = Some((kernel, plugin, original));
+            }
+        }
+    }
+    let write_lock = crate::lock::WorkspaceLock::new(&store.data_dir);
+    if let Some((kernel, plugin, original)) = service_route {
+        return call_service_tool(&kernel, &plugin, &original, args).await;
+    }
+    if name.contains("__") {
+        return Err(AppError::new("SERVICE_UNAVAILABLE", format!("工具 {name} 没有正在运行的伴生服务提供（内核未运行、插件未启用或 engines 不满足）")));
+    }
+    if tool_is_read_only(name) {
+        return call_tool(store, name, args).await;
+    }
+    match write_lock.acquire() {
+        Ok(_guard) => call_tool(store, name, args).await,
+        Err(error) => Err(error),
+    }
+}
+
 async fn dispatch(spaces: &mut SpaceManager, store: &mut NotesStore, message: &Value) -> Result<Value, AppError> {
     match message.get("method").and_then(Value::as_str).unwrap_or("") {
         "initialize" => Ok(json!({
@@ -160,47 +205,11 @@ async fn dispatch(spaces: &mut SpaceManager, store: &mut NotesStore, message: &V
             Ok(json!({ "tools": tools }))
         }
         "tools/call" => {
-            spaces.refresh()?;
-            let next = spaces.get_active()?;
-            let current = store.data_dir.clone();
-            if next["id"].as_str() != Some(store.data_dir.file_name().and_then(|v| v.to_str()).unwrap_or("")) {
-                let path = spaces.path_of(next["id"].as_str().unwrap())?;
-                if path != current {
-                    // 切到新空间时的挂载（含旧 JSON 迁移）在该空间的写锁内执行，避免与另一进程同时迁移
-                    let target = path.clone();
-                    *store = with_startup_lock(&path, || NotesStore::new(target, false)).await?;
-                }
-            }
+            // 路由逻辑在 invoke（M5 §3.8 抽取）：切空间检测、聚合工具经内核、写锁——
+            // stdio 与 Agent 循环共用同一入口
             let name = message["params"].get("name").and_then(Value::as_str).unwrap_or("");
             let args = message["params"].get("arguments").cloned().unwrap_or(json!({}));
-            // 伴生服务聚合工具（§3.8 冲突二）：带「插件名__」前缀且该插件服务在运行。
-            // 刻意不走跨进程写锁——服务可能回调内核 REST 写数据，这里持锁会同名锁
-            // 自我死锁；一致性由服务自己的内核调用（各自持锁）保证，空间切换时服务
-            // 被停、调用如实报错。
-            let mut service_route = None;
-            if name.contains("__") {
-                if let Some(kernel) = kernel_base(spaces) {
-                    let candidates = mcp_service_names(&kernel).await;
-                    if let Some(plugin) = candidates.into_iter().find(|candidate| name.starts_with(&format!("{candidate}__"))) {
-                        let original = name[plugin.len() + 2..].to_string();
-                        service_route = Some((kernel, plugin, original));
-                    }
-                }
-            }
-            let write_lock = crate::lock::WorkspaceLock::new(&store.data_dir);
-            let outcome = if let Some((kernel, plugin, original)) = service_route {
-                call_service_tool(&kernel, &plugin, &original, &args).await
-            } else if name.contains("__") {
-                Err(AppError::new("SERVICE_UNAVAILABLE", format!("工具 {name} 没有正在运行的伴生服务提供（内核未运行、插件未启用或 engines 不满足）")))
-            } else if tool_is_read_only(name) {
-                call_tool(store, name, &args).await
-            } else {
-                match write_lock.acquire() {
-                    Ok(_guard) => call_tool(store, name, &args).await,
-                    Err(error) => Err(error),
-                }
-            };
-            match outcome {
+            match invoke(spaces, store, name, &args).await {
                 Ok(result) => Ok(json!({ "content": [{ "type": "text", "text": merge_json(json!({ "ok": true }), result).to_string() }] })),
                 Err(error) => Ok(json!({ "content": [{ "type": "text", "text": json!({ "ok": false, "error": { "code": error.code, "message": error.message, "currentVersion": error.current_version } }).to_string() }], "isError": true })),
             }
@@ -217,7 +226,8 @@ fn merge_json(base: Value, other: Value) -> Value {
 }
 
 /// 与 tool_defs 的 annotations.readOnlyHint 一致；写工具需过跨进程写锁。
-fn tool_is_read_only(name: &str) -> bool {
+/// pub（M5 §3.8）：Agent 循环按它决定「同轮只读并行、写工具串行」。
+pub fn tool_is_read_only(name: &str) -> bool {
     matches!(name, "notes_list_notebooks" | "notes_list_docs" | "notes_read_doc" | "notes_get_block" | "notes_search" | "notes_whiteboard_inspect" | "notes_database_inspect" | "notes_database_query" | "notes_plugin_doc_read" | "notes_backlinks" | "notes_export_markdown" | "notes_agent_context")
 }
 
@@ -333,7 +343,9 @@ fn tool(name: &str, description: &str, input: Value, read_only: bool, destructiv
     json!({ "name": name, "description": description, "inputSchema": input, "annotations": { "readOnlyHint": read_only, "destructiveHint": destructive, "idempotentHint": read_only } })
 }
 
-fn tool_defs() -> Vec<Value> {
+/// 内置笔记工具定义（M5 §3.8 起 pub）：Agent 的工具目录直接复用，
+/// 聚合的伴生服务工具由调用方按需追加。
+pub fn tool_defs() -> Vec<Value> {
     vec![
         tool("notes_list_notebooks", "列出全部笔记本 / List all notebooks", json!({ "type": "object", "properties": {} }), true, false),
         tool("notes_list_docs", "列出文档清单 / List documents", json!({ "type": "object", "properties": { "notebookId": { "type": "string" }, "tree": { "type": "boolean" } } }), true, false),
@@ -371,6 +383,37 @@ fn tool_defs() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // invoke 与 stdio tools/call 行为一致（M5 §3.8）：同一入口——读工具直执、
+    // 写工具走锁、未知工具报错、聚合工具在内核未运行时如实报 SERVICE_UNAVAILABLE。
+    #[tokio::test]
+    async fn invoke_matches_stdio_path() {
+        let dir = std::env::temp_dir().join(format!("bn-mcp-invoke-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut spaces = SpaceManager::new(&dir).unwrap();
+        let active_id = spaces.get_active().unwrap()["id"].as_str().unwrap().to_string();
+        let seed = active_id == "default" && spaces.created_registry;
+        let mut store = NotesStore::new(spaces.path_of(&active_id).unwrap(), seed).unwrap();
+
+        // 读工具直执
+        let notebooks = invoke(&mut spaces, &mut store, "notes_list_notebooks", &json!({})).await.unwrap();
+        let notebook_id = notebooks["notebooks"].as_array().and_then(|list| list.first())
+            .and_then(|nb| nb["id"].as_str()).expect("种子笔记本存在").to_string();
+        // 写工具走锁（返回 docId）；随后乐观锁错误如实透出
+        let created = invoke(&mut spaces, &mut store, "notes_create_doc",
+            &json!({ "notebookId": notebook_id, "title": "invoke 一致性" })).await.unwrap();
+        let doc_id = created["docId"].as_str().expect("docId").to_string();
+        let error = invoke(&mut spaces, &mut store, "notes_update_block",
+            &json!({ "docId": doc_id, "expectedVersion": 999, "blockId": "nope", "patch": {} })).await.unwrap_err();
+        assert_eq!(error.code, "VERSION_CONFLICT");
+        // 未知工具
+        assert_eq!(invoke(&mut spaces, &mut store, "notes_nope", &json!({})).await.unwrap_err().code, "INVALID_INPUT");
+        // 聚合工具：无内核 → SERVICE_UNAVAILABLE
+        assert_eq!(invoke(&mut spaces, &mut store, "ghost__x", &json!({})).await.unwrap_err().code, "SERVICE_UNAVAILABLE");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn aggregate_tool_validates_names_and_read_only() {
