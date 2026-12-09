@@ -1,6 +1,7 @@
-// 印记 M3 伴生服务端到端冒烟（设计 §3.8 + 2026-12-08 信任模型）：API 级 + 无头浏览器。
+// 印记 M3 伴生服务端到端冒烟（设计 §3.8 + 2026-12-08 信任模型 + M4 §3.4 流式反代）：API 级 + 无头浏览器。
 // 覆盖：内置 feishu-collector 插件服务随启动拉起（T0 随包指纹放行）、反代配置读写、
 // 夹具服务的启停与占位符/环境变量透传（T2 手动放入 → 本机批准闭环）、
+// 流式反代（SSE 逐块透传、流中建快照不被门禁拒、停用即断、慢 JSON 仍非流式）、
 // 内置服务文件篡改 → 冻结 awaiting_trust → 反代 503 SERVICE_UNTRUSTED → 恢复放行、
 // T1 签名集市脚本型 service（approveService 高危确认 → 当场授信装完即运行；未确认更新冻结）、
 // T2 仓库直装冻结（错指纹 409 FINGERPRINT_CHANGED → 批准后运行）、卸载撤销账本、
@@ -285,6 +286,23 @@ const server = createServer((req, res) => {
   });
   if (req.url === "/mcp/tools") return json(200, { tools: [{ name: "echo_info", description: "echo kernel port", inputSchema: { type: "object" }, readOnly: true }] });
   if (req.url === "/mcp/call" && req.method === "POST") return json(200, { echo: true, kernelPort: process.env.BLOCKNOTES_KERNEL_PORT || "" });
+  if (req.url.startsWith("/stream/ticks")) {
+    // M4 §3.4 流式反代验收：每 100 毫秒一条 SSE，共 30 条
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+    let i = 0;
+    const timer = setInterval(() => {
+      i += 1;
+      res.write("data: " + JSON.stringify({ i }) + "\\n\\n");
+      if (i >= 30) { clearInterval(timer); res.end(); }
+    }, 100);
+    res.on("close", () => clearInterval(timer));
+    return;
+  }
+  if (req.url.startsWith("/slow-json")) {
+    // 慢 JSON：2 秒后整体返回，验证非流式语义不受流式路径影响
+    setTimeout(() => json(200, { slow: true }), 2000);
+    return;
+  }
   json(404, {});
 });
 server.listen(port, "127.0.0.1");
@@ -316,6 +334,73 @@ server.listen(port, "127.0.0.1");
   check("环境变量透传 kernel_port", result.data?.kernelPort === String(kernelPort));
   check("环境变量透传 plugin_dir/plugin_name/kernel_pid", result.data?.pluginDir === fixtureDir && result.data?.pluginName === "svc-fixture" && Number(result.data?.kernelPid) > 0);
   // 占位符参数也到位：服务能起来本身就证明 {port}/{plugin_dir} 渲染正确（声明式形态内核拼装命令行）
+
+  // ---------- 2a. 流式反代（M4 §3.4）：SSE 逐块透传、门禁豁免、停用即断 ----------
+  // 读 /stream/ticks：首条事件时间、逐帧累积；30 条（每 100ms 一条）约 3 秒
+  const ticksReader = async () => {
+    const state = { contentType: "", firstAt: -1, events: [], ended: false, error: "" };
+    const startedAt = Date.now();
+    const res = await fetch(`http://127.0.0.1:${kernelPort}/api/plugins/svc-fixture/api/stream/ticks`);
+    state.contentType = res.headers.get("content-type") || "";
+    const finish = (async () => {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (value?.length && state.firstAt < 0) state.firstAt = Date.now() - startedAt;
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let at;
+          while ((at = buffer.indexOf("\n\n")) >= 0) {
+            const frame = buffer.slice(0, at);
+            buffer = buffer.slice(at + 2);
+            const line = frame.split("\n").find((item) => item.startsWith("data: "));
+            if (line) state.events.push(JSON.parse(line.slice(6)).i);
+          }
+        }
+        state.ended = true;
+      } catch (e) {
+        state.error = String(e?.message || e);
+      }
+    })();
+    return { state, finish };
+  };
+
+  // ①②③ 一条流跑完：首条事件 1 秒内到达（不是 30 条到齐才返回）、流进行中建快照不被拒、按序到齐
+  const streamA = await ticksReader();
+  check("流式响应头 text/event-stream", streamA.state.contentType.startsWith("text/event-stream"), streamA.state.contentType);
+  await waitFor(() => streamA.state.firstAt >= 0, 2000, 20);
+  check("① 首条事件 1 秒内到达（逐块透传）", streamA.state.firstAt >= 0 && streamA.state.firstAt < 1000, `${streamA.state.firstAt}ms`);
+  const snap = await http(kernelPort, "POST", "/api/snapshots", {});
+  check("③ 流进行中建快照不被 SNAPSHOT_BUSY 拒（反代豁免在途门禁）", snap.status < 300 && snap.data?.error?.code !== "SNAPSHOT_BUSY", JSON.stringify(snap.data?.error || {}));
+  await streamA.finish;
+  check("② 30 条按序到达", streamA.state.events.length === 30 && streamA.state.events.every((value, index) => value === index + 1), JSON.stringify(streamA.state.events));
+
+  // ④ 流进行中停用插件：服务进程退出 → 流随之结束（到不了 30 条）
+  const streamB = await ticksReader();
+  await waitFor(() => streamB.state.firstAt >= 0, 2000, 20);
+  await http(kernelPort, "PATCH", "/api/siyuan/plugins/svc-fixture", { enabled: false });
+  check("停用后服务进程退出", await waitFor(async () => {
+    const { data } = await http(kernelPort, "GET", "/api/services");
+    const svc = (data?.services || []).find((s) => s.name === "svc-fixture");
+    return svc && svc.running === false;
+  }));
+  await Promise.race([streamB.finish, sleep(8000)]);
+  check("④ 流进行中停用插件，流结束", streamB.state.events.length < 30 && (streamB.state.ended || streamB.state.error), `events=${streamB.state.events.length} ended=${streamB.state.ended} error=${streamB.state.error}`);
+  // 重新拉起：后续段落（T1 集市、MCP 聚合）还依赖夹具运行
+  await http(kernelPort, "PATCH", "/api/siyuan/plugins/svc-fixture", { enabled: true });
+  check("夹具服务恢复运行", await waitFor(async () => {
+    const { data } = await http(kernelPort, "GET", "/api/services");
+    return (data?.services || []).some((svc) => svc.name === "svc-fixture" && svc.status === "running");
+  }));
+
+  // ⑤ 慢 JSON（2 秒后整体返回）仍走非流式语义：响应头 30 秒内到达、整体读完
+  const slowStarted = Date.now();
+  result = await http(kernelPort, "GET", "/api/plugins/svc-fixture/api/slow-json");
+  const slowMs = Date.now() - slowStarted;
+  check("⑤ 慢接口整体返回 JSON（非流式语义不变）", result.status === 200 && result.data?.slow === true && slowMs >= 1800, `status=${result.status} ms=${slowMs} body=${JSON.stringify(result.data)}`);
 
   // ---------- 2b. T1 签名集市：approveService 高危确认 → 当场授信；未确认更新冻结 ----------
   const installT1 = await http(kernelPort, "POST", "/api/bazaar/install", { name: "svc-t1", approveService: true });
