@@ -1,0 +1,43 @@
+{
+  "name": "agent",
+  "displayName": {
+    "default": "Agent",
+    "zh_CN": "笔记助手",
+    "en_US": "Agent"
+  },
+  "description": {
+    "default": "Built-in agent for the notes: model + tools loop with permissions, approvals and decision hooks, running as a headless companion service (blocknotes agent-serve).",
+    "zh_CN": "内置笔记助手：模型与工具循环（权限、审批、决断钩子），以无界面伴生服务运行（blocknotes agent-serve 子命令，无需 Node.js）。",
+    "en_US": "Built-in agent for the notes: model + tools loop with permissions, approvals and decision hooks, running as a headless companion service (blocknotes agent-serve)."
+  },
+  "version": "0.1.0",
+  "author": "blocknotes",
+  "api": "blocknotes",
+  "engines": {
+    "blocknotes": ">=0.4.0"
+  },
+  "capabilities": [
+    "notes:read",
+    "notes:write",
+    "llm",
+    "storage",
+    "net"
+  ],
+  "service": {
+    "command": "{kernel_exe}",
+    "args": ["agent-serve", "--port", "{port}", "--kernel-port", "{kernel_port}", "--kernel-pid", "{kernel_pid}", "--data", "{data_dir}", "--plugin-dir", "{plugin_dir}"],
+    "health": "/health",
+    "readyTimeoutMs": 15000
+  },
+  "provides": ["agent"],
+  "agent": {
+    "protocol": 1,
+    "ui": "builtin"
+  },
+  "frontends": [
+    "all"
+  ],
+  "backends": [
+    "all"
+  ]
+}

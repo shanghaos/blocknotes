@@ -220,6 +220,39 @@
         "type": "local",
         "path": "plugin/bundled-plugins/model-center"
       }
+    },
+    {
+      "name": "agent",
+      "displayName": {
+        "default": "Agent",
+        "zh_CN": "笔记助手",
+        "en_US": "Agent"
+      },
+      "description": {
+        "default": "Built-in agent for the notes: model + tools loop with permissions, approvals and decision hooks, running as a headless companion service (blocknotes agent-serve).",
+        "zh_CN": "内置笔记助手：模型与工具循环（权限、审批、决断钩子），以无界面伴生服务运行（blocknotes agent-serve 子命令，无需 Node.js）。"
+      },
+      "version": "0.1.0",
+      "author": "blocknotes",
+      "category": "官方",
+      "keywords": [
+        "agent",
+        "助手",
+        "ai"
+      ],
+      "compat": "verified",
+      "package": {
+        "type": "local",
+        "path": "plugin/bundled-plugins/agent"
+      },
+      "service": {
+        "runtime": "binary",
+        "entry": "blocknotes.exe",
+        "mcpTools": false
+      },
+      "provides": [
+        "agent"
+      ]
     }
   ]
 }

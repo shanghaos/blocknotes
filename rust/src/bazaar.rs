@@ -66,7 +66,7 @@ pub const STAGING_DIR: &str = ".bazaar-staging";
 pub const MARKER_FILE: &str = "blocknotes-market.json";
 /// 空间插件目录内的默认安装标记：首次挂载装好指定内置包后写入，之后不再自动补装。
 const DEFAULT_PLUGINS_MARKER: &str = ".blocknotes-default-plugins.json";
-const DEFAULT_PLUGIN_NAMES: [&str; 6] = ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center"];
+const DEFAULT_PLUGIN_NAMES: [&str; 7] = ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent"];
 const REMOTE_TTL_MS: i64 = 6 * 3600 * 1000;
 const REMOTE_STALE_MS: i64 = 24 * 3600 * 1000;
 const REFRESH_RETRY_MS: i64 = 5 * 60 * 1000;
@@ -288,6 +288,8 @@ pub struct Entry {
     pub provides: Option<Vec<CatalogProvides>>,
     /// 条目声明的 hooks 摘要；未声明为 None（M5 §3.6）。
     pub hooks: Option<Vec<CatalogHooks>>,
+    /// 条目声明的 agent 摘要；未声明为 None（M5 §3.7）。
+    pub agent: Option<CatalogAgent>,
     /// 除 package 外的原始字段（展示用，含 displayName / description / author / compat 等）。
     pub raw: Value,
 }
@@ -370,6 +372,40 @@ fn parse_catalog_provides(item: &Value, name: &str) -> Result<Option<Vec<Catalog
     Ok(Some(entries))
 }
 
+/// 目录条目的 agent 声明摘要（M5 §3.7）：非内置条目登记了就必须与包内一致。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogAgent {
+    pub protocol: i64,
+    pub ui: String,
+}
+
+/// 解析清单的 `agent` 字段（M5 §3.7）：`{ protocol, ui }`。protocol 必须是内核
+/// 认的整数版本；ui 取 "builtin"（缺省，无界面插件，内核按协议提供聊天面板）或
+/// "custom"（插件自带 main）。带 agent 必须同时 provides 含 agent。
+pub fn parse_agent_decl(manifest: &Value) -> Result<Option<CatalogAgent>, AppError> {
+    let Some(raw) = manifest.get("agent").filter(|value| !value.is_null()) else { return Ok(None) };
+    let object = raw.as_object().ok_or_else(|| AppError::new("BAZAAR_PACKAGE", "agent 必须是对象 { protocol, ui? }"))?;
+    let protocol = raw.get("protocol").and_then(Value::as_i64)
+        .ok_or_else(|| AppError::new("BAZAAR_PACKAGE", "agent.protocol 必须是整数（内核只认它实现的版本）"))?;
+    if protocol < 1 || protocol > 99 {
+        return Err(AppError::new("BAZAAR_PACKAGE", "agent.protocol 必须是 1-99 的整数"));
+    }
+    let ui = raw.get("ui").and_then(Value::as_str).unwrap_or("builtin").to_string();
+    if !["builtin", "custom"].contains(&ui.as_str()) {
+        return Err(AppError::new("BAZAAR_PACKAGE", "agent.ui 只能是 builtin（缺省）或 custom"));
+    }
+    // 带 agent 必须同时 provides 含 agent（§3.7）；且必须是原生方言
+    if manifest.get("api").and_then(Value::as_str) != Some("blocknotes") {
+        return Err(AppError::new("BAZAAR_PACKAGE", "声明 agent 的插件必须是原生方言（api=blocknotes）"));
+    }
+    let provides = crate::seams::parse_provides(manifest)?;
+    if !provides.iter().any(|entry| entry.seam == "agent") {
+        return Err(AppError::new("BAZAAR_PACKAGE", "带 agent 字段必须同时 provides 含 \"agent\""));
+    }
+    let _ = object;
+    Ok(Some(CatalogAgent { protocol, ui }))
+}
+
 /// 解析目录条目的 hooks 摘要（M5 §3.6）：缺失/null 视为未声明；声明了就必须是
 /// 合法条目列表（与包内清单的 parse_hooks 同一闭集）。
 fn parse_catalog_hooks(item: &Value, name: &str) -> Result<Option<Vec<CatalogHooks>>, String> {
@@ -397,6 +433,18 @@ fn parse_catalog_hooks(item: &Value, name: &str) -> Result<Option<Vec<CatalogHoo
     Ok(Some(entries))
 }
 
+/// 解析目录条目的 agent 摘要（M5 §3.7）：缺失/null 视为未声明。
+fn parse_catalog_agent(item: &Value, name: &str) -> Result<Option<CatalogAgent>, String> {
+    let Some(raw) = item.get("agent") else { return Ok(None) };
+    if raw.is_null() { return Ok(None); }
+    let object = raw.as_object().ok_or_else(|| format!("{name}：agent 必须是对象"))?;
+    let _ = object;
+    let protocol = raw.get("protocol").and_then(Value::as_i64).ok_or_else(|| format!("{name}：agent.protocol 必须是整数"))?;
+    let ui = raw.get("ui").and_then(Value::as_str).unwrap_or("builtin").to_string();
+    if !["builtin", "custom"].contains(&ui.as_str()) { return Err(format!("{name}：agent.ui 只能是 builtin 或 custom")); }
+    Ok(Some(CatalogAgent { protocol, ui }))
+}
+
 fn parse_entry(item: &Value, builtin: bool, base: &Base, root: &Path) -> Result<Entry, String> {
     let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
     let name = text("name");
@@ -411,6 +459,7 @@ fn parse_entry(item: &Value, builtin: bool, base: &Base, root: &Path) -> Result<
     let service = parse_catalog_service(item, &name)?;
     let provides = parse_catalog_provides(item, &name)?;
     let hooks = parse_catalog_hooks(item, &name)?;
+    let agent = parse_catalog_agent(item, &name)?;
     let package = item.get("package").and_then(Value::as_object).ok_or_else(|| format!("{name}：缺少 package"))?;
     let digest = package.get("sha256").and_then(Value::as_str).map(|value| value.trim().to_ascii_lowercase()).filter(|value| is_sha256(value));
     let size = package.get("size").and_then(Value::as_u64);
@@ -455,7 +504,7 @@ fn parse_entry(item: &Value, builtin: bool, base: &Base, root: &Path) -> Result<
         map.insert("kind".into(), json!(kind));
         map.insert("version".into(), json!(version));
     }
-    Ok(Entry { name, version, builtin, package: spec, service, provides, hooks, raw })
+    Ok(Entry { name, version, builtin, package: spec, service, provides, hooks, agent, raw })
 }
 
 // ---------- 任务 ----------
@@ -1338,6 +1387,7 @@ fn validate_payload(payload: &Path, expected_name: Option<&str>) -> Result<Manif
     // 非法声明一律拒收（BAZAAR_PACKAGE）；本地手工放入的没有这道闸，管理页给原因。
     crate::seams::parse_provides(&value)?;
     crate::hooks::parse_hooks(&value)?;
+    parse_agent_decl(&value)?;
     let version = version_text(&value);
     let _ = fs::remove_file(root.join(MARKER_FILE));
     let parsed_service = crate::services::parse_service_spec(&value);
@@ -1442,6 +1492,14 @@ pub fn validate_remote_service(manifest: &Manifest, catalog_entry: Option<&Entry
                         return Err(AppError::new("BAZAAR_BEHAVIOR_MISMATCH", "目录条目登记的 hooks 摘要与包内 plugin.json 不一致，已拒绝安装"));
                     }
                 }
+                // M5 §3.7：agent 摘要同一纪律
+                if let Some(catalog_agent) = item.agent.as_ref() {
+                    let package_agent = parse_agent_decl(&value)
+                        .map_err(|error| AppError::new("BAZAAR_PACKAGE", error.message))?;
+                    if package_agent.as_ref() != Some(catalog_agent) {
+                        return Err(AppError::new("BAZAAR_BEHAVIOR_MISMATCH", "目录条目登记的 agent 摘要与包内 plugin.json 不一致，已拒绝安装"));
+                    }
+                }
             }
             Ok(())
         }
@@ -1458,13 +1516,38 @@ pub fn stage_local(source: &Path, payload: &Path) -> Result<Manifest, AppError> 
 /// 调用方须持有该空间的跨进程写锁，避免 HTTP 与 MCP 同时初始化。
 pub fn ensure_default_plugins(root: &Path, siyuan: &SiyuanCompat) -> Result<Vec<Value>, AppError> {
     let marker = siyuan.plugins_dir.join(DEFAULT_PLUGINS_MARKER);
-    if marker.is_file() { return Ok(Vec::new()); }
+    // M5 §3.8 补装：标记文件已存在（老空间）时，对「在当前默认清单里、不在标记
+    // 记录里、且尚未安装」的名字补装一次并追加进标记。用户手动卸载过的名字仍在
+    // 标记记录里，不会被补回。
+    if marker.is_file() {
+        let recorded: Vec<String> = read_json(&marker).and_then(|value| value.get("plugins").and_then(Value::as_array).cloned())
+            .unwrap_or_default().into_iter().filter_map(|item| item.as_str().map(str::to_string)).collect();
+        let missing: Vec<&str> = DEFAULT_PLUGIN_NAMES.iter()
+            .filter(|name| !recorded.iter().any(|item| item == *name) && siyuan.get_installed(name).is_none())
+            .copied().collect();
+        if missing.is_empty() { return Ok(Vec::new()); }
+        let newly = install_defaults(root, siyuan, &missing)?;
+        if !newly.is_empty() {
+            let mut next = recorded;
+            next.extend(missing.iter().map(|name| name.to_string()));
+            crate::util::write_json(&marker, &json!({ "version": 1, "installedAt": now_iso(), "plugins": next }))?;
+        }
+        return Ok(newly);
+    }
+    let newly = install_defaults(root, siyuan, &DEFAULT_PLUGIN_NAMES)?;
+    if !newly.is_empty() {
+        crate::util::write_json(&marker, &json!({ "version": 1, "installedAt": now_iso(), "plugins": DEFAULT_PLUGIN_NAMES }))?;
+    }
+    Ok(newly)
+}
+
+fn install_defaults(root: &Path, siyuan: &SiyuanCompat, names: &[&str]) -> Result<Vec<Value>, AppError> {
     let Some(raw) = read_json(root.join("bazaar").join("index.json")) else { return Ok(Vec::new()) };
     let parsed = parse_index(&raw, true, &Base::None, root);
     let staging_root = siyuan.plugins_dir.parent().unwrap_or(&siyuan.plugins_dir).join(STAGING_DIR);
     let mut installed = Vec::new();
-    for name in DEFAULT_PLUGIN_NAMES {
-        let Some(entry) = parsed.entries.iter().find(|entry| entry.name == name) else { continue };
+    for name in names {
+        let Some(entry) = parsed.entries.iter().find(|entry| entry.name == *name) else { continue };
         if siyuan.get_installed(name).is_some() { continue; }
         let PackageSpec::Local(source) = &entry.package else { continue };
         let staging = staging_root.join(format!("default-{}", random_hex(8)));
@@ -1481,7 +1564,6 @@ pub fn ensure_default_plugins(root: &Path, siyuan: &SiyuanCompat) -> Result<Vec<
         let _ = fs::remove_dir_all(&staging);
         installed.push(json!({ "name": name, "version": manifest.version }));
     }
-    crate::util::write_json(&marker, &json!({ "version": 1, "installedAt": now_iso(), "plugins": DEFAULT_PLUGIN_NAMES }))?;
     Ok(installed)
 }
 
@@ -1621,10 +1703,10 @@ mod tests {
         fs::write(existing.join("custom.txt"), b"keep").unwrap();
 
         let installed = ensure_default_plugins(&root, &siyuan).unwrap();
-        assert_eq!(installed.len(), 5, "六默认减去已存在的 homepage（M4 加入 model-center）");
+        assert_eq!(installed.len(), 6, "七默认减去已存在的 homepage（M4 加入 model-center、M5 加入 agent）");
         assert_eq!(siyuan.get_installed("homepage").unwrap().manifest["version"], "9.9.9");
         assert!(existing.join("custom.txt").exists());
-        for name in ["Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center"] {
+        for name in ["Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent"] {
             assert!(siyuan.get_installed(name).is_some());
             assert_eq!(read_json(siyuan.plugins_dir.join(name).join(MARKER_FILE)).unwrap()["catalog"], "builtin");
         }
@@ -1685,6 +1767,7 @@ mod tests {
             service,
             provides: None,
             hooks: None,
+            agent: None,
             raw: json!({ "name": name }),
         }
     }
