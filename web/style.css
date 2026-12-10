@@ -1830,7 +1830,7 @@ sup, sub { font-size: 0.72em; }
 
 .settings-nav {
   width: 168px; flex-shrink: 0; display: flex; flex-direction: column; gap: 2px;
-  padding: 14px 10px 10px; background: var(--panel); border-right: 1px solid var(--border);
+  padding: 14px 10px 10px; background: var(--bg); border-right: 1px solid var(--border);
 }
 .settings-nav-item {
   display: flex; align-items: center; gap: 9px; text-align: left;
