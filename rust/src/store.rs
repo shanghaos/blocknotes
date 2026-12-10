@@ -594,7 +594,12 @@ impl NotesStore {
 
     pub fn query_database_doc(&self, id: &str, view_id: Option<&str>, opts: &Value) -> Result<Value, AppError> {
         let file = self.require_database_doc(id)?;
-        let db = self.read_database_file(id)?;
+        // 请求体带 database 快照（前端有未保存改动时附带）则按它计算，
+        // 避免保存落地前的查询把旧记录回灌到网格；与 PUT /database 同一信任级别。
+        let db = match opts.get("database") {
+            Some(snapshot) if snapshot.is_object() => dbmodel::sanitize_database(snapshot),
+            _ => self.read_database_file(id)?,
+        };
         let mut result = dbmodel::query_database(&db, view_id, self, opts)?;
         result["docId"] = json!(id);
         result["version"] = file["version"].clone();

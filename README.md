@@ -669,8 +669,14 @@ node smoke/smoke_markdown.mjs      # 19 项：Markdown 块往返、语法解析�
 node smoke/smoke_markdown_ui.mjs   # 23 项：Markdown 编辑 / 预览 / 对照视图 UI
 node smoke/smoke_split_view_ui.mjs # 10 项：同文档双窗对照 UI——开关、双栏同渲染、只读镜像、点击切换编辑、
                                    #        内容同步、分隔条拖动、滚动联动、刷新恢复、关闭恢复（无头 Edge）
+node smoke/smoke_side_ghost.mjs    # 7 项：侧栏拖动缓冲区 UI——越界出现透明虚拟区域、宽度钳住、回拖消失、
+                                   #       越过侧栏宽度一半预警、松开鼠标隐藏、重开恢复（无头 Edge）
 node smoke/smoke_ui.mjs            # 184 项：无头 Edge UI 冒烟 + 截图（末段含 390×844 手机视口用例）
 node smoke/smoke_database.mjs      # 27 项：多维表格 REST/MCP、公式/关联/汇总、筛选分组、Markdown 往返与 db: 嵌入
+node smoke/smoke_db_import.mjs     # 42 项：多维表格导入逻辑——xlsx / csv 解析（CSV GBK 回退）、类型推断、
+                                   #        字段映射与 select 选项追加、200 字段 / 2 万记录截断
+node smoke/smoke_db_import_ui.mjs  # 13 项：多维表格导入 UI——导入弹层、xlsx 解析与预览、新表默认清空导入、
+                                   #        网格渲染与防抖保存落盘（无头 Edge）
 node smoke/smoke_daily_note.mjs    # 14 项：每日笔记——存储笔记本配置与落点解析顺序
 node smoke/smoke_tab_menu.mjs      # 15 项：页签右键菜单——关闭左/右/其他、固定与 preview 转正、插件页签（无头 Edge）
 node --test plugin/bundled-plugins/feishu-collector/service/*.test.mjs  # 24 项：飞书采集伴生服务协议与 MCP 工具面、

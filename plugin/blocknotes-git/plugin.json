@@ -1,0 +1,31 @@
+{
+  "name": "blocknotes-git",
+  "displayName": {
+    "default": "Git Graph",
+    "zh_CN": "Git 图谱",
+    "en_US": "Git Graph"
+  },
+  "description": {
+    "default": "Browse commit history as a graph, inspect diffs, and run Git operations from a sidebar. Runs a companion service that executes Git locally.",
+    "zh_CN": "在侧栏以图谱浏览提交历史、查看 Diff 并执行 Git 操作。以伴生服务在本机执行 Git，需要安装 Node.js（≥22）与 Git。",
+    "en_US": "Browse commit history as a graph, inspect diffs, and run Git operations from a sidebar. Runs a companion service that executes Git locally."
+  },
+  "version": "1.0.0",
+  "author": "blocknotes",
+  "api": "blocknotes",
+  "engines": { "blocknotes": ">=0.2.0" },
+  "main": "index.js",
+  "css": "index.css",
+  "icon": "icon.svg",
+  "capabilities": ["notes:read", "storage", "net"],
+  "service": {
+    "runtime": "node",
+    "minRuntimeVersion": "22",
+    "entry": "service/index.mjs",
+    "health": "/health",
+    "readyTimeoutMs": 15000,
+    "mcpTools": true
+  },
+  "frontends": ["all"],
+  "backends": ["all"]
+}

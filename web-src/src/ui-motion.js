@@ -59,6 +59,20 @@ export const paneContentVariants = {
   },
 };
 
+// 右侧栏（App.jsx SidePane）收展：宽度动画同 paneClipTransition；栏向右缘退去，
+// 内容随行（+x，与笔记本栏的 -x 成镜像）
+export const SIDE_PANE_EXIT_MS = 240; // ≥ 宽度退场 220ms：usePresence 据此延迟卸载
+export const sidePaneContentVariants = {
+  open: {
+    opacity: 1, x: 0,
+    transition: { opacity: { duration: DURATION.normal, ease: EASE.enter }, x: paneClipTransition },
+  },
+  closed: {
+    opacity: 0, x: 12,
+    transition: { opacity: { duration: 0.16, ease: EASE.exit }, x: { duration: DURATION.normal, ease: EASE.exit } },
+  },
+};
+
 // 关闭后保留 DOM 到退出动画结束；快速重开时会取消待卸载计时器。
 export function usePresence(open, exitMs = MODAL_EXIT_MS) {
   const [mounted, setMounted] = useState(Boolean(open));

@@ -1,8 +1,10 @@
 // 应用壳：布局 + controller 装配。React 只渲染结构与状态，
 // 编辑器内核（contenteditable 命令式）以容器 ref 挂在 controller 上。
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AnimatePresence } from "motion/react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { animate } from "motion";
+import { AnimatePresence, motion } from "motion/react";
+import { backdropVariants, paneClipTransition, sidePaneContentVariants, SIDE_PANE_EXIT_MS, usePresence } from "./ui-motion.js";
 import { Columns2, MoreHorizontal, PanelRight } from "lucide-react";
 import { AppController } from "./controller.js";
 import { SiyuanDockLayer } from "./siyuan/SiyuanDockLayer.jsx";
@@ -169,24 +171,151 @@ function SplitWorkspace({ app, enabled, children }) {
   );
 }
 
-// 右侧第二编辑区：独立页签栏 + 独立文档容器。分隔条拖动改 sideRatio，
-// 宽度百分比相对 .main 计算；侧栏点击时把 activePane 交给侧栏（保存/焦点语义）。
-function SidePane({ app }) {
+// 右侧第二编辑区：作为 app-body 的独立列（与笔记列表平级、占满全高），
+// 独立页签栏 + 独立文档容器。分隔条拖动改 sideRatio，百分比相对 app-body；
+// 侧栏点击时把 activePane 交给侧栏（保存/焦点语义）。
+// 收展动效与笔记本栏同一条时间线：宽度由 motion 逐帧改写栏上的 --side-w-now
+// （flex-basis 读它，见 style.css），动画期间用 data-freeze 冻结内容宽度、被边缘
+// 裁掉而不重排；内容淡移走 motion 变体（与宽度同一运行时钟）。animateIn=false
+// （boot 按持久化状态首挂）或系统「减少动态」时直接落位不播动画。
+function SidePane({ app, animateIn }) {
   const { t } = useI18n();
   const dragRef = useRef(false);
+  const paneRef = useRef(null);
+  const lastOpen = useRef(null);
+  const open = app.sideOpen;
+  // 关闭后保留 DOM 到退场动画结束（usePresence），期间置 inert 挡交互
+  const present = usePresence(open, SIDE_PANE_EXIT_MS);
+  const exiting = present && !open;
+  // 内容淡移的进出场；boot 首挂不播入场
+  const contentAnim = { initial: animateIn ? "closed" : false, animate: open ? "open" : "closed" };
+
+  // 展开/收起（motion）：一条动画逐帧改写 --side-w-now，主编辑区随 flex 让位。
+  // 中途反向从当前宽度续动（被停掉的动画不再回调）；收拢完成后宽度钉 0 等卸载，
+  // 展开完成后清除内联值、回落 CSS 百分比（窗口缩放自适应）。
+  // 「减少动态」在 effect 内直读 matchMedia：与 ui-motion/编辑器动效同口径，
+  // 不依赖 useReducedMotion 的挂载时快照。
+  useLayoutEffect(() => {
+    const el = paneRef.current;
+    const prev = lastOpen.current;
+    lastOpen.current = present ? open : null;
+    // 解内容冻结；宽度落位：打开态回落百分比，收起态钉 0（等 usePresence 卸载）
+    const settle = () => {
+      if (!el) return;
+      delete el.dataset.freeze;
+      el.style.removeProperty("--side-freeze-w");
+      el.style.minWidth = "";
+      el.style.maxWidth = "";
+      if (present && open) {
+        el.style.removeProperty("--side-w-now");
+      } else {
+        el.style.setProperty("--side-w-now", "0px");
+        el.style.minWidth = "0";
+        el.style.maxWidth = "none";
+      }
+    };
+    const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!el || !present || prev === open || !animateIn || reduceMotion) { settle(); return undefined; }
+    const from = prev === null ? 0 : el.getBoundingClientRect().width;
+    let target = 0;
+    if (open) {
+      settle(); // 复位到静止态测自然落位宽度（同步、绘制前，无闪烁）
+      target = el.getBoundingClientRect().width;
+    }
+    el.dataset.freeze = "1";
+    el.style.setProperty("--side-freeze-w", `${open ? target : from}px`);
+    el.style.minWidth = "0";
+    el.style.maxWidth = "none";
+    el.style.setProperty("--side-w-now", `${from}px`);
+    const controls = animate(el, { "--side-w-now": [`${from}px`, `${target}px`] }, {
+      ...paneClipTransition,
+      onComplete: settle,
+    });
+    return () => controls.stop(); // 中途反向：从当前宽度续动，被停掉的动画不再回调
+  }, [open, present, animateIn]);
+  // 拖动缓冲区：指针越过侧栏最小宽度边缘后，侧栏宽度钳住不变，
+  // 半透明矩形遮罩从最小宽度边缘起跟随指针在侧栏上扫过；
+  // 越界超过侧栏宽度一半时进入预警态（显示 ✕），松开鼠标才执行隐藏。
+  // 遮罩走命令式更新（ref + rAF）：pointermove 只记录目标值，每帧至多写一次
+  // DOM，不经过 React 提交——连续 move 各触发一次组件重渲染会造成遮罩顿挫。
+  const ghostRef = useRef(null);
+  const ghostRaf = useRef(0);
+  const ghostNext = useRef(null);
+  const hideOnRelease = useRef(false);
+  const showGhost = (data) => {
+    const el = ghostRef.current;
+    if (!el) return;
+    if (!data) { el.hidden = true; el.classList.remove("armed"); return; }
+    el.hidden = false;
+    el.style.left = `${data.left}px`;
+    el.style.width = `${data.width}px`;
+    el.classList.toggle("armed", data.armed);
+  };
+  const cancelGhostFrame = () => {
+    if (ghostRaf.current) { cancelAnimationFrame(ghostRaf.current); ghostRaf.current = 0; }
+    ghostNext.current = null;
+  };
   const onPointerDown = (e) => {
     if (e.button !== 0) return;
     dragRef.current = true;
+    hideOnRelease.current = false;
     e.currentTarget.setPointerCapture(e.pointerId);
   };
   const onPointerMove = (e) => {
     if (!dragRef.current || e.buttons !== 1) return;
     const rect = e.currentTarget.parentElement?.getBoundingClientRect();
     if (!rect) return;
-    app.setSideRatio(((rect.right - e.clientX) / rect.width) * 100);
+    const ratio = ((rect.right - e.clientX) / rect.width) * 100;
+    app.setSideRatio(ratio);
+    // 越界缓冲：目标宽度低于 20% 下限后侧栏钳在最小宽度不变，指针继续右移
+    // 滑到侧栏表面上方——缓冲虚拟区域从最小宽度边缘（钳住后的侧栏左缘）起、
+    // 跟随指针在侧栏上扫过一层半透明遮罩；越过侧栏宽度一半只进入预警态，
+    // 松开鼠标才隐藏。最小宽度边缘用解析值（右缘 4px 缝 + max(200px, 20%)，
+    // 与 .side-pane CSS 同步）：跨过临界点的那次 move 事件里 paneRect 可能还是
+    // 钳制前的旧渲染（React 异步），快速甩动会从旧边缘算出虚假大越界。
+    // 用 ratio 判定越过（而非 paneRect）同理躲开渲染滞后。
+    if (ratio >= 20) {
+      hideOnRelease.current = false;
+      cancelGhostFrame();
+      showGhost(null);
+      return;
+    }
+    const minPaneWidth = Math.max(200, rect.width * 0.2);
+    const minEdge = rect.right - 4 - minPaneWidth; // 钳住后的侧栏左缘（视口坐标）
+    const overshoot = e.clientX - minEdge; // 指针越过最小宽度边缘的距离
+    if (overshoot <= 0) {
+      hideOnRelease.current = false;
+      cancelGhostFrame();
+      showGhost(null);
+      return;
+    }
+    const threshold = minPaneWidth / 2;
+    // 阈值判定保持同步：快速甩过阈值后立刻松手时，pointerup 可能先于下一帧 rAF
+    hideOnRelease.current = overshoot > threshold;
+    ghostNext.current = { left: minEdge - rect.left, width: overshoot, armed: overshoot >= threshold };
+    if (!ghostRaf.current) {
+      ghostRaf.current = requestAnimationFrame(() => {
+        ghostRaf.current = 0;
+        if (ghostNext.current) showGhost(ghostNext.current);
+      });
+    }
   };
   const onPointerUp = (e) => {
+    const shouldHide = dragRef.current && hideOnRelease.current;
     dragRef.current = false;
+    hideOnRelease.current = false;
+    cancelGhostFrame();
+    showGhost(null);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    // 隐藏放在释放时刻：拖动中越界只预警，松手才执行
+    if (shouldHide) app.toggleSidePane();
+  };
+  // pointercancel / 捕获异常丢失：按取消处理，不触发隐藏
+  const onPointerCancel = (e) => {
+    dragRef.current = false;
+    hideOnRelease.current = false;
+    cancelGhostFrame();
+    showGhost(null);
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
   };
   const onHandleKeyDown = (e) => {
@@ -196,9 +325,12 @@ function SidePane({ app }) {
     app.setSideRatio(app.sideRatio + (e.key === "ArrowLeft" ? 5 : -5));
   };
 
+  // 不在场（关闭且退场已结束）：不渲染
+  if (!present) return null;
+
   return (
     <>
-      <div
+      <motion.div
         className="side-splitter"
         role="separator"
         aria-label={t("调整右侧栏宽度")}
@@ -210,16 +342,30 @@ function SidePane({ app }) {
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-        onLostPointerCapture={() => { dragRef.current = false; }}
+        onPointerCancel={onPointerCancel}
+        onLostPointerCapture={() => { dragRef.current = false; hideOnRelease.current = false; cancelGhostFrame(); showGhost(null); }}
         onKeyDown={onHandleKeyDown}
+        variants={backdropVariants}
+        {...contentAnim}
+        inert={exiting || undefined}
       />
+      <div
+        ref={ghostRef}
+        className="side-drag-ghost"
+        hidden
+        style={{ left: 0, width: 0 }}
+        aria-hidden="true"
+      >
+        <span className="side-drag-hint">✕</span>
+      </div>
       <aside
+        ref={paneRef}
         className={`side-pane${app.activePane === "side" ? " is-active" : ""}`}
         style={{ "--side-width": `${app.sideRatio}%` }}
         onPointerDown={() => app.setActivePane("side")}
+        inert={exiting || undefined}
       >
-        <div className="side-tabs">
+        <motion.div className="side-tabs" variants={sidePaneContentVariants} {...contentAnim}>
           {app.sideTabs.map((tab) => (
             <div
               key={tab.docId}
@@ -242,9 +388,9 @@ function SidePane({ app }) {
           ))}
           <button className="side-add" title={t("把当前文档推送到右侧栏")}
             onClick={() => app.pushCurrentToSide()} aria-label={t("把当前文档推送到右侧栏")}>＋</button>
-        </div>
+        </motion.div>
         {app.sideDoc ? (
-          <div className="side-doc">
+          <motion.div className="side-doc" variants={sidePaneContentVariants} {...contentAnim}>
             <div className="side-doc-head">
               <input
                 className="side-doc-title"
@@ -265,18 +411,75 @@ function SidePane({ app }) {
                 <button type="button" onClick={() => app.openDoc(app.sideDocId)}>{t("在主栏打开")}</button>
               </div>
             )}
-          </div>
+          </motion.div>
         ) : (
-          <div className="side-empty">{t("在笔记列表或页签上右键，选择「在右侧栏中打开」")}</div>
+          <motion.div className="side-empty" variants={sidePaneContentVariants} {...contentAnim}>{t("在笔记列表或页签上右键，选择「在右侧栏中打开」")}</motion.div>
         )}
       </aside>
     </>
   );
 }
 
+// 笔记列表右缘分隔条：拖动改列宽（px），双击恢复响应式默认宽度。
+// 分隔条作为 app-body 的 flex 项排在笔记列之后，与右侧栏的 .side-splitter 同构。
+function DocListSplitter({ app }) {
+  const { t } = useI18n();
+  const dragRef = useRef(false);
+  const fallbackWidth = matchMedia("(max-width: 980px)").matches ? 210 : 252;
+  const currentWidth = app.docListWidth ?? fallbackWidth;
+
+  const onPointerDown = (e) => {
+    if (e.button !== 0) return;
+    dragRef.current = true;
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onPointerMove = (e) => {
+    if (!dragRef.current || e.buttons !== 1) return;
+    // 左缘在拖动中不动，直接用指针 x 减左缘得到列宽；不依赖百分比基准
+    const rect = e.currentTarget.previousElementSibling?.getBoundingClientRect();
+    if (!rect) return;
+    app.setDocListWidth(e.clientX - rect.left);
+  };
+  const onPointerUp = (e) => {
+    dragRef.current = false;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+  };
+  const onHandleKeyDown = (e) => {
+    if (e.key === "Home") { e.preventDefault(); app.setDocListWidth(null); return; }
+    if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+    e.preventDefault();
+    const step = e.shiftKey ? 40 : 20;
+    app.setDocListWidth(currentWidth + (e.key === "ArrowLeft" ? -step : step));
+  };
+
+  return (
+    <div
+      className="dl-splitter"
+      role="separator"
+      aria-label={t("调整笔记列表宽度")}
+      title={t("拖动调整宽度；方向键微调")}
+      aria-orientation="vertical"
+      aria-valuemin={180}
+      aria-valuemax={420}
+      aria-valuenow={Math.round(currentWidth)}
+      tabIndex={0}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onLostPointerCapture={() => { dragRef.current = false; }}
+      onKeyDown={onHandleKeyDown}
+      onDoubleClick={() => app.setDocListWidth(null)}
+    />
+  );
+}
+
 export function App() {
   const [app] = useState(() => new AppController());
   const { t, language } = useI18n();
+  // boot 完成标记：右侧栏按持久化状态首挂时直接落位，不播展开动画（与笔记本栏同口径）
+  const [booted, setBooted] = useState(false);
+  useEffect(() => { setBooted(true); }, []);
   useSyncExternalStore(app.subscribe, app.getSnapshot);
   // 思源插件宿主：插件注册了 sync 命令时顶栏出现同步按钮（无插件不渲染）
   useSyncExternalStore(siyuanHost.subscribe, siyuanHost.getSnapshot);
@@ -334,6 +537,8 @@ export function App() {
   const [rightPaneSide, setRightPaneSide] = useState("right");
   const rightPanePinnedRef = useRef(rightPanePinned);
   const saveState = app.saver?.state || "clean";
+  // 笔记列宽由控制器持久化；null 时不写内联变量，沿用 CSS 响应式默认值
+  const dlWidthStyle = app.docListWidth == null ? undefined : { "--dl-pane-width": `${app.docListWidth}px` };
   const saveText = { clean: t("已保存"), dirty: t("待保存…"), saving: t("保存中…"), error: t("保存失败") }[saveState] || "";
 
   const selectRightPane = (tab) => {
@@ -423,7 +628,7 @@ export function App() {
 
   return (
     <>
-      <header className={`topbar has-dock${app.notebookPaneOpen ? "" : " notebook-collapsed"}`} aria-label={t("笔记工具栏")}>
+      <header className={`topbar has-dock${app.notebookPaneOpen ? "" : " notebook-collapsed"}`} aria-label={t("笔记工具栏")} style={dlWidthStyle}>
         <div className="topbar-rail-spacer" aria-hidden="true" />
         <div className="topbar-left">
           <SpaceSwitcher app={app} variant="bar" />
@@ -483,7 +688,7 @@ export function App() {
           )}
         </div>
       </header>
-      <div className={`app-body${isMobile && drawerOpen ? " drawer-open" : ""}`}>
+      <div className={`app-body${isMobile && drawerOpen ? " drawer-open" : ""}`} style={dlWidthStyle}>
         <SiyuanDockLayer
           app={app}
           notebookOpen={isMobile ? drawerOpen : undefined}
@@ -503,6 +708,7 @@ export function App() {
         >
           <NotebookPane app={app} forceOpen={isMobile} />
           <DocListPane app={app} onOpenDoc={isMobile ? () => setDrawerOpen(false) : undefined} />
+          {!isMobile && <DocListSplitter app={app} />}
         </div>
         <main className="main">
           <Crumbs
@@ -511,7 +717,6 @@ export function App() {
             rightPaneOpen={rightPaneOpen}
             onSelectRightPane={selectRightPane}
           />
-          <div className="editor-row">
           <div className="workarea" onPointerDown={() => app.setActivePane("main")}>
            <SplitWorkspace app={app} enabled={app.splitView && app.currentDoc?.kind === "doc" && app.view === "doc" && !kindEntry?.editorHidden}>
             <div className={`doc-area${kindEntry?.areaClass ? ` ${kindEntry.areaClass}` : ""}${app.editorWidthMode === "full" ? " is-full-width" : ""}${app.view === "plugin" ? " is-plugin-view" : ""}${app.view === "folder" ? " is-folder-view" : ""}`}>
@@ -574,9 +779,8 @@ export function App() {
               />
             )}
           </div>
-          {app.sideOpen && !isMobile && <SidePane app={app} />}
-          </div>
         </main>
+        {!isMobile && <SidePane app={app} animateIn={booted} />}
       </div>
       <SearchOverlay app={app} />
       <CommandPalette app={app} />

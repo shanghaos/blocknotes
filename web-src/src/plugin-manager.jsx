@@ -775,35 +775,43 @@ export function PluginsTab({ app }) {
   const installedView = (
     <>
       {seams && (
-        <div className="cfg-item" data-seams="">
-          <div className="cfg-meta">
+        <div className="cfg-item cfg-seams" data-seams="">
+          <div className="cfg-seams-head">
             <div className="cfg-label">{t("能力提供方")}</div>
-            <div className="cfg-desc">{t("内核消费的能力由声明 provides 的伴生服务提供；提供方停用即回落内置，进行中的请求不中断。")}</div>
+            <div className="cfg-desc">{t("每道缝由谁供给：伴生服务，或内置缺省。停用提供方即回落内置，进行中的请求不中断。")}</div>
           </div>
-          {seamEntries.map((seam) => (
-            <div key={seam.seam} className="cfg-seams-row" data-seam={seam.seam} data-provider={seam.provider}>
-              <span className="cfg-seams-name">{t(SEAM_LABELS[seam.seam] || seam.seam)}</span>
-              <span className={`cfg-badge ${!seam.provider ? "warn" : seam.provider === "builtin" ? "" : "ok"}`}>{providerLabel(seam)}</span>
-              <select
-                className="cfg-input cfg-seams-select"
-                value={seam.override || seam.provider || ""}
-                aria-label={t("{seam} 缝的提供方", { seam: t(SEAM_LABELS[seam.seam] || seam.seam) })}
-                onChange={(e) => void setSeamProvider(seam.seam, e.target.value)}
-              >
-                {!seam.provider && <option value="" disabled>{t("无提供方")}</option>}
-                {(seam.builtinAvailable || seam.override === "builtin") && <option value="builtin">{t("内置缺省")}</option>}
-                {(seam.candidates || []).map((candidate) => {
-                  const suffix = candidate.status === "running" ? "" : `（${t(SERVICE_STATUS[candidate.status]?.label || candidate.status)}）`;
-                  return <option key={candidate.name} value={candidate.name}>{pluginName(candidate.name)}{suffix}</option>;
-                })}
-                {/* 覆盖指向的插件不在候选里（如清单后来失效）时保留显示，别让下拉悄悄跳值 */}
-                {seam.override && seam.override !== "builtin" && !(seam.candidates || []).some((candidate) => candidate.name === seam.override) && (
-                  <option value={seam.override}>{pluginName(seam.override)}</option>
-                )}
-              </select>
-              {seam.overrideIssue && <div className="cfg-desc" data-override-issue="">{seam.overrideIssue}</div>}
-            </div>
-          ))}
+          {seamEntries.map((seam) => {
+            // 线迹状态：生效提供方的运行态——实线运行中、虚线未就绪、点线内置、断线无提供方
+            const serving = (seam.candidates || []).find((candidate) => candidate.name === seam.provider);
+            const servingState = seam.provider === "builtin" ? "builtin" : !seam.provider ? "none" : serving?.status || "stopped";
+            return (
+              <div key={seam.seam} className="cfg-seams-row" data-seam={seam.seam} data-provider={seam.provider} data-serving-state={servingState}>
+                <span className="cfg-seams-name">{t(SEAM_LABELS[seam.seam] || seam.seam)}</span>
+                <span className="cfg-seams-thread" aria-hidden="true" />
+                <span className={`cfg-badge ${!seam.provider || servingState === "stopped" ? "warn" : servingState === "running" ? "ok" : ""}`}>
+                  {providerLabel(seam)}
+                </span>
+                <select
+                  className="cfg-input cfg-seams-select"
+                  value={seam.override || seam.provider || ""}
+                  aria-label={t("{seam} 缝的提供方", { seam: t(SEAM_LABELS[seam.seam] || seam.seam) })}
+                  onChange={(e) => void setSeamProvider(seam.seam, e.target.value)}
+                >
+                  {!seam.provider && <option value="" disabled>{t("无提供方")}</option>}
+                  {(seam.builtinAvailable || seam.override === "builtin") && <option value="builtin">{t("内置缺省")}</option>}
+                  {(seam.candidates || []).map((candidate) => {
+                    const suffix = candidate.status === "running" ? "" : `（${t(SERVICE_STATUS[candidate.status]?.label || candidate.status)}）`;
+                    return <option key={candidate.name} value={candidate.name}>{pluginName(candidate.name)}{suffix}</option>;
+                  })}
+                  {/* 覆盖指向的插件不在候选里（如清单后来失效）时保留显示，别让下拉悄悄跳值 */}
+                  {seam.override && seam.override !== "builtin" && !(seam.candidates || []).some((candidate) => candidate.name === seam.override) && (
+                    <option value={seam.override}>{pluginName(seam.override)}</option>
+                  )}
+                </select>
+                {seam.overrideIssue && <div className="cfg-desc cfg-seams-issue" data-override-issue="">{seam.overrideIssue}</div>}
+              </div>
+            );
+          })}
         </div>
       )}
       {plugins === null ? (
