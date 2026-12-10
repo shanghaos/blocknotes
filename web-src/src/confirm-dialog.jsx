@@ -50,7 +50,7 @@ function ConfirmDialog({ options, onDecide }) {
           {options.lead && <AlertDialogDescription className="whitespace-pre-line">{options.lead}</AlertDialogDescription>}
         </AlertDialogHeader>
         {details.length > 0 && (
-          <div className="flex flex-col gap-1 text-sm text-muted-foreground">
+          <div data-slot="confirm-detail" className="flex flex-col gap-1 text-sm text-muted-foreground">
             {details.map((line, index) => <p key={index}>{line}</p>)}
           </div>
         )}
@@ -58,8 +58,8 @@ function ConfirmDialog({ options, onDecide }) {
           <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"
-              className="size-4"
-              style={{ accentColor: "var(--primary)" }}
+              data-slot="confirm-check"
+              className="size-4 accent-primary"
               checked={checked}
               onChange={(e) => setChecked(e.target.checked)}
             />

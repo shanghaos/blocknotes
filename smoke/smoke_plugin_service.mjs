@@ -777,14 +777,13 @@ server.listen(port, "127.0.0.1");
         return Boolean(ready);
       }, 20000);
       await cdp.eval(`window.__bnApp.openSettings("plugins")`);
-      // 对话框驱动（与 smoke_bazaar_ui 同款口径）：Boolean 包在 eval 表达式里，returnByValue 才可靠
-      const waitDialog = (timeoutMs = 8000) => waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".bn-modal-confirm"))`), timeoutMs, 60);
-      const waitDialogGone = () => waitFor(async () => await cdp.eval(`!document.querySelector(".bn-modal-confirm")`), 8000, 60);
+      // 对话框驱动（与 smoke_bazaar_ui 同款口径）：Boolean 包在 eval 表达式里，returnByValue 才可靠；
+      // 确认框是 shadcn AlertDialog，按 data-slot 钩子驱动
+      const DLG = '[data-slot="alert-dialog-content"]';
+      const waitDialog = (timeoutMs = 8000) => waitFor(async () => await cdp.eval(`Boolean(document.querySelector(${JSON.stringify(DLG)}))`), timeoutMs, 60);
+      const waitDialogGone = () => waitFor(async () => await cdp.eval(`!document.querySelector(${JSON.stringify(DLG)})`), 8000, 60);
       const dialogClick = async (which) => {
-        await cdp.eval(`{
-          const buttons = [...document.querySelectorAll(".bn-modal-confirm .bn-modal-actions .bn-btn")];
-          (${which === "confirm" ? "buttons[buttons.length - 1]" : "buttons[0]"})?.click();
-        }`);
+        await cdp.eval(`{ document.querySelector('[data-slot="alert-dialog-${which === "confirm" ? "action" : "cancel"}"]')?.click(); }`);
       };
       await waitFor(async () => {
         await cdp.eval(`[...document.querySelectorAll('[role="tab"]')].find((b) => b.textContent.includes("市场"))?.click()`);
@@ -799,10 +798,10 @@ server.listen(port, "127.0.0.1");
         await cdp.eval(`document.querySelector('[data-entry="svc-ui"] button[data-entry-action]')?.click()`);
         return false;
       }, 20000, 200);
-      check("带服务条目弹高危确认框（含必选勾选框）", await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.bn-modal-confirm .bn-confirm-check input'))`), 4000, 60));
-      check("未勾选授权时确认键禁用", await cdp.eval(`document.querySelector('.bn-modal-confirm .bn-modal-actions .bn-btn:last-child')?.disabled === true`));
-      await cdp.eval(`document.querySelector('.bn-modal-confirm .bn-confirm-check input')?.click()`);
-      check("勾选后确认键可用", await cdp.eval(`document.querySelector('.bn-modal-confirm .bn-modal-actions .bn-btn:last-child')?.disabled === false`));
+      check("带服务条目弹高危确认框（含必选勾选框）", await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-slot="confirm-check"]'))`), 4000, 60));
+      check("未勾选授权时确认键禁用", await cdp.eval(`document.querySelector('[data-slot="alert-dialog-action"]')?.disabled === true`));
+      await cdp.eval(`document.querySelector('[data-slot="confirm-check"]')?.click()`);
+      check("勾选后确认键可用", await cdp.eval(`document.querySelector('[data-slot="alert-dialog-action"]')?.disabled === false`));
       await dialogClick("confirm");
       check("UI 确认后装完即运行", await waitFor(async () => {
         const { data } = await http(kernelPort, "GET", "/api/services");
@@ -824,7 +823,7 @@ server.listen(port, "127.0.0.1");
       await cdp.eval(`document.querySelector('[data-plugin-name="svc-ui"] [data-service-action="approve"]')?.click()`);
       check("审批弹窗出现", await waitDialog());
       check("审批弹窗展示运行摘要与指纹", await cdp.eval(`{
-        const dialog = document.querySelector(".bn-modal-confirm");
+        const dialog = document.querySelector('[data-slot="alert-dialog-content"]');
         (dialog?.textContent || "").includes("将运行") && (dialog?.textContent || "").includes("指纹");
       }`));
       await dialogClick("confirm");
