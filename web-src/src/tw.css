@@ -114,8 +114,14 @@
   --border-faint: #e7ebf0;
 }
 
-/* ---------- 桥接层：旧令牌名 → shadcn 规范令牌（别名 + 派生，随主题自动跟随） ---------- */
-:root {
+/* ---------- 桥接层：旧令牌名 → shadcn 规范令牌（别名 + 派生，随主题自动跟随） ----------
+   选择器须与上方令牌块同枚举 data-theme：--accent 在令牌块里是 shadcn 悬停表面色，
+   裸 :root 的桥接别名（0,1,0）会被 :root[data-theme=...]（0,2,0）压制，页签顶线等
+   消费方会拿到表面色而"隐形"。此处全枚举 + 源顺序在后，保证别名胜出。 */
+:root,
+:root[data-theme="light"],
+:root[data-theme="dark"],
+:root[data-theme="gradient"] {
   /* --accent 旧义=主题主色（朱砂），桥接到 --primary；个性化主题色
      （bn.accent → 内联 --primary）对旧 CSS 与新组件同时生效。
      shadcn 的悬停表面色 (bg-accent) 在下方 @theme inline 单独取 --accent-soft，
