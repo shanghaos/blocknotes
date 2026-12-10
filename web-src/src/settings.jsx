@@ -40,8 +40,8 @@ const ACCENT_PRESETS = [
   { name: "琥珀", value: "#b7791f" },
   { name: "玫红", value: "#c2416b" },
 ];
-// 「跟随主题」时色板chip的示意色（亮色 olive primary / 暗色墨夜朱砂的近似 hex，仅供展示）
-const DEFAULT_ACCENTS = { light: "#31362a", dark: "#e06a50", gradient: "#31362a" };
+// 「跟随主题」时色板chip的示意色（亮色朱砂 / 暗色墨夜朱砂的近似 hex，仅供展示）
+const DEFAULT_ACCENTS = { light: "#b7442e", dark: "#e06a50", gradient: "#b7442e" };
 const SETTINGS_DEFAULT_SIZE = { width: 880, height: 800 };
 const SETTINGS_MIN_SIZE = { width: 560, height: 420 };
 const SETTINGS_VIEWPORT_GAP = 48;
