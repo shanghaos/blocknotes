@@ -1,0 +1,19 @@
+{
+  "style": "base-nova",
+  "tsx": false,
+  "rsc": false,
+  "tailwind": {
+    "config": "",
+    "css": "src/tw.css",
+    "baseColor": "olive",
+    "cssVariables": true
+  },
+  "iconLibrary": "lucide",
+  "aliases": {
+    "utils": "@/lib/utils",
+    "components": "@/components",
+    "ui": "@/components/ui",
+    "lib": "@/lib",
+    "hooks": "@/hooks"
+  }
+}

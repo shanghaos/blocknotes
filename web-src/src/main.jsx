@@ -2,6 +2,7 @@ import { createRoot } from "react-dom/client";
 import { MotionConfig } from "motion/react";
 import { App } from "./App.jsx";
 import { initI18n } from "./i18n.js";
+import "./tw.css";
 import "./siyuan/siyuan-b3.css";
 
 initI18n();

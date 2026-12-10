@@ -1,0 +1,182 @@
+/* Tailwind 唯一入口（自 whiteboard.css 上提，供 shadcn 组件与白板共用）。
+ *
+ * 约束延续（见 docs/2026-12-10-web-frontend-shadcn-migration.zh-CN.md §0.1）：
+ * - 不启用 Preflight：style.css 有未分层的 button/input 元素重置，Preflight
+ *   的全局重置会波及块笔记编辑器与思源兼容层；
+ * - 工具类不包进 @layer utilities：进 layer 的工具类会被未分层元素规则整体
+ *   压过（whiteboard.css 头注确立的取舍）；
+ * - source(none) + 显式 @source：只扫描 shadcn 组件目录、lib 与白板，生成
+ *   的工具类不命中块笔记其余界面。
+ *
+ * 主题机制：主题态是 :root[data-theme="light|dark|gradient"] 属性
+ * （index.html 首帧内联脚本写入），不是 .dark 类。shadcn 令牌按该机制分层，
+ * dark: 变体经 @custom-variant 重定义。旧令牌（--bg/--fg/--accent…）在桥接
+ * 层保留为规范令牌的别名，存量 style.css 与插件 CSS 无感跟随新主题。
+ *
+ * 色板：shadcn base-nova 样式 + olive baseColor（oklch 亮暗双套，官方
+ * /init 端点生成值）。2026-12-10 用户未及应答，按推荐代选 olive（与原青瓷
+ * 绿意最衔接）；换色板只改下方令牌值，组件不动。 */
+@import "tailwindcss/theme.css";
+@import "tailwindcss/utilities.css" source(none);
+@import "tw-animate-css";
+
+@source "./components/ui";
+@source "./lib";
+@source "./whiteboard/vendor/moki/web/components";
+@source "./WhiteboardNote.jsx";
+
+@custom-variant hover (&:hover);
+@custom-variant dark (&:where(:root[data-theme="dark"], :root[data-theme="dark"] *));
+
+/* ---------- shadcn 语义令牌（olive 亮色；dark/gradient 分块覆写） ---------- */
+:root,
+:root[data-theme="light"],
+:root[data-theme="gradient"] {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.153 0.006 107.1);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.153 0.006 107.1);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.153 0.006 107.1);
+  --primary: oklch(0.228 0.013 107.4);
+  --primary-foreground: oklch(0.988 0.003 106.5);
+  --secondary: oklch(0.966 0.005 106.5);
+  --secondary-foreground: oklch(0.228 0.013 107.4);
+  --muted: oklch(0.966 0.005 106.5);
+  --muted-foreground: oklch(0.58 0.031 107.3);
+  --accent: oklch(0.966 0.005 106.5);
+  --accent-foreground: oklch(0.228 0.013 107.4);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(0.93 0.007 106.5);
+  --input: oklch(0.93 0.007 106.5);
+  --ring: oklch(0.737 0.021 106.9);
+  --chart-1: oklch(0.88 0.011 106.6);
+  --chart-2: oklch(0.58 0.031 107.3);
+  --chart-3: oklch(0.466 0.025 107.3);
+  --chart-4: oklch(0.394 0.023 107.4);
+  --chart-5: oklch(0.286 0.016 107.4);
+  --radius: 0.625rem;
+  --radius-lg: calc(var(--radius) * 1.5); /* 旧 CSS 的大圆角别名，随基准缩放 */
+
+  /* 编辑器语义色（亮）：ok/warn 保留原青瓷值（无 olive 对应，功能性色）；mark/code-bg 由主色派生 */
+  --ok: #3e6b5f;
+  --warn: #a06e1e;
+  --quote: oklch(0.58 0.031 107.3);
+  --mark: color-mix(in srgb, oklch(0.85 0.11 95) 50%, transparent);
+  --code-bg: color-mix(in srgb, var(--chart-3) 9%, transparent);
+  --shadow: 0 8px 28px color-mix(in srgb, oklch(0.153 0.006 107.1) 16%, transparent);
+  --shadow-soft: 0 3px 14px color-mix(in srgb, oklch(0.153 0.006 107.1) 6%, transparent);
+}
+
+:root[data-theme="dark"] {
+  --background: oklch(0.153 0.006 107.1);
+  --foreground: oklch(0.988 0.003 106.5);
+  --card: oklch(0.228 0.013 107.4);
+  --card-foreground: oklch(0.988 0.003 106.5);
+  --popover: oklch(0.228 0.013 107.4);
+  --popover-foreground: oklch(0.988 0.003 106.5);
+  --primary: oklch(0.93 0.007 106.5);
+  --primary-foreground: oklch(0.228 0.013 107.4);
+  --secondary: oklch(0.286 0.016 107.4);
+  --secondary-foreground: oklch(0.988 0.003 106.5);
+  --muted: oklch(0.286 0.016 107.4);
+  --muted-foreground: oklch(0.737 0.021 106.9);
+  --accent: oklch(0.286 0.016 107.4);
+  --accent-foreground: oklch(0.988 0.003 106.5);
+  --destructive: oklch(0.704 0.191 22.216);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.58 0.031 107.3);
+  --chart-1: oklch(0.88 0.011 106.6);
+  --chart-2: oklch(0.58 0.031 107.3);
+  --chart-3: oklch(0.466 0.025 107.3);
+  --chart-4: oklch(0.394 0.023 107.4);
+  --chart-5: oklch(0.286 0.016 107.4);
+
+  /* 编辑器语义色（暗） */
+  --ok: #7fae9c;
+  --warn: #d3a24a;
+  --quote: oklch(0.737 0.021 106.9);
+  --mark: color-mix(in srgb, oklch(0.85 0.11 95) 28%, transparent);
+  --code-bg: color-mix(in srgb, var(--chart-2) 12%, transparent);
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  --shadow-soft: 0 3px 16px rgba(0, 0, 0, 0.24);
+}
+
+/* gradient 主题：olive 亮色 + 粉彩渐变画布（迁自 style.css 旧覆写，色值不变） */
+:root[data-theme="gradient"] {
+  --background: #eef1f5;
+  --card: #f8fafc;
+  --border: #dce2ea;
+  --canvas: #ebeaf4; /* 渐变中段近似色，供白板便签等画布色使用 */
+  --border-faint: #e7ebf0;
+}
+
+/* ---------- 桥接层：旧令牌名 → shadcn 规范令牌（别名 + 派生，随主题自动跟随） ---------- */
+:root {
+  /* --accent 旧义=主题主色（朱砂），桥接到 --primary；个性化主题色
+     （bn.accent → 内联 --primary）对旧 CSS 与新组件同时生效。
+     shadcn 的悬停表面色 (bg-accent) 在下方 @theme inline 单独取 --accent-soft，
+     避免同名冲突 */
+  --accent: var(--primary);
+  --accent-deep: color-mix(in srgb, var(--primary) 82%, #000);
+  --accent-soft: color-mix(in srgb, var(--primary) 8%, transparent);
+  --accent-ring: color-mix(in srgb, var(--primary) 28%, transparent);
+  --sel: color-mix(in srgb, var(--primary) 14%, transparent);
+  --rp-track: color-mix(in srgb, var(--foreground) 4.5%, transparent);
+
+  --bg: var(--background);
+  --canvas: var(--secondary);
+  --panel: var(--secondary);
+  --fg: var(--foreground);
+  --fg-mute: var(--muted-foreground);
+  --fg-faint: color-mix(in srgb, var(--muted-foreground) 70%, transparent);
+  --border-faint: color-mix(in srgb, var(--border) 60%, transparent);
+  --danger: var(--destructive);
+
+  /* 插件变量漂移修复：mermaid/feishu-collector 引用而宿主从未定义 */
+  --text: var(--foreground);
+  --text-muted: var(--muted-foreground);
+  --bg-panel: var(--secondary);
+  --bg-soft: var(--secondary);
+  --bg-elev: var(--card);
+  --line: var(--border);
+}
+
+/* shadcn 组件的语义工具类 → 令牌。bg-accent（悬停表面）取 --accent-soft 柔色，
+   与旧 --accent（主色）语义解耦；@theme inline 不发射变量，值在使用点内联，
+   跟随 data-theme 切换 */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent-soft);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+}

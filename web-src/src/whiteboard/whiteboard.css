@@ -1,18 +1,11 @@
 /* 块笔记白板样式入口（MOKI 原生引擎 + 宿主页）。
  *
- * Tailwind v4 在这里的取舍：
- * - 不启用 Preflight：它会给全站 <ul>/<h1>… 等元素重置样式，波及块笔记编辑器；
- *   白板子树需要的最小重置写在下方 .bn-wb-scope 作用域内。
- * - 工具类不包进 @layer utilities：块笔记 style.css 是未分层的全局样式
- *   （button/input 元素规则），进了 layer 的工具类会被它们整体压过。
- * - source(none) + 显式 @source：只扫描白板目录，生成的工具类不会命中块笔记其余界面。 */
-@import "tailwindcss/theme.css";
-@import "tailwindcss/utilities.css" source(none);
+ * Tailwind 入口已上提至 ../tw.css（shadcn 引入后与宿主共用唯一入口）：
+ * source(none) + 显式 @source 的扫描范围、@custom-variant hover、
+ * 「不启用 Preflight / 工具类不进 @layer utilities」的取舍都在那边，
+ * 白板目录与 WhiteboardNote.jsx 仍在 tw.css 的 @source 清单里。
+ * 本文件保留 vendor 样式与白板子树的最小重置。 */
 @import "./vendor/moki/web/dark-list-surfaces.css";
-@source "./vendor/moki/web/components";
-@source "../WhiteboardNote.jsx";
-
-@custom-variant hover (&:hover);
 
 /* ---------- 白板子树内的最小重置（对齐 Tailwind Preflight 的相关条目） ---------- */
 :where(.bn-wb-scope, .bn-wb-scope *, .bn-wb-scope ::before, .bn-wb-scope ::after) {

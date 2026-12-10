@@ -75,7 +75,6 @@ const UI_FONT_SIZE_KEY = "bn.fontSize";
 export const UI_FONT_PRESETS = [
   { id: "sans", label: "黑体（微软雅黑）", stack: '"Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif' },
   { id: "serif", label: "宋体（思源宋体）", stack: '"Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", SimSun, serif' },
-  { id: "kai", label: "楷体（系统楷体）", stack: '"Kaiti SC", "STKaiti", KaiTi, "Noto Serif CJK SC", serif' },
 ];
 export const UI_FONT_SIZES = [12, 13, 14, 15, 16, 18];
 
@@ -97,10 +96,10 @@ export function setAccent(accent) {
   const next = normalizeAccent(accent);
   if (accent != null && accent !== "" && !next) throw new Error(t("未知主题色：{value}", { value: accent }));
   if (next) {
-    document.documentElement.style.setProperty("--accent", next);
+    document.documentElement.style.setProperty("--primary", next);
     localStorage.setItem(ACCENT_KEY, next);
   } else {
-    document.documentElement.style.removeProperty("--accent");
+    document.documentElement.style.removeProperty("--primary");
     localStorage.removeItem(ACCENT_KEY);
   }
   return next;
@@ -186,7 +185,7 @@ export function initTheme() {
   document.documentElement.dataset.theme = theme;
   document.documentElement.dataset.colorScheme = theme === "dark" ? "dark" : "light";
   const accent = getAccent();
-  if (accent) document.documentElement.style.setProperty("--accent", accent);
+  if (accent) document.documentElement.style.setProperty("--primary", accent);
   return theme;
 }
 
@@ -249,7 +248,10 @@ export class DocSaver {
       await this.inflight;
       if (!this.dirty) return;
     }
-    const read = this.field === "whiteboard" ? this.getData : this.getBlocks;
+    // field "blocks" 是普通笔记（contenteditable 块树）；白板/多维表格等 side-data
+    // 类型走 getData 快照。此前按 "===" 白板判断，多维表格保存误读 getBlocks
+    // （编辑器未打开，永远空块），每次保存都会把 sidecar 冲成默认空表。
+    const read = this.field === "blocks" ? this.getBlocks : this.getData;
     if (!this.dirty || !read) return;
     const run = async () => {
       while (this.dirty) {

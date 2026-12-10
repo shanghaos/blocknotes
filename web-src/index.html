@@ -15,12 +15,12 @@
       : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "gradient");
     document.documentElement.dataset.theme = theme;
     const accent = (localStorage.getItem("bn.accent") || "").toLowerCase();
-    if (/^#[0-9a-f]{6}$/.test(accent)) document.documentElement.style.setProperty("--accent", accent);
-    else if (/^#[0-9a-f]{3}$/.test(accent)) document.documentElement.style.setProperty("--accent", "#" + [...accent.slice(1)].map((c) => c + c).join(""));
+    // 个性化主题色写 --primary（shadcn 主令牌）；--accent 等旧名经桥接层跟随
+    if (/^#[0-9a-f]{6}$/.test(accent)) document.documentElement.style.setProperty("--primary", accent);
+    else if (/^#[0-9a-f]{3}$/.test(accent)) document.documentElement.style.setProperty("--primary", "#" + [...accent.slice(1)].map((c) => c + c).join(""));
     const uiFontStacks = {
       sans: '"Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif',
       serif: '"Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", SimSun, serif',
-      kai: '"Kaiti SC", "STKaiti", KaiTi, "Noto Serif CJK SC", serif',
     };
     const savedFont = localStorage.getItem("bn.fontFamily");
     if (uiFontStacks[savedFont]) document.documentElement.style.setProperty("--font-ui", uiFontStacks[savedFont]);
@@ -53,6 +53,8 @@
   <script>
     // 兜底诊断：模块脚本未能加载（副本缺文件 / service 地址失效 / 环境限制）
     // 时页面是静默白屏——3s 后仍无 app 实例即给出可见提示。
+    // 注意 vite dev 按需编译，远程访问（局域网/外网）的 ESM 瀑布常超 3s，
+    // 提示条出现后若 app 迟些挂载成功，要自动撤条，不能一直挂着误导用户。
     setTimeout(() => {
       if (window.__bnApp) return;
       const bar = document.createElement("div");
@@ -62,6 +64,9 @@
         : "印记前端未能启动（脚本没有加载成功）。请<b>关闭本窗口后重新打开</b>——服务地址可能已变更；若反复出现，请卸载后从插件市场重新安装本插件。<br><span style='opacity:.75'>";
       bar.innerHTML = message + location.href + "</span>";
       document.body.appendChild(bar);
+      const watch = setInterval(() => {
+        if (window.__bnApp) { clearInterval(watch); bar.remove(); }
+      }, 500);
     }, 3000);
   </script>
   <script type="module" src="/src/main.jsx"></script>

@@ -11,6 +11,11 @@ import tailwindcss from "@tailwindcss/vite";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   base: "/",
+  resolve: {
+    // shadcn 组件约定 @/ 别名（components.json aliases 同源）；
+    // find 用 "@/" 前缀而非 "@"，避免误伤 @base-ui/react 等 scoped 包
+    alias: { "@/": "/src/" },
+  },
   build: {
     outDir: "../web",
     emptyOutDir: true,
@@ -26,6 +31,8 @@ export default defineConfig({
         chunkFileNames: "assets/[name].js",
         manualChunks(id) {
           if (id.includes("/node_modules/react/") || id.includes("/node_modules/react-dom/") || id.includes("/node_modules/scheduler/")) return "react-vendor";
+          // SheetJS 体积大且只有多维表格导入用到，拆独立 chunk 避免拖累首屏 main.js
+          if (id.includes("/node_modules/xlsx/")) return "xlsx";
           return undefined;
         },
       },
@@ -35,8 +42,12 @@ export default defineConfig({
     // 独立开发：vite dev 起在 5183，/api 与 /assets 代理到本地后端服务；
     // host 钉 IPv4（默认 localhost 在 Windows 解析为 ::1，代理/浏览器双栈易踩）
     // 后端端口与 dev-all.mjs 同源（DEV_PORT，默认 24391）：避开 Windows 保留端口段
-    host: "127.0.0.1",
+    // 外网访问（默认开启）：host 默认 0.0.0.0 监听全部网卡，局域网/外网可直连；
+    // allowedHosts 放行任意 Host 头（经域名/隧道访问时 Vite 默认会拦），仅限开发环境。
+    // 需要收回本机时可 DEV_HOST=127.0.0.1 覆盖。
+    host: process.env.DEV_HOST || "0.0.0.0",
     port: 5183,
+    allowedHosts: true,
     proxy: (() => {
       const target = `http://127.0.0.1:${process.env.DEV_PORT || 24391}`;
       return {

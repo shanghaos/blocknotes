@@ -34,13 +34,14 @@ const settingsPagePrefix = "plugin-page:";
 const settingsPageTabId = (id) => `${settingsPagePrefix}${id}`;
 const ACCENT_PRESETS = [
   { name: "朱砂", value: "#b7442e" },
-  { name: "青瓷", value: "#3e6b5f" },
+  { name: "橄榄", value: "#3e6b5f" },
   { name: "黛蓝", value: "#3575f0" },
   { name: "紫棠", value: "#7c5cbf" },
   { name: "琥珀", value: "#b7791f" },
   { name: "玫红", value: "#c2416b" },
 ];
-const DEFAULT_ACCENTS = { light: "#b7442e", dark: "#e06a50", gradient: "#b7442e" };
+// 「跟随主题」时色板chip的示意色（shadcn olive primary 的近似 hex，仅供展示）
+const DEFAULT_ACCENTS = { light: "#31362a", dark: "#dfe2d8", gradient: "#31362a" };
 const SETTINGS_DEFAULT_SIZE = { width: 880, height: 800 };
 const SETTINGS_MIN_SIZE = { width: 560, height: 420 };
 const SETTINGS_VIEWPORT_GAP = 48;
@@ -423,16 +424,6 @@ export function SettingsDialog({ app }) {
               </button>
               <span className="settings-head-title">{t(activeTab.label)}</span>
             </div>
-            <div className="settings-head-actions">
-              <button
-                type="button"
-                className="settings-maximize"
-                aria-label={t(maximized ? "还原设置窗口" : "最大化设置窗口")}
-                title={t(maximized ? "还原设置窗口" : "最大化设置窗口")}
-                onClick={toggleMaximize}
-              ><SlotIcon slot={maximized ? "restore" : "maximize"} /></button>
-              <button className="settings-close" title={t("关闭 (Esc)")} onClick={() => app.closeSettings()}><SlotIcon slot="close" /></button>
-            </div>
           </div>
           <div className="settings-content">
             {tab === "appearance" && <AppearanceTab app={app} />}
@@ -444,6 +435,17 @@ export function SettingsDialog({ app }) {
             {pluginKey && <PluginDockPanel dockKey={pluginKey} />}
             {settingsPage && <SettingsPagePanel page={settingsPage} />}
           </div>
+        </div>
+        {/* 窗口控制按钮组：作为 dialog 直接子元素绝对定位右上角，对齐标题行，两态通用 */}
+        <div className="settings-head-actions">
+          <button
+            type="button"
+            className="settings-maximize"
+            aria-label={t(maximized ? "还原设置窗口" : "最大化设置窗口")}
+            title={t(maximized ? "还原设置窗口" : "最大化设置窗口")}
+            onClick={toggleMaximize}
+          ><SlotIcon slot={maximized ? "restore" : "maximize"} /></button>
+          <button className="settings-close" title={t("关闭 (Esc)")} onClick={() => app.closeSettings()}><SlotIcon slot="close" /></button>
         </div>
         <button
           type="button"
@@ -585,12 +587,12 @@ function AppearanceTab({ app }) {
         <div className="cfg-item">
           <div className="cfg-meta">
             <div className="cfg-label">{t("主题模式")}</div>
-            <div className="cfg-desc">{t("青瓷纸 / 墨夜 / 浅色（藕粉→天青渐变），顶栏月亮/太阳按钮切换亮暗")}</div>
+            <div className="cfg-desc">{t("亮色 / 深色 / 渐变（藕粉→天青），顶栏月亮/太阳按钮切换亮暗")}</div>
           </div>
           <div className="cfg-seg" role="radiogroup" aria-label={t("主题模式")}>
-            <button className={app.theme === "light" ? "active" : ""} onClick={() => setTheme("light")}><SlotIcon slot="sun" />{t("青瓷纸")}</button>
+            <button className={app.theme === "light" ? "active" : ""} onClick={() => setTheme("light")}><SlotIcon slot="sun" />{t("亮色")}</button>
             <button className={app.theme === "dark" ? "active" : ""} onClick={() => setTheme("dark")}><SlotIcon slot="moon" />{t("深色")}</button>
-            <button className={app.theme === "gradient" ? "active" : ""} onClick={() => setTheme("gradient")}><SlotIcon slot="gradient" />{t("浅色")}</button>
+            <button className={app.theme === "gradient" ? "active" : ""} onClick={() => setTheme("gradient")}><SlotIcon slot="gradient" />{t("渐变")}</button>
           </div>
         </div>
         <div className="cfg-item">

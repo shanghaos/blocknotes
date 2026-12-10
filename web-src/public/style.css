@@ -1,7 +1,7 @@
-/* 块笔记视觉体系：青瓷纸 · 松烟墨 · 朱批。
-   语义：正文是墨，批注是朱——朱砂只给批注类交互（块引/链接/活动态），
-   界格点阵呼应「块有坐标」的手稿隐喻；楷体承担展示层（文档标题/侧栏题/
-   空态邀请），雅黑承担正文，等宽承担块 ID 与代码。
+/* 块笔记视觉体系（2026-12-10 起 shadcn 令牌化，见 docs/2026-12-10-web-frontend-shadcn-migration.zh-CN.md）。
+   色彩令牌与三主题（light/dark/gradient）定义在 src/tw.css；旧令牌名（--bg/--fg/--accent…）
+   经桥接层映射到 shadcn 语义令牌，本文件的选择器无需改动。
+   字体分工：雅黑承担正文，等宽承担块 ID 与代码；Phosphor 承担图标。
    全部功能选择器与 JS 契约保持不变。 */
 
 @font-face {
@@ -27,37 +27,12 @@
 .bn-icon-calendar::before { content: "\e108"; }
 .bn-icon-notebook::before { content: "\e34e"; }
 
-/* ---------- 主题令牌 ---------- */
+/* ---------- 主题令牌 ----------
+   色彩令牌已迁至 src/tw.css（shadcn 语义令牌 + 旧名桥接层，随 data-theme 切换）；
+   本文件只保留字体/动效/布局令牌与元素级规则。 */
 :root {
-  --bg: #f2f3ee;            /* 青瓷纸 */
-  --canvas: #e5e8de;
-  --panel: #e9ebe3;
-  --card: #F7F7F8;
-  --fg: #262e28;            /* 松烟墨 */
-  --fg-mute: #5d6a5f;
-  --fg-faint: #939f94;
-  --border: #d8ddd0;
-  --border-faint: #e0e4d9;  /* 隐约分隔：笔记列|编辑区 */
-  --rp-track: rgba(38, 46, 40, 0.045);
-  --accent: #b7442e;        /* 朱砂 */
-  --accent-deep: color-mix(in srgb, var(--accent) 82%, #000);
-  --accent-soft: color-mix(in srgb, var(--accent) 8%, transparent);
-  --accent-ring: color-mix(in srgb, var(--accent) 28%, transparent);
-  --sel: color-mix(in srgb, var(--accent) 14%, transparent);
-  --mark: rgba(244, 208, 94, 0.5);
-  --code-bg: rgba(62, 107, 95, 0.08);   /* 苔绿 tint */
-  --ok: #3e6b5f;
-  --warn: #a06e1e;
-  --danger: #b7442e;
-  --quote: #7b877c;
-  --grid-dot: rgba(38, 46, 40, 0.06);   /* 稿纸界格 */
-  --shadow: 0 8px 28px rgba(38, 46, 40, 0.16);
-  --shadow-soft: 0 3px 14px rgba(38, 46, 40, 0.06);
-  --radius: 12px;
-  --radius-lg: 18px;
   --font-ui: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
   --font-ui-size: 14px;
-  --font-display: "Kaiti SC", "STKaiti", KaiTi, "Noto Serif SC", "Songti SC", serif;
   --font-mono: "Cascadia Mono", Consolas, "JetBrains Mono", ui-monospace, monospace;
   --mono: var(--font-mono);
 
@@ -77,48 +52,15 @@
      栏外层裁剪容器宽 = 它减去 --nb-clip-delta（≤980px 顶栏轨道比「左缝 4px + 栏宽」宽 4px，
      取值见媒体查询）。 */
   --nb-pane-width: 188px;
+  /* 笔记列表列宽：拖动右缘分隔条后由 App 在 .topbar/.app-body 上写内联值覆盖 */
+  --dl-pane-width: 252px;
   --nb-track-open: 192px;
   --nb-clip-delta: 0px;
   --nb-open-now: var(--nb-track-open);
 }
-:root[data-theme="dark"] {
-  --bg: #141714;            /* 墨夜 */
-  --canvas: #0d100d;
-  --panel: #191d19;
-  --card: #1f2420;
-  --fg: #d9ded3;
-  --fg-mute: #8d988c;
-  --fg-faint: #5f6a5f;
-  --border: #2b322b;
-  --border-faint: #232823;
-  --rp-track: rgba(0, 0, 0, 0.24);
-  --accent: #e06a50;
-  --accent-deep: color-mix(in srgb, var(--accent) 82%, #fff);
-  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
-  --accent-ring: color-mix(in srgb, var(--accent) 35%, transparent);
-  --sel: color-mix(in srgb, var(--accent) 16%, transparent);
-  --mark: rgba(240, 206, 110, 0.28);
-  --code-bg: rgba(122, 166, 150, 0.10);
-  --ok: #7fae9c;
-  --warn: #d3a24a;
-  --danger: #e06a50;
-  --quote: #6c7a6e;
-  --grid-dot: rgba(217, 222, 211, 0.05);
-  --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
-  --shadow-soft: 0 3px 16px rgba(0, 0, 0, 0.24);
-}
 
-/* 浅色主题（藕粉→天青渐变底色）：整页纵向粉彩渐变打底（底部藕粉 → 顶部天青，99% 处到顶色后保持）。
-   内容区与设置导航使用指定的冷灰蓝 #EEF1F5，card 保持更亮的纸面，输入框、配置面板
-   与侧栏不再沿用青瓷绿；顶栏与 dock 栏透明融入渐变，面板缝隙继续透出底色。 */
-:root[data-theme="gradient"] {
-  --canvas: #ebeaf4; /* 渐变中段的近似色，供白板便签等画布色使用 */
-  --bg: #eef1f5;
-  --panel: #eef1f5;
-  --card: #f8fafc;
-  --border: #dce2ea;
-  --border-faint: #e7ebf0;
-}
+/* gradient 主题的画布与面板规则：令牌覆写在 tw.css（--background/--card/--border 等），
+   这里只保留渐变打底与透明栏布局 */
 :root[data-theme="gradient"] #root {
   background: linear-gradient(to top, #f3e7e9 0%, #e3eeff 99%, #e3eeff 100%);
 }
@@ -260,7 +202,8 @@ textarea:focus-visible, [tabindex]:focus-visible {
   border-radius: var(--radius);
 }
 .nb-pane-clip > .nb-pane { height: calc(100% - 8px); }
-.dl-pane { width: 252px; }
+/* 右边距让给 .dl-splitter：列|编辑区之间仍只有一条 4px 缝 */
+.dl-pane { width: var(--dl-pane-width); margin-right: 0; }
 .nb-head {
   display: flex;
   align-items: center;
@@ -367,7 +310,8 @@ textarea:focus-visible, [tabindex]:focus-visible {
   background: var(--sel); box-shadow: inset 0 0 0 1px var(--accent-ring);
   color: var(--fg);
 }
-/* 白纸（面包屑行起的正文区）作为圆角卡片浮在缝色上，四周缺口与缝隙一色 */
+/* 白纸（面包屑行起的正文区）作为圆角卡片浮在缝色上，四周缺口与缝隙一色；
+   左右两侧上下角对称收圆：左上/左下由 .crumbs / .doc-area 承担，右侧同弧度。 */
 .main {
   flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column;
   position: relative;
@@ -396,8 +340,6 @@ textarea:focus-visible, [tabindex]:focus-visible {
   from { transform: scaleX(0); }
   to { transform: scaleX(1); }
 }
-/* 编辑区横排容器：workarea + 右侧第二编辑区并排（.main 本身是纵向 flex） */
-.editor-row { flex: 1; min-width: 0; min-height: 0; display: flex; position: relative; }
 .workarea { flex: 1; min-width: 0; min-height: 0; display: flex; position: relative; --rp-reserve: 0px; }
 
 /* ---------- 同文档双窗对照 ---------- */
@@ -449,28 +391,74 @@ textarea:focus-visible, [tabindex]:focus-visible {
 /* 拆分时主栏不再吃满宽度：右栏预留由 workarea 的 --rp-reserve 统一处理 */
 .split-workspace:not(.split-single) .doc-area { margin-right: 0; margin-left: 0; }
 
-/* ---------- 右侧第二编辑区（独立页签 + 独立编辑器实例） ---------- */
+/* ---------- 笔记列表右缘分隔条（与 .side-splitter 同构） ----------
+   4px 命中区，视觉线默认透明，hover/键盘聚焦才显朱砂；双击恢复默认列宽。 */
+.dl-splitter {
+  flex: none; width: 4px; cursor: col-resize; touch-action: none;
+  position: relative; z-index: 3; background: transparent;
+}
+.dl-splitter::after {
+  content: ""; position: absolute; top: 8px; bottom: 8px; left: 50%; width: 2px;
+  background: transparent; transform: translateX(-50%);
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+.dl-splitter:hover::after, .dl-splitter:focus-visible::after { background: var(--accent); }
+.dl-splitter:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* ---------- 右侧第二编辑区（app-body 独立列，与 .dl-pane 同构） ---------- */
 .side-splitter {
-  flex: 0 0 8px; width: 8px; cursor: col-resize; touch-action: none;
-  position: relative; z-index: 3; background: var(--bg);
+  flex: none; width: 4px; cursor: col-resize; touch-action: none;
+  position: relative; z-index: 3; background: transparent;
 }
 .side-splitter::after {
-  content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px;
-  background: var(--border); transform: translateX(-50%);
+  content: ""; position: absolute; top: 8px; bottom: 8px; left: 50%; width: 2px;
+  background: transparent; transform: translateX(-50%);
   transition: background-color var(--motion-fast) var(--ease-standard);
 }
 .side-splitter:hover::after, .side-splitter:focus-visible::after { background: var(--accent); }
 .side-splitter:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.side-pane {
-  flex: 0 0 var(--side-width, 32%); min-width: 180px; max-width: 60%;
-  min-height: 0; margin-bottom: 4px; display: flex; flex-direction: column;
-  background: var(--card); border: 1px solid var(--border-faint);
-  border-radius: var(--radius); overflow: hidden;
+/* ---------- 侧栏拖动缓冲区（越界虚拟区域） ----------
+   侧栏钳在最小宽度后指针继续右移、滑到侧栏表面上方：半透明矩形虚拟遮罩从最小
+   宽度边缘（侧栏左缘）起跟随指针在侧栏上扫过；越过侧栏宽度一半进入预警态
+   （✕ 提示），松开鼠标才隐藏侧栏。 */
+.side-drag-ghost {
+  position: absolute; top: 4px; bottom: 4px; z-index: 3;
+  pointer-events: none;
+  border-left: 2px dashed var(--accent);
+  background: var(--accent-soft);
+  opacity: 0.6;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--accent);
+  /* 遮罩尺寸由拖动 rAF 逐帧命令式改写：contain 限制重排范围，
+     短过渡插值抹平指针事件间隙，跟手无跳变 */
+  contain: layout paint;
+  transition: width 60ms linear;
 }
+.side-drag-ghost[hidden] { display: none; }
+.side-drag-ghost .side-drag-hint {
+  opacity: 0; transform: scale(0.8);
+  transition: opacity var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
+  font-size: 13px; line-height: 1;
+}
+.side-drag-ghost.armed .side-drag-hint { opacity: 1; transform: none; }
+/* 展开时 flex-basis 读动画变量 --side-w-now（App.jsx SidePane 逐帧改写），
+   静止态回落到内联 --side-width 百分比 */
+.side-pane {
+  flex: 0 0 var(--side-w-now, var(--side-width, 28%)); min-width: 200px; max-width: 50%;
+  /* 左缝让给 4px 分隔条：主编辑区与侧栏之间只留一条 4px 缝，与笔记列|主编辑区同宽；
+     避免「分隔条 4px + 左边距 4px」叠成 8px 双缝 */
+  margin: 4px 4px 4px 0; min-height: 0; display: flex; flex-direction: column;
+  /* 与主编辑区白纸同底色：两栏读作并排的两张同色卡片 */
+  background: var(--card); border: 0; border-radius: var(--radius);
+  overflow: hidden;
+}
+/* 收展动画期间（data-freeze 由 App.jsx 写入）：内容保持落位宽度、被边缘裁掉而
+   不重排（与笔记本栏 .nb-pane-clip 同构）；动画结束移除冻结，回落百分比宽度 */
+.side-pane[data-freeze] > * { width: var(--side-freeze-w); }
 .side-pane.is-active { box-shadow: inset 0 2px 0 0 var(--accent); }
 .side-tabs {
   flex: none; display: flex; align-items: stretch; gap: 2px;
-  padding: 6px 8px; border-bottom: 1px solid var(--border);
+  padding: 8px 12px; border-bottom: 1px solid var(--border-faint);
   background: var(--muted); overflow-x: auto; scrollbar-width: none;
 }
 .side-tab {
@@ -488,11 +476,14 @@ textarea:focus-visible, [tabindex]:focus-visible {
 }
 .side-add:hover { color: var(--accent); background: var(--accent-soft); }
 .side-doc { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.side-doc-head { flex: none; display: flex; align-items: center; gap: 6px; padding: 12px 14px 0; }
+.side-doc-head {
+  flex: none; display: flex; align-items: center; gap: 6px;
+  padding: 8px 14px; border-bottom: 1px solid var(--border-faint);
+}
 .side-doc-title {
   flex: 1; min-width: 0; border: 0; outline: none; background: transparent;
-  font-family: var(--font-display); font-size: 20px; font-weight: 400;
-  line-height: 1.3; color: var(--fg); padding: 0;
+  font-size: 15px; font-weight: 500;
+  line-height: 1.4; color: var(--fg); padding: 0;
 }
 .side-doc-title::placeholder { color: var(--fg-faint); }
 .side-doc-close {
@@ -516,12 +507,8 @@ textarea:focus-visible, [tabindex]:focus-visible {
   --doc-inline-padding: 20px;
   flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-y: auto;
   margin-bottom: 4px;
-  border-bottom-left-radius: var(--radius);
+  border-bottom-left-radius: var(--radius); border-bottom-right-radius: var(--radius);
   background-color: var(--card);
-  /* 签名：稿纸界格——块有坐标 */
-  background-image: radial-gradient(var(--grid-dot) 1px, transparent 1.3px);
-  background-size: 24px 24px;
-  background-position: 12px 12px;
   transition: margin var(--motion-normal) var(--ease-standard);
 }
 .workarea[data-rp-side="right"] .doc-area { margin-right: var(--rp-reserve); }
@@ -555,7 +542,7 @@ textarea:focus-visible, [tabindex]:focus-visible {
 .folder-view .fv-title .doc-icon-btn { width: 22px; height: 22px; border-radius: 6px; font-size: 17px; flex: none; }
 .folder-view .fv-title .doc-icon-glyph .icon-svg { width: 17px; height: 17px; }
 .folder-view .fv-title-text {
-  font-family: var(--font-display); font-size: 18px; font-weight: 600;
+  font-size: 18px; font-weight: 600;
   max-width: 38vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .folder-view .fv-count { font-size: 12.5px; color: var(--fg-faint); white-space: nowrap; }
@@ -637,7 +624,7 @@ textarea:focus-visible, [tabindex]:focus-visible {
 .folder-view .fv-empty {
   width: 100%; max-width: 960px; margin: 0 auto;
   padding: 72px 0; text-align: center;
-  color: var(--fg-faint); font-family: var(--font-display); font-size: 15px;
+  color: var(--fg-faint); font-size: 15px;
 }
 @media (max-width: 640px) {
   .folder-view { padding: 8px 14px 24px; gap: 10px; }
@@ -758,7 +745,8 @@ textarea:focus-visible, [tabindex]:focus-visible {
 .topbar {
   --topbar-dock-width: 0px;
   --topbar-notebook-width: 192px; /* 与下方栏位对齐：轨 38 + 左缝 4 + 面板 188 + 右缝 4（右缝属笔记列左边距） */
-  --topbar-doclist-width: 260px;
+  /* 与笔记列同宽 + 4px 缝：拖动列宽时顶栏轨道跟着走 */
+  --topbar-doclist-width: calc(var(--dl-pane-width) + 8px);
   position: relative; z-index: 50; flex: none; min-width: 0;
   display: grid; align-items: center;
   /* 笔记本列轨道读 --nb-open-now：收展时由 motion 逐帧改写（与下方笔记本栏同一条时间线），
@@ -976,7 +964,7 @@ textarea:focus-visible, [tabindex]:focus-visible {
 .new-space-mark .icon-svg { width: 20px; height: 20px; }
 .new-space-heading { min-width: 0; }
 .new-space-heading h1 {
-  margin: 0; font-family: var(--font-display); font-size: 22px; font-weight: 700;
+  margin: 0; font-size: 22px; font-weight: 700;
   line-height: 1.3; letter-spacing: -0.02em;
 }
 .new-space-heading p { margin: 4px 0 0; color: var(--fg-mute); font-size: 13px; line-height: 1.6; }
@@ -1052,12 +1040,13 @@ textarea:focus-visible, [tabindex]:focus-visible {
   animation: status-pulse 1.2s ease-in-out infinite;
 }
 
-/* 面包屑行即「白纸」顶缘：通铺到侧栏分界，左上角收圆，缺口露出主列底色与侧栏连成一体。
+/* 面包屑行即「白纸」顶缘：通铺到侧栏分界，左右上角同弧度收圆（与 .doc-area 的两个下角呼应），
+   缺口露出主列底色与侧栏连成一体。
    顶边与笔记本栏/笔记列同留 4px 缝：原先贴着顶栏底缘起，比两侧栏高出一条缝。 */
 .crumbs {
   display: flex; align-items: center; gap: 2px; flex-wrap: wrap;
   margin: 4px 0 0; padding: 12px 8px 5px 18px; font-size: 12px; color: var(--fg-mute);
-  border: none; border-radius: var(--radius) 0 0 0;
+  border: none; border-radius: var(--radius) var(--radius) 0 0;
   min-height: 38px; background: var(--card);
 }
 .crumb { padding: 1px 6px; border-radius: 6px; color: var(--fg-mute); transition: background-color 0.15s, color 0.15s; }
@@ -1081,7 +1070,6 @@ textarea:focus-visible, [tabindex]:focus-visible {
 }
 .doc-title {
   border: none; outline: none; background: transparent;
-  font-family: var(--font-display);
   font-size: 30px; font-weight: 400; letter-spacing: 0.01em; line-height: 1.3;
   padding: 0; color: var(--fg);
   flex: 1; min-width: 0;
@@ -1537,7 +1525,6 @@ sup, sub { font-size: 0.72em; }
 /* ---------- 左栏 ---------- */
 .sb-head { padding: 14px 12px 6px; }
 .sb-title {
-  font-family: var(--font-display);
   font-weight: 400; font-size: 17px; letter-spacing: 0.02em;
   margin-bottom: 10px;
 }
@@ -1822,35 +1809,17 @@ sup, sub { font-size: 0.72em; }
   outline: 2px solid var(--accent); outline-offset: 1px;
 }
 
-/* 最大化态：全屏铺开，左导航改为顶部页签条（与移动端 ≤640px 布局同一形态）。
+/* 最大化态：全屏铺开，保留左导航侧栏（页签维持竖排，不切顶部横排）。
    几何 CSS 变量（--settings-width/left 等）仍写在内联样式上，这里整体覆盖。 */
 .settings-dialog[data-maximized="true"],
 .settings-dialog[data-maximized="true"][data-positioned="true"] {
   inset: 0; margin: 0; left: 0; top: 0;
   width: 100vw; height: 100vh; height: 100dvh;
-  max-width: none; border-radius: 0; border: 0;
-  flex-direction: column;
+  border-radius: 0; border: 0;
 }
+/* 最大化后拖拽/缩放把手不可用，隐藏；退出最大化走窗口控制里的「还原」 */
 .settings-dialog[data-maximized="true"] .settings-drag-handle,
 .settings-dialog[data-maximized="true"] .settings-resize-handle { display: none; }
-.settings-dialog[data-maximized="true"] .settings-nav {
-  width: 100%; flex: none; flex-direction: row; align-items: center;
-  overflow-x: auto; scrollbar-width: none;
-  padding: 8px 10px; border-right: 0; border-bottom: 1px solid var(--border);
-}
-.settings-dialog[data-maximized="true"] .settings-nav-item { flex: none; white-space: nowrap; }
-.settings-dialog[data-maximized="true"] .settings-nav-item.active { box-shadow: inset 0 2px 0 0 var(--accent); }
-/* 窗口控制按钮（最大化/还原 + 关闭）浮到顶部页签条右端：
-   隐藏整个旧标题栏（拖拽把手已不可用、标题与当前页签重复），
-   页签条右侧留出按钮宽度，横向滚动的页签不会钻到按钮底下。 */
-.settings-dialog[data-maximized="true"] .settings-head { display: none; }
-.settings-dialog[data-maximized="true"] .settings-nav { padding-right: 96px; }
-.settings-dialog[data-maximized="true"] .settings-head-actions {
-  position: absolute; top: 8px; right: 10px; z-index: 2;
-}
-.settings-dialog[data-maximized="true"] .settings-main { width: 100%; min-height: 0; }
-.settings-dialog[data-maximized="true"] .settings-content { min-height: 0; }
-.settings-dialog[data-maximized="true"] .settings-nav-foot { display: none; }
 
 /* 弹窗退出期间（.is-closing）不可交互；退场动画结束后 DOM 由 usePresence/dismissOverlay 卸载。
    设置对话框走 AnimatePresence（退出时 inert），不经过这里。 */
@@ -1881,8 +1850,10 @@ sup, sub { font-size: 0.72em; }
   padding: 12px 20px;
 }
 .settings-head-leading { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.settings-head-actions { display: flex; align-items: center; gap: 6px; flex: none; }
-.settings-head-title { font-family: var(--font-display); font-size: 16px; font-weight: 700; }
+/* 窗口控制按钮组是 dialog 直接子元素，不随标题栏一起布局；
+   非最大化与最大化都常驻右上角，对齐标题行（head padding 12px/20px）。 */
+.settings-head-actions { position: absolute; top: 11px; right: 20px; z-index: 2; display: flex; align-items: center; gap: 6px; }
+.settings-head-title { font-size: 16px; font-weight: 700; }
 .settings-maximize,
 .settings-close {
   padding: 2px 9px; border-radius: 7px; color: var(--fg-mute); font-size: 13px;
@@ -2154,7 +2125,7 @@ sup, sub { font-size: 0.72em; }
 .toast[data-tone="error"] { color: var(--danger); border-color: var(--accent-ring); }
 
 /* 空编辑态：手稿的邀请 */
-.bn-empty { color: var(--fg-faint); font-family: var(--font-display); font-size: 16px; }
+.bn-empty { color: var(--fg-faint); font-size: 16px; }
 
 /* 滚动条 */
 ::-webkit-scrollbar { width: 9px; height: 9px; }
@@ -2165,10 +2136,9 @@ sup, sub { font-size: 0.72em; }
 /* ---------- 响应与降级 ---------- */
 @media (max-width: 980px) {
   /* 与 .topbar 的 192px / 156px 同值：轨道 = 156px 时裁剪容器 = 156 − 4 = 左缝 4px + 栏宽 148px */
-  :root { --nb-pane-width: 148px; --nb-track-open: 156px; --nb-clip-delta: 4px; }
-  .dl-pane { width: 210px; }
+  :root { --nb-pane-width: 148px; --dl-pane-width: 210px; --nb-track-open: 156px; --nb-clip-delta: 4px; }
   .crumbs { padding-right: 14px; padding-left: 14px; }
-  .topbar { --topbar-notebook-width: 156px; --topbar-doclist-width: 218px; padding-right: 6px; }
+  .topbar { --topbar-notebook-width: 156px; padding-right: 6px; }
   .dl-head { gap: 6px; padding-left: 10px; padding-right: 10px; }
   .dl-head .file-tree-actions { gap: 2px; }
   .dl-head .file-tree-actions .sb-btn-icon { width: 26px; height: 26px; }
@@ -2340,7 +2310,7 @@ sup, sub { font-size: 0.72em; }
 /* 白板页 = 一张连续纸面：标题行透明压在纸面上，不压边框线；画布区不再留灰衬底，
    画布（引擎自带点阵界格）直接从标题行下方铺满 doc-area，「画布续纸」。
    暗色下整块 doc-area 用引擎同款深蓝底（whiteboard.css .native-whiteboard），标题行随之入纸。 */
-.doc-area.is-whiteboard { overflow: hidden; background-image: none; }
+.doc-area.is-whiteboard { overflow: hidden; }
 html[data-color-scheme="dark"] .doc-area.is-whiteboard { background-color: #151a28; }
 .doc-area.is-whiteboard > .doc-title-row {
   width: 100%; max-width: none; margin: 0; padding: 13px 18px 11px;
@@ -2352,7 +2322,7 @@ html[data-color-scheme="dark"] .doc-area.is-whiteboard { background-color: #151a
 /* 面板由顶部图标按需打开；宽度由面板内拖拽状态写入 --rp-width。 */
 .rightpane.rp-open { width: var(--rp-width, 260px); bottom: auto; }
 .rp-whiteboard-summary { padding: 4px 2px; }
-.rp-whiteboard-count { font: 24px/1.2 var(--font-display); color: var(--fg); margin-bottom: 10px; }
+.rp-whiteboard-count { font: 24px/1.2 var(--font-ui); color: var(--fg); margin-bottom: 10px; }
 .rp-whiteboard-count span { margin-left: 6px; font: 11px/1 var(--font-ui); color: var(--fg-faint); }
 .rp-whiteboard-list { display: flex; flex-direction: column; gap: 2px; }
 .rp-whiteboard-item {
@@ -2390,7 +2360,7 @@ html[data-color-scheme="dark"] .doc-area.is-whiteboard { background-color: #151a
   /* 窄屏单纸视图：双窗对照退化为单栏，镜像栏与分隔条隐藏 */
   .split-workspace, .split-workspace.split-single { display: contents; }
   .split-pane.split-main { flex: 1 1 auto; }
-  .split-pane.split-mirror, .split-handle { display: none; }
+  .split-pane.split-mirror, .split-handle, .dl-splitter { display: none; }
   /* .main 的 rise 入场在 fill both 结束后残留 identity matrix，会让 fixed
      子元素（底部面板）以 .main 为包含块而变窄；窄屏停用该入场动画 */
   .main { animation: none; }
@@ -2549,6 +2519,7 @@ html[data-color-scheme="dark"] .doc-area.is-whiteboard { background-color: #151a
   .settings-nav-item { flex: none; white-space: nowrap; }
   .settings-nav-foot { display: none; }
   .settings-head { padding: 10px 14px; }
+  .settings-head-actions { top: 8px; right: 10px; } /* 与移动端页签条 padding(8px/10px) 对齐 */
   .settings-content { padding: 12px 14px 20px; }
 
   .toast { bottom: calc(14px + env(safe-area-inset-bottom, 0px)); max-width: calc(100vw - 24px); }
@@ -2662,6 +2633,18 @@ html[data-color-scheme="dark"] .doc-area.is-whiteboard { background-color: #151a
 .db-modal-actions button { padding: 7px 14px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel); color: var(--fg); font: inherit; font-size: 13px; cursor: pointer; }
 .db-modal-actions button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .db-modal-actions button.danger { color: var(--danger); }
+.db-import-drop { display: flex; align-items: center; justify-content: center; min-height: 58px; padding: 12px; margin-bottom: 10px; border: 1px dashed var(--border); border-radius: 9px; color: var(--fg-mute); font-size: 13px; cursor: pointer; }
+.db-import-drop:hover { border-color: var(--accent); color: var(--accent); }
+.db-import-drop-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 8px; }
+.db-import-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--fg-mute); margin-bottom: 10px; }
+.db-import-modes { display: flex; gap: 16px; }
+.db-import-modes label { margin-bottom: 0; }
+.db-import-stats { font-size: 12px; color: var(--fg-faint); margin-bottom: 6px; }
+.db-import-preview { max-height: 220px; overflow: auto; border: 1px solid var(--border); border-radius: 7px; }
+.db-import-preview table { border-collapse: collapse; width: 100%; font-size: 12px; }
+.db-import-preview th, .db-import-preview td { border-bottom: 1px solid var(--border); padding: 4px 8px; text-align: left; white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.db-import-preview th { position: sticky; top: 0; background: var(--panel); color: var(--fg-mute); font-weight: 500; }
+.db-import-error { color: var(--danger); font-size: 12px; margin-top: 8px; }
 .db-chip-list, .db-relation-picker { display: flex; flex-wrap: wrap; gap: 5px; }
 .db-chip { padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--fg-mute); font: inherit; font-size: 12px; cursor: pointer; }
 .db-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
