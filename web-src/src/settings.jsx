@@ -34,7 +34,7 @@ const settingsPagePrefix = "plugin-page:";
 const settingsPageTabId = (id) => `${settingsPagePrefix}${id}`;
 const ACCENT_PRESETS = [
   { name: "朱砂", value: "#b7442e" },
-  { name: "橄榄", value: "#3e6b5f" },
+  { name: "青瓷", value: "#3e6b5f" },
   { name: "黛蓝", value: "#3575f0" },
   { name: "紫棠", value: "#7c5cbf" },
   { name: "琥珀", value: "#b7791f" },

@@ -82,6 +82,26 @@
 - `pnpm build` 通过；`pnpm dev:all` 手测：三主题切换（含设置页）、命令面板热键与过滤、确认对话框、编辑器/白板（Tailwind 作用域无误伤）、blocknotes-git 插件主题跟随、mermaid 插件漂移色修复
 - 跑 smoke/ 相关冒烟；`pnpm check:i18n`；main.js 体积增量记录（base-ui/cva/clsx/tailwind-merge/cmdk 进宿主 bundle，预期内）
 
+## 配色体系速览（单一事实源：`web-src/src/theme.css`）
+
+用色规则沿用原视觉体系「青瓷纸 · 松烟墨 · 朱批」：正文是墨，批注是朱——朱砂只给批注类交互（块引、链接、活动态、强调与危险），正文 / 面板 / 线一律走墨的浓淡。半透明色由基色 `color-mix` 派生，不写 rgba 字面量。
+
+| 原色 | 青瓷纸 | 墨夜 | 用在哪 |
+|---|---|---|---|
+| 松烟墨 `--ink` | `#262e28` | `#d9ded3` | 正文；淡墨 `#5d6a5f / #8d988c`、隐墨 `#939f94 / #5f6a5f` |
+| 朱砂 `--cinnabar` | `#b7442e` | `#e06a50` | 主色、链接、活动态、危险、代码关键字 |
+| 苔绿 `--moss` | `#3e6b5f` | `#7fae9c` | 成功、NOTE 批注、代码底与描边 |
+| 琥珀 `--amber` | `#a06e1e` | `#d3a24a` | 警示、WARNING 批注、代码数字 |
+| 草绿 `--grass` | `#4e7d3c` | `#8cba6e` | 提示、TIP 批注、代码字符串 |
+
+表面由外到内：画布 `#e5e8de / #0d100d` → 纸 `#f2f3ee / #141714` → 面板 `#e9ebe3 / #191d19` → 卡 `#F7F7F8 / #1f2420`；线 `#d8ddd0 / #2b322b`。渐变主题只换表面组（`#eef1f5` 系）并铺 `--canvas-gradient`。透明度阶梯：强调色 晕染 8%→12% / 选中 14%→16% / 描边 28%→35%（亮→暗）；状态色 晕染 `--tint` 8%→10% / 描边 `--tint-strong` 14%→16%；遮罩 `--overlay` 各主题同值。
+
+个性化主题色（设置页「主题色」）写内联 `--primary`，旧名 `--accent` 与所有派生色跟随；代码关键字与 CAUTION 批注用固定的 `--cinnabar` / `--callout-caution`，不跟随。
+
+**刻意未收编**（各自有独立归属）：白板引擎自有皮肤（`whiteboard.css` 与 `WhiteboardNote.jsx` 的薰衣草紫工具栏色，收编等于重做设计）；插件自有 CSS（blocknotes-git、bundled-plugins）；插件信封区的无色相中性灰（`rgba(127,127,127,x)`，主题通用）；mask 里的 `#000`（形状不是颜色）；`index.html` 首帧脚本的兜底色（先于 CSS 执行）；旧命令面板的死 CSS（`.cmd-palette-*`，待清理死代码时一并删）。
+
+**审计发现、未擅动**：`.agent-doc-link { color: var(--sel) }`（agent.css）把 14% 透明的选区色当链接文字色，回退值却是一个实色蓝，疑似笔误；迁移前后表现一致，是否改成 `var(--accent)` 待定。
+
 ## 后续（不在本次范围）
 
 - 存量界面逐步迁 shadcn（设置模态、插件市场等）+ 死 CSS 清理
@@ -111,3 +131,9 @@
 11. **桥接层选择器特异性坑（重要）**：`--accent` 在令牌块（`:root[data-theme=…]`，特异性 0,2,0）里是 shadcn 悬停表面色，桥接别名若只写在裸 `:root`（0,1,0）会被压制——页签顶线（`.tab.active::after` 消费 `var(--accent)`）画成表面色而隐形。修法：桥接块选择器全枚举四个主题态，与令牌块同级、源顺序在后。凡桥接变量与令牌块重名处都受此约束。
 12. **三主题全部回填原配色（用户指定，2026-12-10）**：dark 回填墨夜、light 回填青瓷纸（background #f2f3ee/foreground #262e28/card #F7F7F8/primary 朱砂 #b7442e/secondary·panel #e9ebe3/canvas #e5e8de/border #d8ddd0…）、gradient 维持原渐变覆写值（#eef1f5/#f8fafc/#dce2ea/#ebeaf4）并补回遗漏的 `--panel: #eef1f5`。shadcn 语义令牌到各主题语义块，旧名直值统一放**文件末尾主题覆写区**（dark → light → gradient 三个覆写块）。
 13. **主题覆写必须全部排在桥接枚举块之后（坑 11/12 的终极形态）**：桥接枚举块含全部四个主题态选择器，任何主题覆写块若位于其前，同名令牌（--canvas/--panel 等）会被桥接派生式压回——gradient 的 `--panel/--canvas` 曾因此失效一次。最终结构约定：`令牌区（light 默认 + dark 语义块）→ 桥接枚举块 → @theme inline → 末尾主题覆写区（dark/light/gradient 三个 0,2,0 块，顺序即三者在无匹配交叉时的兜底优先级）`。olive 色板至此完全退出（仅 chart-1..5 保留 olive 组——原体系无图表色）。
+14. **配色整理（2026-12-10，用户要求「整理前端配色」）——本条取代 11–13 的结构约定**：令牌从 tw.css 拆出为独立的 `web-src/src/theme.css`（配色单一事实源），坑 11–13 的顺序陷阱随之消除。新结构：`§0 别名（裸 :root，最先声明，只放主题无关的等价关系）→ §1 青瓷纸默认块（裸 :root，只放直值）→ §2 墨夜块（[data-theme="dark"]，只写不同值）→ §3 渐变块（[data-theme="gradient"]，只覆写表面组）`。主题块写在别名之后，天然覆盖别名，不再需要末尾覆写区。tw.css 只剩 Tailwind 接线（import / @source / @custom-variant / @theme inline）。速览见下文「配色体系速览」。
+    - 收编为令牌的硬编码：五色批注（`--callout-*`，底色 = 标题色按 `--tint` 晕染）、语法高亮（`--syntax-*`，关键字固定朱砂、不随个性化主题色）、代码块描边（`--code-border`）、状态徽标底色（`--ok-soft` / `--warn-soft`）、主色上的字（`--primary-foreground`）、遮罩（`--overlay` 墨纱）、白板暗底（`--wb-canvas-dark`，与 whiteboard.css 同源）、渐变画布（`--canvas-gradient`）；连带删掉 7 条 dark 专指规则。
+    - 有意可见的变化只有两处：① 遮罩统一为一种墨纱（原 .32/.35/.4/.45 四档 → `rgba(20,23,20,.4)`；shadcn 对话框自带的 10% 黑 + 模糊改用同一令牌，等于恢复迁移前确认框的遮罩）；② 晕染透明度统一（批注底 亮 8% / 暗 10%，WARNING、CAUTION 与暗色 IMPORTANT 相差 1–2%）。
+    - 修掉我迁移时带入的回归：`--muted` 两处消费点（镜像栏头、侧栏页签条）原本透明、迁移后变灰；圆角 12px 被改成 10px，回 12px/18px；渐变主题（默认主题）的 `--fg-faint` 曾被派生成 70% 淡墨，回原值；色板名「橄榄」回「青瓷」；plugin-market.css 两处悬空 `var(--font-display)`。
+    - 验证方法：改动前在三主题 ×（个性化 / 默认主色）下抓 47 个探针元素的计算样式 + 全页「类名 → 颜色」指纹，存在页面 localStorage，改后逐项 diff。全部差异可归因：序列化形式（rgba → color(srgb)）、上述两处有意变化、过渡动画假象（内置浏览器页签不在前台时 `transition: color` 不推进，读到的是起点色）。
+15. **补迁移欠账——UI 冒烟未同步**：换 AlertDialog、把主题色写入目标改成 `--primary` 之后，我只跑过 API 冒烟。带界面的冒烟里 `smoke_bazaar_ui` / `smoke_plugin_service` / `smoke_ui` 仍在找旧确认框类名与内联 `--accent`，自 24068a3 起一直失败（`smoke_bazaar_ui` 25 过 14 败，S5–S9 连锁）。现已按 `data-slot` 钩子驱动（alert-dialog-content / title / description / action / cancel，新增 `confirm-detail`、`confirm-check`）；主题色断言改为「内联读 `--primary`、计算值读 `--accent`」，两头都验。四套全绿：markdown-ui 23、bazaar-ui 39、plugin-service 114、ui 184。

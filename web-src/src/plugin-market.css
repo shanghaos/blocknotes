@@ -45,25 +45,25 @@
 }
 
 /* 伴生服务（2026-12-08 信任模型）：市场卡片的「后台服务」徽标、已安装页待批准行的警示态 */
-.cfg-service-badge { color: var(--warn); border-color: var(--warn); background: rgba(160, 110, 30, 0.08); }
+.cfg-service-badge { color: var(--warn); border-color: var(--warn); background: var(--warn-soft); }
 .cfg-plugin-row[data-awaiting-trust="true"] { background: var(--accent-soft); }
 .cfg-trust-hint { color: var(--warn); font-size: 12px; line-height: 1.6; }
 .cfg-trust-hint strong { font-weight: 600; }
 
-/* 能力提供方（M4 §3.2）：账目式缝行——楷体缝名、线迹、生效徽标、下拉切换。
+/* 能力提供方（M4 §3.2）：账目式缝行——缝名、线迹、生效徽标、下拉切换。
    线迹是本区的签名元素：缝由提供方「缝」进内核，线型与颜色编码运行态——
    实线青绿=运行中，虚线赭黄=未就绪，点线墨灰=内置缺省，断线=无提供方；
-   颜色全取主题令牌，明暗两主题自适应，动效只有线迹换色的过渡。 */
+   颜色全取主题令牌（theme.css），明暗两主题自适应，动效只有线迹换色的过渡。 */
 .cfg-item.cfg-seams { display: block; padding: 0; }
 .cfg-seams-head { padding: 10px 14px 8px; }
-.cfg-seams .cfg-label { font-family: var(--font-display); font-size: 14px; letter-spacing: 1px; }
+.cfg-seams .cfg-label { font-size: 14px; letter-spacing: 1px; }
 .cfg-seams-row {
   --thread: var(--fg-faint);
   position: relative; display: flex; align-items: center; flex-wrap: wrap;
   gap: 4px 10px; padding: 8px 14px 9px; border-top: 1px solid var(--border);
 }
 .cfg-seams-name {
-  min-width: 64px; font-family: var(--font-display); font-size: 14px; font-weight: 600;
+  min-width: 64px; font-size: 14px; font-weight: 600;
   letter-spacing: 2px; color: var(--fg);
 }
 .cfg-seams-thread { position: relative; flex: 1 1 36px; min-width: 24px; height: 9px; }

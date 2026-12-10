@@ -1,0 +1,174 @@
+/* 块笔记调色板 —— 前端配色的单一事实源。宿主 style.css、模块 CSS、shadcn 组件与插件
+ * 兼容别名都从这里取色；这里之外不再写主题相关的色值。
+ *
+ * 用色规则（视觉体系「青瓷纸 · 松烟墨 · 朱批」）：
+ * - 正文是墨，批注是朱：朱砂只给批注类交互——块引、链接、活动态、强调与危险；
+ *   正文、面板、线一律走墨的浓淡，不借强调色。
+ * - 表面由外到内逐级提亮：画布（canvas）→ 纸（background）→ 面板（panel）→ 卡（card）。
+ * - 状态：苔绿=成/代码，琥珀=警示，草绿=提示，朱砂=危险（与强调同源）。
+ * - 半透明色一律由基色派生（color-mix），不写 rgba 字面量；透明度阶梯见各主题块。
+ *
+ * 分层与层叠顺序（顺序即优先级，不要打乱）：
+ *   §0 别名：主题无关的等价关系，最先声明——主题块都写在它后面，天然覆盖它；
+ *   §1 默认主题「青瓷纸」（light）：全量直值；
+ *   §2 「墨夜」（dark）：只写与默认不同的值，关系型别名自动跟随；
+ *   §3 「浅色渐变」（gradient）：只覆写表面组。
+ * 主题态由 index.html 首帧脚本写到 :root[data-theme="light|dark|gradient"]，不是 .dark 类。
+ * 新增主题相关的颜色：先在对应主题块加令牌，再在规则里引用。 */
+
+/* ---------- §0 别名：主题无关的等价关系 ---------- */
+:root {
+  /* 应用旧名 → 规范名（style.css、模块 CSS 与插件 CSS 继续使用旧名） */
+  --bg: var(--background);
+  --fg: var(--foreground);
+  --fg-mute: var(--muted-foreground);
+  /* --accent 旧义=主题主色。个性化主题色（设置页「主题色」）写的是内联 --primary，两者同步 */
+  --accent: var(--primary);
+  --danger: var(--destructive);
+
+  /* 规范名之间的固定关系 */
+  --primary: var(--cinnabar);
+  --destructive: var(--cinnabar);
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --secondary: var(--panel);
+  --secondary-foreground: var(--foreground);
+  --muted: var(--panel);
+  --accent-foreground: var(--foreground);
+  --destructive-foreground: var(--primary-foreground);
+  --input: var(--border);
+  --ring: var(--accent-ring);
+
+  /* 状态与编辑器语义色：由原色派生，主题块只换原色 */
+  --ok: var(--moss);
+  --warn: var(--amber);
+  --ok-soft: color-mix(in srgb, var(--ok) var(--tint), transparent);
+  --warn-soft: color-mix(in srgb, var(--warn) var(--tint), transparent);
+  --syntax-kw: var(--cinnabar);   /* 关键字：固定朱砂，不随个性化主题色变 */
+  --syntax-str: var(--grass);
+  --syntax-num: var(--amber);
+  --callout-note: var(--moss);
+  --callout-tip: var(--grass);
+  --callout-important: var(--accent);
+  --callout-warning: var(--warn);
+  --code-bg: var(--ok-soft);
+  --code-border: color-mix(in srgb, var(--ok) var(--tint-strong), transparent);
+
+  /* 图表序列（暂无消费方，供后续图表组件） */
+  --chart-1: var(--cinnabar);
+  --chart-2: var(--moss);
+  --chart-3: var(--amber);
+  --chart-4: var(--grass);
+  --chart-5: var(--quote);
+
+  /* 插件兼容别名：mermaid / feishu-collector 引用过而宿主从未定义的名字 */
+  --text: var(--foreground);
+  --text-muted: var(--muted-foreground);
+  --bg-panel: var(--panel);
+  --bg-soft: var(--panel);
+  --bg-elev: var(--card);
+  --line: var(--border);
+}
+
+/* ---------- §1 默认主题「青瓷纸」 ---------- */
+:root {
+  /* 原色：有名字的颜色，语义令牌都从这里取 */
+  --cinnabar: #b7442e;           /* 朱砂 */
+  --moss: #3e6b5f;               /* 苔绿 */
+  --amber: #a06e1e;              /* 琥珀 */
+  --grass: #4e7d3c;              /* 草绿 */
+  --ink: #262e28;                /* 松烟墨 */
+
+  /* 表面 */
+  --background: #f2f3ee;         /* 青瓷纸 */
+  --canvas: #e5e8de;             /* 纸下的衬底 */
+  --panel: #e9ebe3;
+  --card: #F7F7F8;
+
+  /* 文字（墨的浓淡） */
+  --foreground: var(--ink);
+  --muted-foreground: #5d6a5f;   /* 淡墨 */
+  --fg-faint: #939f94;           /* 隐墨 */
+  --quote: #7b877c;
+
+  /* 线 */
+  --border: #d8ddd0;
+  --border-faint: #e0e4d9;
+  --rp-track: rgba(38, 46, 40, 0.045);
+
+  /* 强调色的透明度阶梯：晕染底 < 选中 < 焦点描边 */
+  --accent-deep: color-mix(in srgb, var(--accent) 82%, #000);
+  --accent-soft: color-mix(in srgb, var(--accent) 8%, transparent);
+  --accent-ring: color-mix(in srgb, var(--accent) 28%, transparent);
+  --sel: color-mix(in srgb, var(--accent) 14%, transparent);
+  /* 状态色的透明度阶梯：晕染底 / 同色描边 */
+  --tint: 8%;
+  --tint-strong: 14%;
+
+  /* 主色上的字 */
+  --primary-foreground: #fcfcfa;
+
+  /* 编辑器 */
+  --mark: rgba(244, 208, 94, 0.5); /* 藤黄高亮 */
+  --callout-caution: #a33724;      /* 警告批注：比朱砂更深的一档 */
+
+  /* 遮罩：墨纱，各主题同值 */
+  --overlay: rgba(20, 23, 20, 0.4);
+
+  /* 白板引擎的暗底（暗色下 doc-area 续纸用，与 whiteboard.css 同值） */
+  --wb-canvas-dark: #151a28;
+
+  /* 圆角（px：不随界面字号缩放，与 style.css 其余尺寸一致） */
+  --radius: 12px;
+  --radius-lg: 18px;
+
+  --shadow: 0 8px 28px rgba(38, 46, 40, 0.16);
+  --shadow-soft: 0 3px 14px rgba(38, 46, 40, 0.06);
+}
+
+/* ---------- §2 「墨夜」：只写与青瓷纸不同的值 ---------- */
+:root[data-theme="dark"] {
+  --cinnabar: #e06a50;
+  --moss: #7fae9c;
+  --amber: #d3a24a;
+  --grass: #8cba6e;
+  --ink: #d9ded3;
+
+  --background: #141714;
+  --canvas: #0d100d;
+  --panel: #191d19;
+  --card: #1f2420;
+
+  --muted-foreground: #8d988c;
+  --fg-faint: #5f6a5f;
+  --quote: #6c7a6e;
+
+  --border: #2b322b;
+  --border-faint: #232823;
+  --rp-track: rgba(0, 0, 0, 0.24);
+
+  --accent-deep: color-mix(in srgb, var(--accent) 82%, #fff);
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-ring: color-mix(in srgb, var(--accent) 35%, transparent);
+  --sel: color-mix(in srgb, var(--accent) 16%, transparent);
+  --tint: 10%;
+  --tint-strong: 16%;
+
+  --mark: rgba(240, 206, 110, 0.28);
+  --callout-caution: #e07b62;
+
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  --shadow-soft: 0 3px 16px rgba(0, 0, 0, 0.24);
+}
+
+/* ---------- §3 「浅色渐变」：冷灰蓝表面 + 粉彩渐变画布 ---------- */
+:root[data-theme="gradient"] {
+  --background: #eef1f5;
+  --card: #f8fafc;
+  --border: #dce2ea;
+  --canvas: #ebeaf4;              /* 渐变中段的近似色，供白板便签等画布色使用 */
+  --panel: #eef1f5;
+  --border-faint: #e7ebf0;
+  --canvas-gradient: linear-gradient(to top, #f3e7e9 0%, #e3eeff 99%, #e3eeff 100%);
+}

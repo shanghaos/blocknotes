@@ -1,4 +1,5 @@
 /* Tailwind 唯一入口（自 whiteboard.css 上提，供 shadcn 组件与白板共用）。
+ * 配色不在这里：调色板、三主题与旧名别名统一在 ./theme.css（前端配色的单一事实源）。
  *
  * 约束延续（见 docs/2026-12-10-web-frontend-shadcn-migration.zh-CN.md §0.1）：
  * - 不启用 Preflight：style.css 有未分层的 button/input 元素重置，Preflight
@@ -8,16 +9,15 @@
  * - source(none) + 显式 @source：只扫描 shadcn 组件目录、lib 与白板，生成
  *   的工具类不命中块笔记其余界面。
  *
- * 主题机制：主题态是 :root[data-theme="light|dark|gradient"] 属性
- * （index.html 首帧内联脚本写入），不是 .dark 类。shadcn 令牌按该机制分层，
- * dark: 变体经 @custom-variant 重定义。旧令牌（--bg/--fg/--accent…）在桥接
- * 层保留为规范令牌的别名，存量 style.css 与插件 CSS 无感跟随新主题。
- *
- * 色板：亮色沿用原「青瓷纸」配色、深色沿用原「墨夜」配色（均为用户指定回填，
- * 2026-12-10），映射到 shadcn 语义名；gradient 为原渐变覆写值。换色板只改下方令牌值。 */
+ * 主题机制：主题态是 :root[data-theme="light|dark|gradient"] 属性（index.html 首帧
+ * 内联脚本写入），不是 .dark 类；dark: 变体经 @custom-variant 重定义。
+ * @theme inline 把语义令牌接到工具类（bg-background、text-muted-foreground…）：
+ * 值在使用点内联，跟随 data-theme 切换。bg-accent 取 --accent-soft（悬停表面的
+ * 柔色），与旧名 --accent（主题主色）解耦。 */
 @import "tailwindcss/theme.css";
 @import "tailwindcss/utilities.css" source(none);
 @import "tw-animate-css";
+@import "./theme.css";
 
 @source "./components/ui";
 @source "./lib";
@@ -27,125 +27,6 @@
 @custom-variant hover (&:hover);
 @custom-variant dark (&:where(:root[data-theme="dark"], :root[data-theme="dark"] *));
 
-/* ---------- shadcn 语义令牌（青瓷纸亮色；dark/gradient 分块覆写） ---------- */
-:root,
-:root[data-theme="light"],
-:root[data-theme="gradient"] {
-  --background: #f2f3ee;
-  --foreground: #262e28;
-  --card: #F7F7F8;
-  --card-foreground: #262e28;
-  --popover: #F7F7F8;
-  --popover-foreground: #262e28;
-  --primary: #b7442e;
-  --primary-foreground: #fcfcfa;
-  --secondary: #e9ebe3;
-  --secondary-foreground: #262e28;
-  --muted: #e9ebe3;
-  --muted-foreground: #5d6a5f;
-  --accent-foreground: #262e28;
-  --destructive: #b7442e;
-  --destructive-foreground: #fcfcfa;
-  --border: #d8ddd0;
-  --input: #d8ddd0;
-  --ring: color-mix(in srgb, var(--primary) 28%, transparent);
-  --chart-1: oklch(0.88 0.011 106.6);
-  --chart-2: oklch(0.58 0.031 107.3);
-  --chart-3: oklch(0.466 0.025 107.3);
-  --chart-4: oklch(0.394 0.023 107.4);
-  --chart-5: oklch(0.286 0.016 107.4);
-  --radius: 0.625rem;
-  --radius-lg: calc(var(--radius) * 1.5); /* 旧 CSS 的大圆角别名，随基准缩放 */
-
-  /* 编辑器语义色（亮，原值）；图表色无原值对应，沿用 olive 组 */
-  --ok: #3e6b5f;
-  --warn: #a06e1e;
-  --shadow: 0 8px 28px rgba(38, 46, 40, 0.16);
-  --shadow-soft: 0 3px 14px rgba(38, 46, 40, 0.06);
-}
-
-/* dark 主题：沿用原「墨夜」配色（原 style.css 暗色令牌整体回填，映射到 shadcn
-   语义名；旧名在块内直接覆写）。注意：此块不定义 --accent——它的旧义（主题主色）
-   由下方桥接枚举块供给 var(--primary)（默认 #e06a50 暗朱砂，bn.accent 个性化可覆），
-   在这里重定义会重演"表面色压制桥接别名"的坑。 */
-:root[data-theme="dark"] {
-  --background: #141714;
-  --foreground: #d9ded3;
-  --card: #1f2420;
-  --card-foreground: #d9ded3;
-  --popover: #1f2420;
-  --popover-foreground: #d9ded3;
-  --primary: #e06a50;
-  --primary-foreground: #fcfcfa;
-  --secondary: #191d19;
-  --secondary-foreground: #d9ded3;
-  --muted: #191d19;
-  --muted-foreground: #8d988c;
-  --accent-foreground: #d9ded3;
-  --destructive: #e06a50;
-  --destructive-foreground: #fcfcfa;
-  --border: #2b322b;
-  --input: #2b322b;
-  --ring: color-mix(in srgb, var(--primary) 35%, transparent);
-
-  /* 旧名覆写不在此块：桥接枚举块在其后（同特异性源顺序在后会压回派生式），
-     墨夜旧名直值统一放文件末尾的 dark 覆写块 */
-
-  /* 编辑器语义色（暗，原值）；图表色无原值对应，沿用 olive 暗色组 */
-  --ok: #7fae9c;
-  --warn: #d3a24a;
-  --chart-1: oklch(0.88 0.011 106.6);
-  --chart-2: oklch(0.58 0.031 107.3);
-  --chart-3: oklch(0.466 0.025 107.3);
-  --chart-4: oklch(0.394 0.023 107.4);
-  --chart-5: oklch(0.286 0.016 107.4);
-  --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
-  --shadow-soft: 0 3px 16px rgba(0, 0, 0, 0.24);
-}
-
-/* gradient 主题覆写在文件末尾「主题覆写区」（桥接枚举块之后）：含 gradient
-   选择器的同名覆写写在桥接之前会被压回（--panel/--canvas 曾因此失效） */
-
-/* ---------- 桥接层：旧令牌名 → shadcn 规范令牌（别名 + 派生，随主题自动跟随） ----------
-   选择器须与上方令牌块同枚举 data-theme：--accent 在令牌块里是 shadcn 悬停表面色，
-   裸 :root 的桥接别名（0,1,0）会被 :root[data-theme=...]（0,2,0）压制，页签顶线等
-   消费方会拿到表面色而"隐形"。此处全枚举 + 源顺序在后，保证别名胜出。 */
-:root,
-:root[data-theme="light"],
-:root[data-theme="dark"],
-:root[data-theme="gradient"] {
-  /* --accent 旧义=主题主色（朱砂），桥接到 --primary；个性化主题色
-     （bn.accent → 内联 --primary）对旧 CSS 与新组件同时生效。
-     shadcn 的悬停表面色 (bg-accent) 在下方 @theme inline 单独取 --accent-soft，
-     避免同名冲突 */
-  --accent: var(--primary);
-  --accent-deep: color-mix(in srgb, var(--primary) 82%, #000);
-  --accent-soft: color-mix(in srgb, var(--primary) 8%, transparent);
-  --accent-ring: color-mix(in srgb, var(--primary) 28%, transparent);
-  --sel: color-mix(in srgb, var(--primary) 14%, transparent);
-  --rp-track: color-mix(in srgb, var(--foreground) 4.5%, transparent);
-
-  --bg: var(--background);
-  --canvas: var(--secondary);
-  --panel: var(--secondary);
-  --fg: var(--foreground);
-  --fg-mute: var(--muted-foreground);
-  --fg-faint: color-mix(in srgb, var(--muted-foreground) 70%, transparent);
-  --border-faint: color-mix(in srgb, var(--border) 60%, transparent);
-  --danger: var(--destructive);
-
-  /* 插件变量漂移修复：mermaid/feishu-collector 引用而宿主从未定义 */
-  --text: var(--foreground);
-  --text-muted: var(--muted-foreground);
-  --bg-panel: var(--secondary);
-  --bg-soft: var(--secondary);
-  --bg-elev: var(--card);
-  --line: var(--border);
-}
-
-/* shadcn 组件的语义工具类 → 令牌。bg-accent（悬停表面）取 --accent-soft 柔色，
-   与旧 --accent（主色）语义解耦；@theme inline 不发射变量，值在使用点内联，
-   跟随 data-theme 切换 */
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -166,6 +47,7 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-overlay: var(--overlay);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);
@@ -177,49 +59,4 @@
   --radius-xl: calc(var(--radius) * 1.4);
   --radius-2xl: calc(var(--radius) * 1.8);
   --radius-3xl: calc(var(--radius) * 2.2);
-}
-
-/* ---------- dark 旧名覆写（墨夜直值；必须在桥接枚举块之后，同特异性源顺序胜出） ---------- */
-:root[data-theme="dark"] {
-  --canvas: #0d100d;
-  --panel: #191d19;
-  --fg-faint: #5f6a5f;
-  --border-faint: #232823;
-  --rp-track: rgba(0, 0, 0, 0.24);
-  --accent-deep: color-mix(in srgb, var(--accent) 82%, #fff);
-  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
-  --accent-ring: color-mix(in srgb, var(--accent) 35%, transparent);
-  --sel: color-mix(in srgb, var(--accent) 16%, transparent);
-  --mark: rgba(240, 206, 110, 0.28);
-  --code-bg: rgba(122, 166, 150, 0.10);
-  --quote: #6c7a6e;
-}
-
-/* ---------- light 旧名覆写（青瓷直值；在桥接枚举块之后，同特异性源顺序胜出。
-   选择器不含 dark/gradient：它们的覆写块在更后或同特异性专指，不受此处影响） ---------- */
-:root,
-:root[data-theme="light"] {
-  --canvas: #e5e8de;
-  --panel: #e9ebe3;
-  --fg-faint: #939f94;
-  --border-faint: #e0e4d9;
-  --rp-track: rgba(38, 46, 40, 0.045);
-  --accent-deep: color-mix(in srgb, var(--accent) 82%, #000);
-  --accent-soft: color-mix(in srgb, var(--accent) 8%, transparent);
-  --accent-ring: color-mix(in srgb, var(--accent) 28%, transparent);
-  --sel: color-mix(in srgb, var(--accent) 14%, transparent);
-  --mark: rgba(244, 208, 94, 0.5);
-  --code-bg: rgba(62, 107, 95, 0.08);
-  --quote: #7b877c;
-}
-
-/* ---------- gradient 主题覆写：青瓷亮色 + 粉彩渐变画布（迁自 style.css 旧覆写，色值不变；
-   置于文件末尾主题覆写区，压过桥接枚举块的同名派生） ---------- */
-:root[data-theme="gradient"] {
-  --background: #eef1f5;
-  --card: #f8fafc;
-  --border: #dce2ea;
-  --canvas: #ebeaf4; /* 渐变中段近似色，供白板便签等画布色使用 */
-  --panel: #eef1f5;
-  --border-faint: #e7ebf0;
 }

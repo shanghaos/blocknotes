@@ -370,7 +370,7 @@ const EN_MESSAGES = {
   "图标包设置保存失败": "Failed to save icon pack settings",
   "界面图标库保存失败": "Failed to save interface icon pack",
   "朱砂": "Cinnabar",
-  "橄榄": "Olive",
+  "青瓷": "Celadon",
   "黛蓝": "Indigo",
   "紫棠": "Violet",
   "琥珀": "Amber",

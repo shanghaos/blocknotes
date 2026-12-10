@@ -221,7 +221,7 @@ html[data-color-scheme="dark"] .bn-wb-scope .native-whiteboard.native-whiteboard
   --whiteboard-control-border: rgba(122, 132, 168, 0.22);
   --whiteboard-control-border-hover: rgba(151, 160, 194, 0.34);
   --whiteboard-control-border-active: rgba(170, 164, 255, 0.48);
-  background-color: #151a28 !important;
+  background-color: var(--wb-canvas-dark) !important;
 }
 
 html[data-color-scheme="dark"] .bn-wb-scope .whiteboard-canvas
