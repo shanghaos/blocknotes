@@ -1,5 +1,5 @@
 // 文档标题前图标选择器：分类 Emoji 面板 + 图标包（SVG，svg:<pack>/<name>）+ 中/英/拼音检索 + 自定义 Emoji + 随机/恢复默认/清除。
-// 视觉对齐「青瓷纸 · 松烟墨 · 朱批」体系；面板进出场走 motion（ui-motion.js 的 popoverVariants）。
+// 视觉对齐「松烟墨 · 朱批」体系；面板进出场走 motion（ui-motion.js 的 popoverVariants）。
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";

@@ -12,7 +12,7 @@
 | # | 决策点 | 结论 |
 |---|---|---|
 | 1 | 配色 | 换一个 shadcn 预设（nova/vega/maia/lyra/mira/luma/rhea/sera，实施时展示候选再定） |
-| 2 | gradient 主题 | **保留三主题**（light/dark/gradient） |
+| 2 | gradient 主题 | **保留三主题**（light/dark/gradient）——后被两主题取代：青瓷纸亮色移除、渐变升为 `light`，见实施记录 16 |
 | 3 | 楷体展示层 + 稿纸界格点阵 | **一并移除**，字体栈换 shadcn 惯例（system-ui 栈）；Phosphor 图标字体保留（功能件） |
 | 4 | 范围 | 基建 + 一批常用组件（dialog、alert-dialog、dropdown-menu、popover、command、tooltip），并把手搓的 `confirm-dialog.jsx`、`command-palette.jsx` 换为 shadcn 实现 |
 
@@ -84,9 +84,11 @@
 
 ## 配色体系速览（单一事实源：`web-src/src/theme.css`）
 
-用色规则沿用原视觉体系「青瓷纸 · 松烟墨 · 朱批」：正文是墨，批注是朱——朱砂只给批注类交互（块引、链接、活动态、强调与危险），正文 / 面板 / 线一律走墨的浓淡。半透明色由基色 `color-mix` 派生，不写 rgba 字面量。
+用色规则沿用原视觉体系「松烟墨 · 朱批」：正文是墨，批注是朱——朱砂只给批注类交互（块引、链接、活动态、强调与危险），正文 / 面板 / 线一律走墨的浓淡。半透明色由基色 `color-mix` 派生，不写 rgba 字面量。
 
-| 原色 | 青瓷纸 | 墨夜 | 用在哪 |
+主题两套：亮色（原「浅色渐变」：冷灰蓝纸面浮在整页藕粉→天青渐变上）与墨夜。
+
+| 原色 | 亮色 | 墨夜 | 用在哪 |
 |---|---|---|---|
 | 松烟墨 `--ink` | `#262e28` | `#d9ded3` | 正文；淡墨 `#5d6a5f / #8d988c`、隐墨 `#939f94 / #5f6a5f` |
 | 朱砂 `--cinnabar` | `#b7442e` | `#e06a50` | 主色、链接、活动态、危险、代码关键字 |
@@ -94,7 +96,7 @@
 | 琥珀 `--amber` | `#a06e1e` | `#d3a24a` | 警示、WARNING 批注、代码数字 |
 | 草绿 `--grass` | `#4e7d3c` | `#8cba6e` | 提示、TIP 批注、代码字符串 |
 
-表面由外到内：画布 `#e5e8de / #0d100d` → 纸 `#f2f3ee / #141714` → 面板 `#e9ebe3 / #191d19` → 卡 `#F7F7F8 / #1f2420`；线 `#d8ddd0 / #2b322b`。渐变主题只换表面组（`#eef1f5` 系）并铺 `--canvas-gradient`。透明度阶梯：强调色 晕染 8%→12% / 选中 14%→16% / 描边 28%→35%（亮→暗）；状态色 晕染 `--tint` 8%→10% / 描边 `--tint-strong` 14%→16%；遮罩 `--overlay` 各主题同值。
+表面由外到内：画布 `#ebeaf4 / #0d100d` → 纸 `#eef1f5 / #141714` → 面板 `#eef1f5 / #191d19` → 卡 `#f8fafc / #1f2420`；线 `#dce2ea / #2b322b`、淡线 `#e7ebf0 / #232823`。亮色的整页打底是 `--canvas-gradient`（`#f3e7e9 → #e3eeff`，铺在 `#root` 上），顶栏与 `.main` 透明、三栏同卡色（`style.css` 的 `[data-theme="light"]` 六条布局规则）。透明度阶梯：强调色 晕染 8%→12% / 选中 14%→16% / 描边 28%→35%（亮→暗）；状态色 晕染 `--tint` 8%→10% / 描边 `--tint-strong` 14%→16%；遮罩 `--overlay` 两主题同值。
 
 个性化主题色（设置页「主题色」）写内联 `--primary`，旧名 `--accent` 与所有派生色跟随；代码关键字与 CAUTION 批注用固定的 `--cinnabar` / `--callout-caution`，不跟随。
 
@@ -112,7 +114,7 @@
 
 - `--font-ui-size` 驱动 rem 基准（L167）：Tailwind 间距工具类是 rem 基，用户调字号时 shadcn 组件会同步缩放——行为正确但控件尺度与旧 UI 手工 px 值混排时需留意
 - 同名变量接管后旧 CSS 与新组件共享值：预设选定后 `--radius` 从 12px 变为预设值，旧界面圆角同步变化（预期内）
-- gradient 是当前默认主题：预设候选确认时需一并确认 gradient 形态（预设亮色 + 渐变画布）是否满意
+- 亮色（原渐变形态）是系统偏好非深色时的默认主题：预设候选确认时需一并确认该形态（冷灰蓝纸面 + 渐变画布）是否满意
 
 ## 实施记录（2026-12-10，分支 feat/shadcn-ui-migration）
 
@@ -137,3 +139,9 @@
     - 修掉我迁移时带入的回归：`--muted` 两处消费点（镜像栏头、侧栏页签条）原本透明、迁移后变灰；圆角 12px 被改成 10px，回 12px/18px；渐变主题（默认主题）的 `--fg-faint` 曾被派生成 70% 淡墨，回原值；色板名「橄榄」回「青瓷」；plugin-market.css 两处悬空 `var(--font-display)`。
     - 验证方法：改动前在三主题 ×（个性化 / 默认主色）下抓 47 个探针元素的计算样式 + 全页「类名 → 颜色」指纹，存在页面 localStorage，改后逐项 diff。全部差异可归因：序列化形式（rgba → color(srgb)）、上述两处有意变化、过渡动画假象（内置浏览器页签不在前台时 `transition: color` 不推进，读到的是起点色）。
 15. **补迁移欠账——UI 冒烟未同步**：换 AlertDialog、把主题色写入目标改成 `--primary` 之后，我只跑过 API 冒烟。带界面的冒烟里 `smoke_bazaar_ui` / `smoke_plugin_service` / `smoke_ui` 仍在找旧确认框类名与内联 `--accent`，自 24068a3 起一直失败（`smoke_bazaar_ui` 25 过 14 败，S5–S9 连锁）。现已按 `data-slot` 钩子驱动（alert-dialog-content / title / description / action / cancel，新增 `confirm-detail`、`confirm-check`）；主题色断言改为「内联读 `--primary`、计算值读 `--accent`」，两头都验。四套全绿：markdown-ui 23、bazaar-ui 39、plugin-service 114、ui 184。
+16. **三主题并为两主题（2026-12-10，用户指定「移除现有的亮色主题，保留深色和渐变，把渐变作为亮色主题」）**：青瓷纸亮色移除，原「浅色渐变」升为 `light`，主题态只剩 `light | dark`。
+    - `theme.css`：原 §3 渐变块并入 §1 默认块——被渐变覆写过的 7 个令牌取渐变值（`--background` / `--panel #eef1f5`、`--card #f8fafc`、`--border #dce2ea`、`--border-faint #e7ebf0`、`--canvas #ebeaf4`、`--canvas-gradient`），其余沿用原默认块；§3 删除。`style.css` 六条渐变布局规则（`#root` 渐变打底、顶栏/托槽透明、三栏同卡色、`.main` 透明、`.app-body::before` 停用）的选择器由 `[data-theme="gradient"]` 改挂 `[data-theme="light"]`，声明未动。
+    - 主题判定两处同口径改为两态（`index.html` 首帧脚本、`api.js` 的 `THEMES` / `normalizeTheme`，改一处要同步另一处）。存量 `bn.theme="gradient"` 首帧即按亮色渲染，`initTheme` 就地改写为 `light`；`setTheme("gradient")` 作为别名并入亮色而不报错。
+    - 设置页「主题模式」由三个按钮减为亮色 / 深色两个，说明文案与 i18n 同步；图标槽位表删掉只剩该按钮在用的 `gradient` 槽；README 与几处过期注释同步。
+    - 验证：把上一版提交的 `theme.css` / `style.css` 注入同一页面、以 `data-theme="gradient"` 复现旧渐变，与新 `light` 逐元素比对计算样式（14 项属性 + `::before` / `::after`），深色同理。主界面、批注/代码/列表样张、设置对话框、全库搜索、侧栏面板、命令面板、多维表格、白板八种界面状态，亮暗各 0 差异；另实测旧值迁移、顶栏切换、设置页切换、未知标识仍被拒绝。
+    - UI 冒烟全绿：ui 184、markdown-ui 23、plugin-service 114、bazaar-ui 39、snapshots-ui 12、db-import-ui 13、tab-menu 15、side-ghost 7、split-view-ui 10。（bazaar-ui 首跑 S6「校验失败以 toast 报出原因」一项 10 秒内没等到 toast，重跑两次均过；该断言只读 toast 文本，与配色无关。）

@@ -33,7 +33,6 @@ export const UI_ICON_SLOTS = {
   snapshots: { emoji: "📸", names: ["camera", "history", "snapshot", "backup", "archive", "clock-outline"] },
   // 设置页的「同步」页签：取循环箭头类图标（cloud 排在末位，避免与顶栏云同步按钮同形）
   syncTab:  { emoji: "🔄", names: ["sync", "syncpack", "refresh", "cloud-sync", "sync-circle", "autorenew", "update", "cloud"] },
-  gradient: { emoji: "🌈", names: ["gradient", "rainbow", "theme-light-dark", "format-color-fill"] },
   about:    { emoji: "ℹ️", names: ["information", "information-outline", "info", "help-circle", "about", "help"] },
   close:    { emoji: "✕", names: ["close", "window-close", "close-circle", "cancel", "x"] },
   // 设置对话框：最大化 / 还原按钮（与关闭按钮并排，思源窗口控制语义）

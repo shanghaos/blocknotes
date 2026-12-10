@@ -1,5 +1,5 @@
 /* Tailwind 唯一入口（自 whiteboard.css 上提，供 shadcn 组件与白板共用）。
- * 配色不在这里：调色板、三主题与旧名别名统一在 ./theme.css（前端配色的单一事实源）。
+ * 配色不在这里：调色板、亮/暗两主题与旧名别名统一在 ./theme.css（前端配色的单一事实源）。
  *
  * 约束延续（见 docs/2026-12-10-web-frontend-shadcn-migration.zh-CN.md §0.1）：
  * - 不启用 Preflight：style.css 有未分层的 button/input 元素重置，Preflight
@@ -9,7 +9,7 @@
  * - source(none) + 显式 @source：只扫描 shadcn 组件目录、lib 与白板，生成
  *   的工具类不命中块笔记其余界面。
  *
- * 主题机制：主题态是 :root[data-theme="light|dark|gradient"] 属性（index.html 首帧
+ * 主题机制：主题态是 :root[data-theme="light|dark"] 属性（index.html 首帧
  * 内联脚本写入），不是 .dark 类；dark: 变体经 @custom-variant 重定义。
  * @theme inline 把语义令牌接到工具类（bg-background、text-muted-foreground…）：
  * 值在使用点内联，跟随 data-theme 切换。bg-accent 取 --accent-soft（悬停表面的

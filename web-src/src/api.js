@@ -68,7 +68,10 @@ export function toast(message, tone = "info") {
 
 // ---------- 主题 ----------
 
-const THEMES = new Set(["light", "dark", "gradient"]);
+// 主题只有亮/暗两态；旧版三主题里的 "gradient" 并入亮色（亮色的外观就是原浅色渐变）。
+// index.html 首帧脚本有一份同口径的判定，改这里要同步改那边
+const THEMES = new Set(["light", "dark"]);
+const THEME_ALIASES = { gradient: "light" };
 const ACCENT_KEY = "bn.accent";
 const UI_FONT_KEY = "bn.fontFamily";
 const UI_FONT_SIZE_KEY = "bn.fontSize";
@@ -79,7 +82,8 @@ export const UI_FONT_PRESETS = [
 export const UI_FONT_SIZES = [12, 13, 14, 15, 16, 18];
 
 function normalizeTheme(theme) {
-  return THEMES.has(theme) ? theme : null;
+  const value = THEME_ALIASES[theme] || theme;
+  return THEMES.has(value) ? value : null;
 }
 
 export function normalizeAccent(accent) {
@@ -180,10 +184,13 @@ export function initUiFont() {
 }
 
 export function initTheme() {
-  const saved = normalizeTheme(localStorage.getItem("bn.theme"));
-  const theme = saved || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "gradient");
+  const raw = localStorage.getItem("bn.theme");
+  const saved = normalizeTheme(raw);
+  const theme = saved || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   document.documentElement.dataset.theme = theme;
   document.documentElement.dataset.colorScheme = theme === "dark" ? "dark" : "light";
+  // 存量设置还是旧值（gradient）时就地迁移
+  if (saved && raw !== saved) localStorage.setItem("bn.theme", saved);
   const accent = getAccent();
   if (accent) document.documentElement.style.setProperty("--primary", accent);
   return theme;
@@ -199,7 +206,7 @@ export function setTheme(theme) {
 }
 
 export function toggleTheme() {
-  return setTheme(document.documentElement.dataset.theme === "dark" ? "gradient" : "dark");
+  return setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 }
 
 // ---------- 文档保存队列 ----------

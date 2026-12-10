@@ -1,6 +1,7 @@
-/* 块笔记视觉体系：青瓷纸 · 松烟墨 · 朱批。
+/* 块笔记视觉体系：松烟墨 · 朱批。
    语义：正文是墨，批注是朱——朱砂只给批注类交互（块引/链接/活动态）。
-   配色的单一事实源在 src/theme.css（调色板、三主题、旧名别名都在那里）；
+   主题两套：亮色（冷灰蓝纸面 + 整页藕粉→天青渐变）与墨夜。配色的单一事实源在
+   src/theme.css（调色板、两主题、旧名别名都在那里）；
    本文件只引用令牌，不写主题相关的色值（mask 里的 #000 是形状，不是颜色）。
    字体分工：雅黑承担正文，等宽承担块 ID 与代码；Phosphor 承担图标。
    全部功能选择器与 JS 契约保持不变。 */
@@ -28,9 +29,8 @@
 .bn-icon-calendar::before { content: "\e108"; }
 .bn-icon-notebook::before { content: "\e34e"; }
 
-/* ---------- 主题令牌 ----------
-   色彩令牌已迁至 src/tw.css（shadcn 语义令牌 + 旧名桥接层，随 data-theme 切换）；
-   本文件只保留字体/动效/布局令牌与元素级规则。 */
+/* ---------- 字体 / 动效 / 布局令牌 ----------
+   色彩令牌在 src/theme.css；本块只保留字体、动效与布局令牌。 */
 :root {
   --font-ui: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
   --font-ui-size: 14px;
@@ -60,27 +60,27 @@
   --nb-open-now: var(--nb-track-open);
 }
 
-/* gradient 主题的画布与面板规则：表面令牌与渐变本身（--canvas-gradient）在 theme.css，
-   这里只保留渐变打底与透明栏布局 */
-:root[data-theme="gradient"] #root {
+/* 亮色主题的画布与面板规则：表面令牌与渐变本身（--canvas-gradient）在 theme.css，
+   这里是渐变打底与透明栏布局 */
+:root[data-theme="light"] #root {
   background: var(--canvas-gradient);
 }
-:root[data-theme="gradient"] .topbar,
-:root[data-theme="gradient"] .sy-dock-rail {
+:root[data-theme="light"] .topbar,
+:root[data-theme="light"] .sy-dock-rail {
   background: transparent;
 }
 /* 笔记本栏/笔记列栏与笔记（白纸）同底色：三栏读作同一种白色卡片浮在渐变上；
    .dl-head 吸顶自带面板底色，需随栏同步，否则滚动时顶出一截色差 */
-:root[data-theme="gradient"] .nb-pane,
-:root[data-theme="gradient"] .dl-pane,
-:root[data-theme="gradient"] .dl-head {
+:root[data-theme="light"] .nb-pane,
+:root[data-theme="light"] .dl-pane,
+:root[data-theme="light"] .dl-head {
   background: var(--card);
 }
-:root[data-theme="gradient"] .main {
+:root[data-theme="light"] .main {
   background: transparent;
 }
-/* 夹角托槽画的是面板实色，透明栏下会成一块色补丁，此主题停用，让渐变自然绕过面板圆角 */
-:root[data-theme="gradient"] .app-body::before {
+/* 夹角托槽画的是面板实色，透明栏下会成一块色补丁，亮色主题停用，让渐变自然绕过面板圆角 */
+:root[data-theme="light"] .app-body::before {
   content: none;
 }
 

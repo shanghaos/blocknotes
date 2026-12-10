@@ -41,7 +41,7 @@ const ACCENT_PRESETS = [
   { name: "玫红", value: "#c2416b" },
 ];
 // 「跟随主题」时色板chip的示意色（亮色朱砂 / 暗色墨夜朱砂的近似 hex，仅供展示）
-const DEFAULT_ACCENTS = { light: "#b7442e", dark: "#e06a50", gradient: "#b7442e" };
+const DEFAULT_ACCENTS = { light: "#b7442e", dark: "#e06a50" };
 const SETTINGS_DEFAULT_SIZE = { width: 880, height: 800 };
 const SETTINGS_MIN_SIZE = { width: 560, height: 420 };
 const SETTINGS_VIEWPORT_GAP = 48;
@@ -587,12 +587,11 @@ function AppearanceTab({ app }) {
         <div className="cfg-item">
           <div className="cfg-meta">
             <div className="cfg-label">{t("主题模式")}</div>
-            <div className="cfg-desc">{t("亮色 / 深色 / 渐变（藕粉→天青），顶栏月亮/太阳按钮切换亮暗")}</div>
+            <div className="cfg-desc">{t("亮色（整页藕粉→天青渐变）/ 深色，顶栏月亮/太阳按钮切换亮暗")}</div>
           </div>
           <div className="cfg-seg" role="radiogroup" aria-label={t("主题模式")}>
             <button className={app.theme === "light" ? "active" : ""} onClick={() => setTheme("light")}><SlotIcon slot="sun" />{t("亮色")}</button>
             <button className={app.theme === "dark" ? "active" : ""} onClick={() => setTheme("dark")}><SlotIcon slot="moon" />{t("深色")}</button>
-            <button className={app.theme === "gradient" ? "active" : ""} onClick={() => setTheme("gradient")}><SlotIcon slot="gradient" />{t("渐变")}</button>
           </div>
         </div>
         <div className="cfg-item">
