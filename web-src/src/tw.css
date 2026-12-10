@@ -13,9 +13,9 @@
  * dark: 变体经 @custom-variant 重定义。旧令牌（--bg/--fg/--accent…）在桥接
  * 层保留为规范令牌的别名，存量 style.css 与插件 CSS 无感跟随新主题。
  *
- * 色板：shadcn base-nova 样式 + olive baseColor（oklch 亮暗双套，官方
- * /init 端点生成值）。2026-12-10 用户未及应答，按推荐代选 olive（与原青瓷
- * 绿意最衔接）；换色板只改下方令牌值，组件不动。 */
+ * 色板：亮色/渐变走 shadcn base-nova + olive（oklch，官方 /init 端点生成值）；
+ * 深色沿用原「墨夜」配色（用户指定回填，2026-12-10）。亮色板换色只改下方令牌值。
+ * 2026-12-10 用户未及应答预设候选，olive 为推荐代选（与原青瓷绿意最衔接）。 */
 @import "tailwindcss/theme.css";
 @import "tailwindcss/utilities.css" source(none);
 @import "tw-animate-css";
@@ -69,38 +69,41 @@
   --shadow-soft: 0 3px 14px color-mix(in srgb, oklch(0.153 0.006 107.1) 6%, transparent);
 }
 
+/* dark 主题：沿用原「墨夜」配色（原 style.css 暗色令牌整体回填，映射到 shadcn
+   语义名；旧名在块内直接覆写）。注意：此块不定义 --accent——它的旧义（主题主色）
+   由下方桥接枚举块供给 var(--primary)（默认 #e06a50 暗朱砂，bn.accent 个性化可覆），
+   在这里重定义会重演"表面色压制桥接别名"的坑。 */
 :root[data-theme="dark"] {
-  --background: oklch(0.153 0.006 107.1);
-  --foreground: oklch(0.988 0.003 106.5);
-  --card: oklch(0.228 0.013 107.4);
-  --card-foreground: oklch(0.988 0.003 106.5);
-  --popover: oklch(0.228 0.013 107.4);
-  --popover-foreground: oklch(0.988 0.003 106.5);
-  --primary: oklch(0.93 0.007 106.5);
-  --primary-foreground: oklch(0.228 0.013 107.4);
-  --secondary: oklch(0.286 0.016 107.4);
-  --secondary-foreground: oklch(0.988 0.003 106.5);
-  --muted: oklch(0.286 0.016 107.4);
-  --muted-foreground: oklch(0.737 0.021 106.9);
-  --accent: oklch(0.286 0.016 107.4);
-  --accent-foreground: oklch(0.988 0.003 106.5);
-  --destructive: oklch(0.704 0.191 22.216);
-  --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.58 0.031 107.3);
+  --background: #141714;
+  --foreground: #d9ded3;
+  --card: #1f2420;
+  --card-foreground: #d9ded3;
+  --popover: #1f2420;
+  --popover-foreground: #d9ded3;
+  --primary: #e06a50;
+  --primary-foreground: #fcfcfa;
+  --secondary: #191d19;
+  --secondary-foreground: #d9ded3;
+  --muted: #191d19;
+  --muted-foreground: #8d988c;
+  --accent-foreground: #d9ded3;
+  --destructive: #e06a50;
+  --destructive-foreground: #fcfcfa;
+  --border: #2b322b;
+  --input: #2b322b;
+  --ring: color-mix(in srgb, var(--primary) 35%, transparent);
+
+  /* 旧名覆写不在此块：桥接枚举块在其后（同特异性源顺序在后会压回派生式），
+     墨夜旧名直值统一放文件末尾的 dark 覆写块 */
+
+  /* 编辑器语义色（暗，原值）；图表色无原值对应，沿用 olive 暗色组 */
+  --ok: #7fae9c;
+  --warn: #d3a24a;
   --chart-1: oklch(0.88 0.011 106.6);
   --chart-2: oklch(0.58 0.031 107.3);
   --chart-3: oklch(0.466 0.025 107.3);
   --chart-4: oklch(0.394 0.023 107.4);
   --chart-5: oklch(0.286 0.016 107.4);
-
-  /* 编辑器语义色（暗） */
-  --ok: #7fae9c;
-  --warn: #d3a24a;
-  --quote: oklch(0.737 0.021 106.9);
-  --mark: color-mix(in srgb, oklch(0.85 0.11 95) 28%, transparent);
-  --code-bg: color-mix(in srgb, var(--chart-2) 12%, transparent);
   --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
   --shadow-soft: 0 3px 16px rgba(0, 0, 0, 0.24);
 }
@@ -185,4 +188,20 @@
   --radius-xl: calc(var(--radius) * 1.4);
   --radius-2xl: calc(var(--radius) * 1.8);
   --radius-3xl: calc(var(--radius) * 2.2);
+}
+
+/* ---------- dark 旧名覆写（墨夜直值；必须在桥接枚举块之后，同特异性源顺序胜出） ---------- */
+:root[data-theme="dark"] {
+  --canvas: #0d100d;
+  --panel: #191d19;
+  --fg-faint: #5f6a5f;
+  --border-faint: #232823;
+  --rp-track: rgba(0, 0, 0, 0.24);
+  --accent-deep: color-mix(in srgb, var(--accent) 82%, #fff);
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-ring: color-mix(in srgb, var(--accent) 35%, transparent);
+  --sel: color-mix(in srgb, var(--accent) 16%, transparent);
+  --mark: rgba(240, 206, 110, 0.28);
+  --code-bg: rgba(122, 166, 150, 0.10);
+  --quote: #6c7a6e;
 }
