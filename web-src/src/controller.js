@@ -61,7 +61,9 @@ export class AppController {
     // M0 泛化为列表：多个插件可各开一个页签；pluginTab 取当前激活的那个（兼容旧读取方）
     this.pluginTabs = []; // [{key, title, icon}]
     this.pluginTabKey = null;
-    this.view = "doc"; // "doc" | "folder" | "plugin"（folder=文件夹内容页签）
+    // 设置页签：设置对话框「在页签中打开」后复用同一面板铺进主区，会话内存在不持久化。
+    this.settingsTabOpen = false;
+    this.view = "doc"; // "doc" | "folder" | "plugin" | "settings"（folder=文件夹内容页签）
     this.docEpoch = 0;
     this.currentWhiteboard = null;
     this.whiteboardEpoch = 0;
@@ -1619,6 +1621,30 @@ export class AppController {
 
   closeSettings() {
     this.settingsOpen = false;
+    this.emit();
+  }
+
+  // ---------- 设置页签（对话框「在页签中打开」） ----------
+
+  // 从设置浮层转入主区页签：关掉浮层、复用同一 settingsTab 子页签内容，
+  // 不动 currentDoc（编辑器/白板原样保留），与 openPluginTab 同一套视图互斥语义。
+  openSettingsTab() {
+    this.settingsOpen = false;
+    this.settingsTabOpen = true;
+    this.view = "settings";
+    this.emit();
+  }
+
+  // 点页签栏里的「设置」页签：仅激活视图；首次点由 openSettingsTab 建立
+  focusSettingsTab() {
+    if (!this.settingsTabOpen) return this.openSettingsTab();
+    this.view = "settings";
+    this.emit();
+  }
+
+  closeSettingsTab() {
+    this.settingsTabOpen = false;
+    if (this.view === "settings") this.view = "doc";
     this.emit();
   }
 

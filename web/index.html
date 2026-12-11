@@ -10,9 +10,11 @@
     const savedLang = localStorage.getItem("bn.lang") || localStorage.getItem("buddy.lang");
     const browserLang = navigator.language.toLowerCase();
     document.documentElement.lang = savedLang === "en" || (!savedLang && browserLang.startsWith("en")) ? "en" : "zh-CN";
-    const saved = localStorage.getItem("bn.theme");
-    const theme = ["light", "dark", "gradient"].includes(saved) ? saved
-      : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "gradient");
+    // 主题只有亮/暗两态（亮色即原「浅色渐变」）；旧版存过的 "gradient" 并入亮色。
+    // 与 api.js 的 normalizeTheme / initTheme 同口径，改一处要改两处
+    const savedTheme = localStorage.getItem("bn.theme");
+    const theme = savedTheme === "dark" ? "dark"
+      : (savedTheme === "light" || savedTheme === "gradient" || !matchMedia("(prefers-color-scheme: dark)").matches) ? "light" : "dark";
     document.documentElement.dataset.theme = theme;
     const accent = (localStorage.getItem("bn.accent") || "").toLowerCase();
     // 个性化主题色写 --primary（shadcn 主令牌）；--accent 等旧名经桥接层跟随
@@ -51,7 +53,7 @@
   <script type="module" crossorigin src="/assets/main.js"></script>
   <link rel="modulepreload" crossorigin href="/assets/react-vendor.js">
   <link rel="modulepreload" crossorigin href="/assets/xlsx.js">
-  <link rel="stylesheet" crossorigin href="/assets/main-BzXQ6lkZ.css">
+  <link rel="stylesheet" crossorigin href="/assets/main-CCLCKWWb.css">
 </head>
 <body>
   <div id="root"></div>

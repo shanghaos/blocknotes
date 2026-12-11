@@ -13,7 +13,7 @@ import { DocIconPicker } from "./icon-picker.jsx";
 import { SlotIcon, initUiIcons } from "./ui-icons.jsx";
 import { FolderView } from "./FolderView.jsx";
 import { Crumbs, CurrentNotebookLabel, DocListPane, NotebookPane, RightPane, SearchOverlay, TabsBar, promptImport } from "./panels.jsx";
-import { SettingsDialog } from "./settings.jsx";
+import { SettingsDialog, SettingsSurface } from "./settings.jsx";
 import { SyncControls } from "./sync-ui.jsx";
 import { NewSpaceDialog, SpaceSwitcher } from "./spaces.jsx";
 import { SubDocPreview } from "./SubDocPreview.jsx";
@@ -24,6 +24,23 @@ import { CommandPalette } from "./command-palette.jsx";
 import "./kernel-contribs.js"; // docKinds/commands 内置条目
 import "./agent/kernel-contribs.js"; // 聊天面板入口与上下文贡献（M5 §3.8）
 import { useI18n } from "./i18n.js";
+
+// 右面板状态持久化（bn.rightPane）：记住打开的页签、开合、固定与左右侧，刷新/重启后恢复。
+// 与 bn.docSort 同款独立键；恢复时校验页签形态，非法值回落大纲。
+const RP_PREF_KEY = "bn.rightPane";
+const RP_BUILTIN_TABS = ["outline", "backlinks", "history"];
+function readRightPanePref() {
+  try {
+    const pref = JSON.parse(localStorage.getItem(RP_PREF_KEY) || "null");
+    if (!pref || typeof pref !== "object") return null;
+    return {
+      open: pref.open === true,
+      tab: typeof pref.tab === "string" && (RP_BUILTIN_TABS.includes(pref.tab) || pref.tab.startsWith("pane:")) ? pref.tab : "outline",
+      pinned: pref.pinned === true,
+      side: pref.side === "left" ? "left" : "right",
+    };
+  } catch { return null; }
+}
 
 // 媒体查询状态（手机适配）：跨越断点时驱动顶栏/抽屉切换形态
 function useMediaQuery(query) {
@@ -531,10 +548,17 @@ export function App() {
   // 手机适配：窄屏为「单纸视图」——左栏收进抽屉，顶栏动作精简
   const isMobile = useMediaQuery("(max-width: 640px)");
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [rightPaneTab, setRightPaneTab] = useState("outline");
-  const [rightPaneOpen, setRightPaneOpen] = useState(false);
-  const [rightPanePinned, setRightPanePinned] = useState(false);
-  const [rightPaneSide, setRightPaneSide] = useState("right");
+  const [rpPref] = useState(readRightPanePref); // 右面板持久化偏好：只在挂载时读一次
+  const [rightPaneTab, setRightPaneTab] = useState(rpPref?.tab || "outline");
+  const [rightPaneOpen, setRightPaneOpen] = useState(rpPref?.open === true);
+  const [rightPanePinned, setRightPanePinned] = useState(rpPref?.pinned === true);
+  const [rightPaneSide, setRightPaneSide] = useState(rpPref?.side || "right");
+  // 任一字段变化即落盘；存储不可用时静默忽略（与 persistWorkspace 同策略）
+  useEffect(() => {
+    try {
+      localStorage.setItem(RP_PREF_KEY, JSON.stringify({ open: rightPaneOpen, tab: rightPaneTab, pinned: rightPanePinned, side: rightPaneSide }));
+    } catch { /* 存储不可用时忽略 */ }
+  }, [rightPaneOpen, rightPaneTab, rightPanePinned, rightPaneSide]);
   const rightPanePinnedRef = useRef(rightPanePinned);
   const saveState = app.saver?.state || "clean";
   // 笔记列宽由控制器持久化；null 时不写内联变量，沿用 CSS 响应式默认值
@@ -553,19 +577,25 @@ export function App() {
 
   useEffect(() => { rightPanePinnedRef.current = rightPanePinned; }, [rightPanePinned]);
   // 非固定时换文档即关闭；非 docScoped 的面板槽位不随换文档关闭（§3.5：无文档也能用）
+  // 启动时的 null→docId 是恢复上次会话、不算换文档，否则刷新后恢复的未固定面板会被误关。
+  const prevDocIdRef = useRef(currentDocId);
   useEffect(() => {
+    const prevDocId = prevDocIdRef.current;
+    prevDocIdRef.current = currentDocId;
+    if (prevDocId == null) return;
     if (rightPanePinnedRef.current) return;
     const entry = paneEntryFor(rightPaneTab);
     if (entry && !entry.docScoped) return;
     setRightPaneOpen(false);
   }, [currentDocId]); // eslint-disable-line react-hooks/exhaustive-deps
   // ctx.ui.openPane / closePane：App 壳响应打开与关闭请求（paneUi 以 nonce 驱动重渲染）
+  // nonce=0 是挂载首跑而非真实事件：恢复的 pane: 页签不能在此被当作 closePane 关掉。
   useEffect(() => {
     const id = paneUi.current();
     if (id) {
       setRightPaneTab(`pane:${id}`);
       setRightPaneOpen(true);
-    } else if (rightPaneTab.startsWith("pane:")) {
+    } else if (paneNonce && rightPaneTab.startsWith("pane:")) {
       setRightPaneOpen(false);
     }
   }, [paneNonce]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -719,8 +749,9 @@ export function App() {
           />
           <div className="workarea" onPointerDown={() => app.setActivePane("main")}>
            <SplitWorkspace app={app} enabled={app.splitView && app.currentDoc?.kind === "doc" && app.view === "doc" && !kindEntry?.editorHidden}>
-            <div className={`doc-area${kindEntry?.areaClass ? ` ${kindEntry.areaClass}` : ""}${app.editorWidthMode === "full" ? " is-full-width" : ""}${app.view === "plugin" ? " is-plugin-view" : ""}${app.view === "folder" ? " is-folder-view" : ""}`}>
+            <div className={`doc-area${kindEntry?.areaClass ? ` ${kindEntry.areaClass}` : ""}${app.editorWidthMode === "full" ? " is-full-width" : ""}${app.view === "plugin" ? " is-plugin-view" : ""}${app.view === "folder" ? " is-folder-view" : ""}${app.view === "settings" ? " is-settings-view" : ""}`}>
               {app.pluginTab && <PluginTabView app={app} />}
+              {app.view === "settings" && <SettingsSurface app={app} />}
               {app.view === "folder" && app.currentDocId && (
                 <FolderView key={app.currentDocId} app={app} folderId={app.currentDocId} />
               )}

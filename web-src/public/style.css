@@ -525,6 +525,11 @@ textarea:focus-visible, [tabindex]:focus-visible {
 }
 .plugin-tab-view .bnhome-body { max-width: 860px; margin: 0 auto; }
 
+/* 设置页签视图（设置对话框「在页签中打开」）：设置面板独占 doc-area，
+   文档内容兄弟节点整体隐藏但保持挂载，切回文档/插件页签即恢复 */
+.doc-area.is-settings-view > :not(.settings-surface) { display: none !important; }
+.settings-surface { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+
 /* 文件夹内容页签（FolderView）：书架/列表浏览直接子级。
    文档内容兄弟节点整体隐藏但保持挂载，同插件页签视图的隐藏先例 */
 .doc-area.is-folder-view > :not(.folder-view) { display: none !important; }
@@ -645,7 +650,37 @@ textarea:focus-visible, [tabindex]:focus-visible {
   animation: rp-in-right var(--motion-normal) var(--ease-enter) both;
 }
 .rightpane[data-side="left"] { left: 16px; right: auto; animation-name: rp-in-left; }
+/* 固定态：从浮卡变为贴边全高的停靠侧栏（未固定仍是内容高度的浮卡）。
+   全高由父级 .main 撑满：top/bottom 同时钉住，去掉圆角与外框，读作侧栏而非卡片。 */
 .rightpane.rp-pinned { box-shadow: none; background: var(--card); }
+/* 用 .rp-open.rp-pinned 提高特异性，压过文件后段 .rightpane.rp-open 的 bottom:auto/圆角。 */
+/* 固定态与左侧栏齐平：左侧栏占据 .main 上下各 4px 内缩（y=43..803），
+   而面板挂在 .workarea（y=88 起）内，故顶面上移一个面包屑高度（45px）对齐侧栏顶，
+   底面留 4px 对齐侧栏底。间距由 --rp-reserve 的额外 4px 与侧栏缝一致。 */
+.rightpane.rp-open.rp-pinned {
+  top: -45px;
+  right: 0;
+  bottom: 4px;
+  max-height: none;
+  /* 贴边侧栏：外侧（右）直角贴屏幕，内侧（左）保留圆角，读作一张立起的纸 */
+  border-radius: var(--radius) 0 0 var(--radius);
+  border-top: 0;
+  border-bottom: 0;
+  border-right: 0;
+}
+.rightpane.rp-pinned[data-side="left"] {
+  left: 0; right: auto;
+  border-radius: 0 var(--radius) var(--radius) 0;
+  border-left: 0; border-right: 1px solid var(--border);
+}
+.rightpane.rp-pinned .rp-head { border-radius: var(--radius) 0 0 0; }
+.rightpane.rp-pinned[data-side="left"] .rp-head { border-radius: 0 var(--radius) 0 0; }
+/* 固定态头部横带收紧：图钉/换边这一行只留必要呼吸，避免顶部厚重 */
+.rightpane.rp-pinned .rp-head { padding: 3px 6px; }
+.rightpane.rp-pinned .rp-head .rp-tool { width: 24px; height: 24px; }
+/* 固定态容器高度确定后，让面板组件（如 .agent-pane height:100%）填满 rp-body，
+   消息区在中部滚动、输入区吸底；未固定态仍按内容高度浮卡，互不影响。 */
+.rightpane.rp-pinned .rp-pane-slot { height: 100%; }
 .rightpane.rp-resizing { transition: none; }
 .rightpane.rp-open[data-collapsed="true"] { width: 36px; }
 @keyframes rp-in-right { from { opacity: 0; transform: translateX(8px); } to { opacity: 1; transform: none; } }
@@ -1049,7 +1084,12 @@ textarea:focus-visible, [tabindex]:focus-visible {
   margin: 4px 0 0; padding: 12px 8px 5px 18px; font-size: 12px; color: var(--fg-mute);
   border: none; border-radius: var(--radius) var(--radius) 0 0;
   min-height: 38px; background: var(--card);
+  transition: margin var(--motion-normal) var(--ease-standard);
 }
+/* 固定侧栏推开正文时，面包屑（白纸顶缘）同步收窄，右端工具栏不被侧栏盖住。
+   变量写在 .main 上（面包屑是 workarea 的兄弟节点，读不到 workarea 的 --rp-reserve）。 */
+.main[data-rp-side="right"] .crumbs { margin-right: var(--rp-reserve); }
+.main[data-rp-side="left"] .crumbs { margin-left: var(--rp-reserve); }
 .crumb { padding: 1px 6px; border-radius: 6px; color: var(--fg-mute); transition: background-color 0.15s, color 0.15s; }
 .crumb:hover { background: var(--accent-soft); color: var(--fg); }
 .crumb-sep { color: var(--fg-faint); font-family: var(--font-mono); }
@@ -2156,12 +2196,19 @@ sup, sub { font-size: 0.72em; }
   .save-state { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
+  /* 与 JS 侧同口径（main.jsx MotionConfig reducedMotion="user"）：
+     位移/尺寸不再过渡、位移缩放类关键帧即时完成，淡入淡出与变色保留原节奏。
+     旧版把时长也砍成 0.01ms，纯描画/淡入类动效（页签顶线一笔勾划等）全被吞掉。 */
   *, *::before, *::after {
+    transition-property: opacity, background-color, color, border-color, fill, stroke !important;
     animation-duration: 0.01ms !important;
     animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    transition-delay: 0ms !important;
+  }
+  /* 朱笔顶线：2px scaleX 描画、无位移，非前庭刺激——减少动态下保留 */
+  .tab.active::after {
+    animation-duration: var(--motion-normal) !important;
+    animation-delay: 0ms !important;
   }
 }
 
@@ -2433,6 +2480,9 @@ html[data-color-scheme="dark"] .doc-area.is-whiteboard { background-color: var(-
      改 fixed 脱离 .workarea 锚定，整宽铺满视口（盖过 dock 窄栏）。 */
   .workarea[data-rp-side="right"] .doc-area,
   .workarea[data-rp-side="left"] .doc-area { margin-left: 0; margin-right: 0; }
+  /* 窄屏面板全屏覆盖，不再为侧栏让位：面包屑同步收回边距 */
+  .main[data-rp-side="right"] .crumbs,
+  .main[data-rp-side="left"] .crumbs { margin-left: 0; margin-right: 0; }
   .rightpane, .rightpane.rp-open, .rightpane[data-collapsed="true"], .rightpane.rp-open[data-collapsed="true"] {
     position: fixed; z-index: 40;
     top: auto; left: 0; right: 0; bottom: 0; width: auto; max-width: none;
@@ -2450,6 +2500,20 @@ html[data-color-scheme="dark"] .doc-area.is-whiteboard { background-color: var(-
     width: 36px; height: 4px; border-radius: 2px;
     background: var(--border); margin: 0 auto 8px;
   }
+  /* 窄屏固定态：由半屏 sheet 升为全高侧栏，盖满可视高度；抓手保留作视觉提示，
+     但不再需要 sheet 的圆角/阴影/限高。放在 sheet 规则之后以同特异性覆盖。 */
+  .rightpane.rp-open.rp-pinned,
+  .rightpane.rp-open.rp-pinned[data-collapsed="true"] {
+    top: 0;
+    bottom: 0;
+    max-height: none;
+    border-radius: 0;
+    border: 0;
+    box-shadow: none;
+    z-index: 100; /* 全高侧栏压过顶栏(z:50)，与左侧抽屉同属停靠层，不再被顶栏盖住头部 */
+    padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  }
+  .rightpane.rp-pinned .rp-head { border-radius: 0; }
 
   /* 搜索/弹窗/设置：贴边留缝、可滚动；输入 16px 防 iOS 聚焦缩放 */
   .search-overlay { padding-top: max(5vh, env(safe-area-inset-top, 0px)); }
@@ -2504,6 +2568,7 @@ html[data-color-scheme="dark"] .doc-area.is-whiteboard { background-color: var(-
     width: 100vw; height: 100dvh; max-width: none; border-radius: 0; border: 0;
     flex-direction: column;
   }
+  .settings-surface { flex-direction: column; }
   .settings-resize-handle, .settings-drag-handle, .settings-maximize { display: none; }
   .settings-nav {
     width: 100%; flex: none; flex-direction: row; align-items: center;

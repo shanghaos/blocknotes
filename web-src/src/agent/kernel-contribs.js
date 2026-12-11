@@ -16,6 +16,7 @@ panesRegistry.register({
   icon: "✦",
   order: 5,
   docScoped: false,
+  keepOpen: true, // 未固定时也不随点击面板外部收起：打开后保持显示（Esc 仍可关）
   component: ChatPane,
 });
 

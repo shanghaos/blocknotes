@@ -1,30 +1,199 @@
-/* 聊天面板（M5 §3.7/§3.8）：右栏面板槽位里的内核界面 */
-.agent-pane { display: flex; flex-direction: column; gap: 8px; height: 100%; min-height: 0; padding: 10px 12px; font-size: 13px; }
-.agent-empty { align-items: flex-start; gap: 10px; color: var(--fg-mute); }
-.agent-toolbar { display: flex; gap: 6px; align-items: center; }
-.agent-toolbar .cfg-input { min-width: 0; flex: 1 1 auto; }
-.agent-ref-toggle { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--fg-mute); font-size: 12px; }
-.agent-hint { padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--warn); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.agent-messages { flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-height: 60px; }
-.agent-msg { border-radius: 10px; padding: 8px 10px; max-width: 100%; overflow-wrap: anywhere; }
-.agent-msg.user { background: var(--accent-soft); align-self: flex-end; max-width: 92%; }
-.agent-msg.assistant { background: color-mix(in srgb, var(--fg) 4%, transparent); }
-.agent-msg.streaming::after { content: "▍"; animation: agent-caret 1s steps(1) infinite; }
+/* 聊天面板（M5 §3.7/§3.8）：右栏面板槽位里的内核界面。
+ *
+ * 视觉语言「朱批」：延续全站「松烟墨 · 朱批」主题——正文是墨，助手的回答是朱。
+ * 助手消息左缘一道朱砂竖批、品牌印记是一枚朱文方印，用户消息走墨色。
+ * 配色一律取 theme.css 令牌；这里不写任何主题色字面量。
+ * 宿主是 200–480px 的窄栏，故正文取 14px（信息密度与可读性的平衡），
+ * 靠层级跳跃（欢迎标题 20px / 正文 14px / 角色标签 11px）建立节奏。 */
+
+.agent-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  min-height: 0;
+  padding: 10px 12px 12px;
+  font-size: 13px;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--accent) 3%, var(--card)), var(--card) 120px);
+}
+
+/* ---------- 加载 / 空态 ---------- */
+.agent-empty { align-items: center; justify-content: center; text-align: center; gap: 12px; color: var(--fg-mute); padding: 18px; line-height: 1.6; }
+.agent-empty-guide { max-width: 340px; margin: 0 auto; }
+.agent-empty-guide p { margin: 0; }
+.agent-spin { color: var(--accent); animation: agent-spin 1.1s linear infinite; }
+@keyframes agent-spin { to { transform: rotate(360deg); } }
+
+/* 朱文方印：朱砂描边 + 朱砂字 + 轻微盖印倾角，助手的身份签名 */
+.agent-seal {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 2px solid var(--accent);
+  border-radius: 7px;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+  background: var(--accent-soft);
+  transform: rotate(-6deg);
+  box-shadow: inset 0 0 0 2px var(--card);
+  user-select: none;
+}
+.agent-seal-sm { width: 17px; height: 17px; border-width: 1px; border-radius: 3px; font-size: 10px; box-shadow: none; transform: rotate(-8deg); vertical-align: -3px; }
+
+/* ---------- 品牌头 ---------- */
+.agent-head { display: flex; align-items: center; gap: 10px; padding: 0 0 2px; }
+.agent-head-titles { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
+.agent-head-title { font-size: 16px; line-height: 1.2; color: var(--fg); letter-spacing: 0.02em; }
+.agent-head-provider { font-size: 11px; color: var(--fg-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-status { display: inline-flex; align-items: center; gap: 5px; flex: none; color: var(--fg-mute); font-size: 11px; }
+.agent-status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--moss); box-shadow: 0 0 0 3px var(--ok-soft); }
+.agent-status.is-running { color: var(--accent); }
+.agent-status.is-running .agent-status-dot { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); animation: agent-pulse 1.4s ease-in-out infinite; }
+@keyframes agent-pulse { 50% { opacity: 0.45; } }
+
+/* ---------- 工具栏：会话 / 设置 ---------- */
+.agent-toolbar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.agent-toolbar .cfg-input { min-width: 0; flex: 1 1 120px; }
+.agent-sessionbar { padding-bottom: 2px; border-bottom: 1px solid var(--border-faint); }
+.agent-new { display: inline-flex; align-items: center; gap: 4px; padding: 5px 9px; flex: none; }
+.agent-settingsbar { gap: 5px; }
+.agent-ref-toggle { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--fg-mute); font-size: 12px; cursor: pointer; }
+.agent-ref-toggle svg { color: var(--accent); }
+.agent-hint { padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--warn); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; line-height: 1.5; }
+
+/* ---------- 消息区 ---------- */
+.agent-messages {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 80px;
+  padding: 2px 2px 6px;
+  scrollbar-width: thin;
+}
+
+/* 欢迎态：占据消息区，居中成一封「待批的札记」 */
+.agent-welcome { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 9px; margin: auto 2px; padding: 16px 8px; }
+.agent-welcome-title { margin: 4px 0 0; font-size: 20px; font-weight: 600; letter-spacing: 0.01em; color: var(--fg); }
+.agent-welcome-sub { margin: 0; font-size: 12.5px; line-height: 1.7; color: var(--fg-mute); max-width: 260px; }
+.agent-suggests { display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 100%; max-width: 280px; margin-top: 8px; }
+.agent-suggests-label { font-size: 11px; color: var(--fg-faint); margin-bottom: 1px; }
+.agent-suggest {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 9px 11px; min-height: 40px;
+  border: 1px solid var(--border); border-radius: 9px;
+  background: var(--card); color: var(--fg); font-size: 13px; text-align: left;
+  cursor: pointer; transition: border-color 0.15s, background-color 0.15s, transform 0.12s;
+}
+.agent-suggest svg { color: var(--accent); flex: none; }
+.agent-suggest:hover { border-color: var(--accent-ring); background: var(--accent-soft); }
+.agent-suggest:active { transform: translateY(1px); }
+
+/* 消息气泡：用户=墨色右对齐；助手=纸色卡片 + 左缘朱批竖线 */
+.agent-msg { display: flex; flex-direction: column; gap: 4px; max-width: 100%; overflow-wrap: anywhere; }
+.agent-msg.user { align-self: flex-end; max-width: 94%; align-items: flex-end; }
+.agent-msg.assistant { align-self: stretch; align-items: stretch; }
+.agent-role { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; line-height: 1; color: var(--fg-faint); padding: 0 2px; }
+.agent-msg.assistant .agent-role { color: var(--accent); }
+.agent-bubble { border-radius: 10px; padding: 8px 11px; font-size: 14px; line-height: 1.7; }
+.agent-msg.user .agent-bubble { background: color-mix(in srgb, var(--fg) 7%, var(--card)); border: 1px solid var(--border-faint); border-top-right-radius: 3px; }
+.agent-msg.assistant .agent-bubble {
+  position: relative;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent); /* 朱批竖线 */
+  border-top-left-radius: 3px;
+  box-shadow: var(--shadow-soft);
+}
+
+/* 流式输出：末尾朱砂光标 */
+.agent-msg.streaming .agent-bubble::after { content: "▍"; color: var(--accent); animation: agent-caret 1s steps(1) infinite; }
 @keyframes agent-caret { 50% { opacity: 0; } }
-.agent-md { font-size: 13px; line-height: 1.65; }
-.agent-thinking { margin-bottom: 6px; font-size: 12px; color: var(--fg-mute); }
+
+/* 全局 .markdown-preview 带 30vh 底部内边距（文档滚动用），聊天气泡里要清掉 */
+.agent-md.markdown-preview { padding: 0; font-size: 14px; line-height: 1.7; }
+.agent-md > :first-child { margin-top: 0; }
+.agent-md > :last-child { margin-bottom: 0; }
+.agent-thinking { margin-bottom: 8px; font-size: 12px; color: var(--fg-mute); }
+.agent-thinking summary { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; color: var(--fg-mute); }
+.agent-thinking summary svg { color: var(--accent); }
 .agent-thinking pre { white-space: pre-wrap; max-height: 160px; overflow-y: auto; }
-.agent-tool { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-.agent-tool-head { display: flex; width: 100%; gap: 6px; align-items: center; padding: 5px 8px; background: none; border: none; cursor: pointer; font-size: 12px; color: var(--fg); text-align: left; }
-.agent-tool-dot { color: var(--ok); font-size: 8px; }
-.agent-tool-dot.err { color: var(--warn); }
-.agent-tool-summary { color: var(--fg-mute); flex: 1 1 auto; }
-.agent-badge { border: 1px solid var(--border); border-radius: 6px; padding: 0 5px; font-size: 11px; color: var(--fg-mute); white-space: nowrap; }
-.agent-doc-link { color: var(--sel); cursor: pointer; font-size: 12px; white-space: nowrap; }
-.agent-tool-io { margin: 0; padding: 6px 8px; border-top: 1px solid var(--border); background: color-mix(in srgb, var(--fg) 3%, transparent); font-size: 11px; max-height: 200px; overflow: auto; white-space: pre-wrap; }
-.agent-approval { border: 1px solid var(--warn); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
-.agent-approval-title { font-size: 12px; }
-.agent-approval-actions { display: flex; gap: 6px; }
-.agent-error { color: var(--warn); font-size: 12px; }
-.agent-input { display: flex; gap: 6px; align-items: flex-end; }
-.agent-input textarea { flex: 1 1 auto; min-height: 44px; max-height: 160px; resize: vertical; }
+
+/* ---------- 工具调用 ---------- */
+.agent-tool { border: 1px solid var(--border); border-radius: 8px; background: var(--card); overflow: hidden; }
+.agent-tool-head { display: flex; width: 100%; gap: 6px; align-items: center; padding: 6px 8px; min-height: 34px; background: none; border: none; cursor: pointer; font-size: 12px; color: var(--fg); text-align: left; }
+.agent-tool-head:hover { background: var(--accent-soft); }
+.agent-tool-icon { display: inline-flex; flex: none; color: var(--moss); }
+.agent-tool[data-tool] .agent-tool-icon { color: var(--ok); }
+.agent-tool-name { font-family: var(--font-mono); flex: none; }
+.agent-tool-summary { color: var(--fg-mute); flex: 1 1 auto; min-width: 0; }
+.agent-tool-chevron { flex: none; color: var(--fg-faint); transition: transform 0.15s; }
+.agent-tool-chevron.is-open { transform: rotate(180deg); }
+.agent-badge { border: 1px solid var(--border); border-radius: 6px; padding: 1px 5px; font-size: 11px; color: var(--fg-mute); white-space: nowrap; }
+.agent-doc-link { display: inline-flex; align-items: center; gap: 3px; color: var(--accent); cursor: pointer; font-size: 12px; white-space: nowrap; }
+.agent-doc-link:hover { text-decoration: underline; }
+.agent-tool-io { margin: 0; padding: 7px 9px; border-top: 1px solid var(--border-faint); background: color-mix(in srgb, var(--fg) 3%, transparent); font-family: var(--font-mono); font-size: 11px; max-height: 200px; overflow: auto; white-space: pre-wrap; }
+
+/* ---------- 审批卡 ---------- */
+.agent-approval { border: 1px solid var(--warn); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; background: var(--warn-soft); }
+.agent-approval-title { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--fg); }
+.agent-approval-title svg { color: var(--warn); flex: none; }
+.agent-approval-reason { color: var(--fg-mute); }
+.agent-approval .agent-tool-io { border-color: color-mix(in srgb, var(--warn) 30%, var(--border)); background: var(--card); }
+.agent-approval-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-approval-actions .bn-btn { display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; }
+.agent-error { color: var(--danger); font-size: 12px; padding: 7px 9px; border: 1px solid var(--accent-ring); border-radius: 8px; background: var(--accent-soft); line-height: 1.5; }
+
+/* ---------- 输入区 ---------- */
+.agent-input { display: flex; gap: 7px; align-items: flex-end; padding-top: 2px; border-top: 1px solid var(--border-faint); }
+.agent-input textarea {
+  flex: 1 1 auto;
+  min-height: 44px;
+  max-height: 160px;
+  resize: none;
+  overflow-y: auto;
+  padding: 10px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--fg);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.agent-input textarea::placeholder { color: var(--fg-faint); }
+.agent-input textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.agent-send { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 44px; min-width: 44px; padding: 0 13px; flex: none; }
+.agent-send:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* ---------- 焦点可见（键盘可达） ---------- */
+.agent-pane :is(button, a, [role="button"], select, input, textarea, summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---------- 窄屏：整屏浮层时放大点击区 ---------- */
+@media (max-width: 640px) {
+  .agent-pane { padding: 12px; }
+  .agent-new, .agent-send { min-height: 44px; }
+  .agent-tool-head { min-height: 44px; }
+  .agent-suggest { min-height: 44px; }
+  .agent-status-text { display: none; } /* 极窄栏只留状态点，title 兜语义 */
+}
+
+/* ---------- 减少动态：位移瞬时落位，保留必要的状态反馈 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .agent-seal { transform: none; }
+  .agent-seal-sm { transform: none; }
+  .agent-suggest:active { transform: none; }
+  .agent-status.is-running .agent-status-dot { animation: none; }
+  .agent-msg.streaming .agent-bubble::after { animation: none; opacity: 1; }
+}

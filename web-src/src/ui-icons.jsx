@@ -38,6 +38,8 @@ export const UI_ICON_SLOTS = {
   // 设置对话框：最大化 / 还原按钮（与关闭按钮并排，思源窗口控制语义）
   maximize: { emoji: "⛶", names: ["arrow-expand-all", "fullscreen", "maximize", "arrow-expand", "enlarge", "window-maximize", "fullscreen-maximize"] },
   restore:  { emoji: "⧉", names: ["arrow-collapse-all", "fullscreen-exit", "restore", "arrow-collapse", "window-restore", "picture-in-picture"] },
+  // 设置对话框：把设置内容转到主区页签打开（替代原地最大化）
+  openInTab: { emoji: "⊞", names: ["open-in-new", "tab", "tab-plus", "window-new", "window-open", "login", "arrow-top-right-on-square", "launch"] },
 };
 
 let state = { uiIconPack: "", resolved: {}, packs: [] }; // resolved: slot -> "svg:<pack>/<name>"

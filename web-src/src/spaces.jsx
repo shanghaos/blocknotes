@@ -6,6 +6,13 @@ import { IconGlyph } from "./doc-icon.jsx";
 import { SlotIcon } from "./ui-icons.jsx";
 import { backdropVariants, popoverVariants, surfaceVariants } from "./ui-motion.js";
 import { useI18n } from "./i18n.js";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 // 菜单外壳单独成组件：它是 AnimatePresence 的直接子节点，退出动画期间 useIsPresent() 为 false，置为不可点
 function SpaceMenuSurface({ children }) {
@@ -347,10 +354,22 @@ function DailyNotePanel({ app }) {
       <div className="cfg-panel-title">{t("每日笔记存储")}</div>
       <div className="cfg-item cfg-item-col">
         <label className="cfg-label" htmlFor="daily-note-notebook">{t("目标笔记本")}</label>
-        <select id="daily-note-notebook" className="cfg-select" value={target} onChange={(event) => change(event.target.value)}>
-          <option value="">{t("跟随当前打开的笔记本（默认）")}</option>
-          {notebooks.map((nb) => <option key={nb.id} value={nb.id}>{nb.name}</option>)}
-        </select>
+        <Select
+          value={target}
+          onValueChange={change}
+          items={{
+            "": t("跟随当前打开的笔记本（默认）"),
+            ...Object.fromEntries(notebooks.map((nb) => [nb.id, nb.name])),
+          }}
+        >
+          <SelectTrigger id="daily-note-notebook" className="cfg-select" aria-label={t("目标笔记本")}>
+            <SelectValue placeholder={t("跟随当前打开的笔记本（默认）")} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="">{t("跟随当前打开的笔记本（默认）")}</SelectItem>
+            {notebooks.map((nb) => <SelectItem key={nb.id} value={nb.id}>{nb.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
         <div className="cfg-desc">{t("打开或创建今日笔记的目标笔记本；跟随模式使用侧栏当前选中的笔记本，未选中时退回「日记」或第一个笔记本。")}</div>
         {error && <div className="cfg-form-error" role="alert">{error}</div>}
       </div>
@@ -379,6 +398,9 @@ export function SpacesTab({ app }) {
 
   const source = spaces.find((space) => space.id === fromId);
   const target = spaces.find((space) => space.id === toId);
+  const spaceItems = Object.fromEntries(spaces.map((space) => [
+    space.id, t("{name}（{count} 篇）", { name: space.name, count: space.docCount }),
+  ]));
   const targetHasData = Boolean(target?.hasData);
   const canMigrate = Boolean(source && target && source.id !== target.id && source.hasData && !busy && (!targetHasData || overwrite));
 
@@ -501,19 +523,33 @@ export function SpacesTab({ app }) {
         <div className="cfg-panel-title">{t("数据迁移")}</div>
         <div className="cfg-item cfg-item-col">
           <label className="cfg-label" htmlFor="migrate-from">{t("源空间")}</label>
-          <select id="migrate-from" className="cfg-select" value={fromId} onChange={(event) => setFromId(event.target.value)}>
-            {spaces.map((space) => <option key={space.id} value={space.id}>{t("{name}（{count} 篇）", { name: space.name, count: space.docCount })}</option>)}
-          </select>
+          <Select value={fromId} onValueChange={setFromId} items={spaceItems}>
+            <SelectTrigger id="migrate-from" className="cfg-select" aria-label={t("源空间")}>
+              <SelectValue placeholder={t("选择源空间")} />
+            </SelectTrigger>
+            <SelectContent>
+              {spaces.map((space) => (
+                <SelectItem key={space.id} value={space.id}>{t("{name}（{count} 篇）", { name: space.name, count: space.docCount })}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
         <div className="cfg-item cfg-item-col">
           <label className="cfg-label" htmlFor="migrate-to">{t("目标空间")}</label>
-          <select id="migrate-to" className="cfg-select" value={toId} onChange={(event) => {
-            setToId(event.target.value);
+          <Select value={toId} items={{ "": t("选择目标空间"), ...spaceItems }} onValueChange={(value) => {
+            setToId(value);
             setOverwrite(false);
           }}>
-            <option value="">{t("选择目标空间")}</option>
-            {spaces.map((space) => <option key={space.id} value={space.id}>{t("{name}（{count} 篇）", { name: space.name, count: space.docCount })}</option>)}
-          </select>
+            <SelectTrigger id="migrate-to" className="cfg-select" aria-label={t("目标空间")}>
+              <SelectValue placeholder={t("选择目标空间")} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="">{t("选择目标空间")}</SelectItem>
+              {spaces.map((space) => (
+                <SelectItem key={space.id} value={space.id}>{t("{name}（{count} 篇）", { name: space.name, count: space.docCount })}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
         <div className="cfg-item cfg-item-col">
           <div className="cfg-label">{t("迁移方式")}</div>
