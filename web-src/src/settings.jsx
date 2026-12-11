@@ -8,7 +8,8 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { motion, useIsPresent } from "motion/react";
-import { api, fmtTime, toast, UI_FONT_PRESETS, UI_FONT_SIZES } from "./api.js";
+import { api, fmtTime, toast, UI_FONT_PRESETS, UI_FONT_SIZES, vaultChangePassword, vaultLock, vaultStatus } from "./api.js";
+import { vaultDialog } from "./vault-dialog.jsx";
 import { IconGlyph } from "./doc-icon.jsx";
 import { SlotIcon, setUiIconPack, uiIconValue, useUiIcons } from "./ui-icons.jsx";
 import { siyuanHost } from "./plugins/host.js";
@@ -32,6 +33,7 @@ const BASE_TABS = [
   { id: "spaces", label: "空间", slot: "space" },
   { id: "plugins", label: "插件管理", slot: "plugins" },
   { id: "snapshots", label: "数据快照", slot: "snapshots" },
+  { id: "vault", label: "加密", slot: "vaultTab" },
   { id: "sync", label: "同步", slot: "syncTab" },
   { id: "about", label: "关于", slot: "about" },
 ];
@@ -155,6 +157,7 @@ export function SettingsSurface({ app, leading = null }) {
           {tab === "spaces" && <SpacesTab app={app} />}
           {tab === "plugins" && <PluginsTab app={app} />}
           {tab === "snapshots" && <SnapshotsTab app={app} />}
+          {tab === "vault" && <VaultTab app={app} />}
           {tab === "sync" && <SyncTab />}
           {tab === "about" && <AboutTab app={app} />}
           {pluginKey && <PluginDockPanel dockKey={pluginKey} />}
@@ -776,6 +779,121 @@ const SYNC_STATE_LABEL = {
   syncing: "同步中",
   error: "异常",
 };
+
+// ---------- 加密：保险库状态 / 主密码 ----------
+// 状态来自 GET /api/vault/status；首次设置走 vaultDialog（内联确认与错误提示），
+// 换密码在本页表单完成（DEK 不变，已加密文档无需重加密）。
+function VaultTab({ app }) {
+  const { t } = useI18n();
+  const [status, setStatus] = useState(null);
+  const [oldPassword, setOld] = useState("");
+  const [newPassword, setNew] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = async () => { setStatus(await vaultStatus().catch(() => null)); };
+  useEffect(() => { load(); }, []);
+
+  const setup = async () => {
+    const result = await vaultDialog({ mode: "setup" });
+    if (result) { setStatus(result); toast(t("主密码已设置")); }
+  };
+
+  const changePassword = async () => {
+    setError("");
+    if (newPassword !== confirm) { setError(t("两次输入的新主密码不一致")); return; }
+    setBusy(true);
+    try {
+      const next = await vaultChangePassword(oldPassword, newPassword);
+      setStatus(next);
+      setOld(""); setNew(""); setConfirm("");
+      toast(t("主密码已修改"));
+    } catch (e) { setError(e.message); }
+    setBusy(false);
+  };
+
+  const lock = async () => {
+    await app.lockVault();
+    load();
+  };
+
+  const badge = !status ? "…" : !status.configured ? t("未设置") : status.unlocked ? t("已解锁") : t("已锁定");
+  const badgeTone = !status ? "off" : !status.configured ? "off" : status.unlocked ? "ok" : "warn";
+
+  return (
+    <>
+      <div className="cfg-panel">
+        <div className="cfg-panel-title">{t("加密文档")}</div>
+        <div className="cfg-item">
+          <div className="cfg-meta">
+            <div className="cfg-label">{t("保险库状态")}</div>
+            <div className="cfg-desc">{t("库中有 {count} 篇加密文档", { count: status?.encryptedCount ?? 0 })}</div>
+          </div>
+          <div className="cfg-ctrl">
+            <span className={`cfg-badge ${badgeTone}`}>{badge}</span>
+            {!status?.configured && <button className="bn-btn" onClick={setup}>{t("设置主密码")}</button>}
+            {status?.configured && (
+              <button className="bn-btn" disabled={!status.unlocked} title={t("锁定后打开加密文档需重新输入主密码")} onClick={lock}>{t("立即锁定")}</button>
+            )}
+          </div>
+        </div>
+        <div className="cfg-item">
+          <div className="cfg-meta">
+            <div className="cfg-label">{t("加密范围")}</div>
+            <div className="cfg-desc">
+              {t("仅普通笔记支持加密：正文以 AES-256-GCM 加密落盘，标题等元数据保持明文；文档菜单里可逐篇加密/解除。白板、多维表格与插件文档暂不支持。")}
+            </div>
+          </div>
+        </div>
+        <div className="cfg-item">
+          <div className="cfg-meta">
+            <div className="cfg-label">{t("注意事项")}</div>
+            <div className="cfg-desc">
+              {t("加密会清除该文档的历史快照；锁定时全文搜索、AI 与插件读不到加密文档内容；主密码丢失无法恢复。多设备同步时，新设备输入同一主密码即可解锁。")}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {status?.configured && (
+        <div className="cfg-panel">
+          <div className="cfg-panel-title">{t("修改主密码")}</div>
+          <div className="cfg-item">
+            <div className="cfg-meta">
+              <div className="cfg-label">{t("当前主密码")}</div>
+            </div>
+            <input type="password" className="cfg-input" autoComplete="new-password" value={oldPassword}
+              onChange={(e) => setOld(e.target.value)} />
+          </div>
+          <div className="cfg-item">
+            <div className="cfg-meta">
+              <div className="cfg-label">{t("新主密码")}</div>
+            </div>
+            <input type="password" className="cfg-input" autoComplete="new-password" value={newPassword}
+              onChange={(e) => setNew(e.target.value)} />
+          </div>
+          <div className="cfg-item">
+            <div className="cfg-meta">
+              <div className="cfg-label">{t("确认新主密码")}</div>
+            </div>
+            <input type="password" className="cfg-input" autoComplete="new-password" value={confirm}
+              onChange={(e) => setConfirm(e.target.value)} />
+          </div>
+          {error && <div className="cfg-desc" role="alert">{error}</div>}
+          <div className="cfg-item">
+            <div className="cfg-meta">
+              <div className="cfg-desc">{t("修改后用新密码解锁；已加密文档无需重新加密。")}</div>
+            </div>
+            <div className="cfg-ctrl">
+              <button className="bn-btn primary" disabled={busy || !oldPassword || !newPassword} onClick={changePassword}>{t("修改主密码")}</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
 
 function SyncTab() {
   const { t } = useI18n();

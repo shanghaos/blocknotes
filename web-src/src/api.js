@@ -30,6 +30,13 @@ export async function api(method, urlPath, body) {
       HAS_DOCS: "笔记本中还有文档，无法删除",
       TARGET_NOT_EMPTY: "目标空间已有数据",
       NO_MERGEABLE_DOCS: "当前笔记下没有可拼接的子笔记",
+      VAULT_LOCKED: "文档已加密，请先解锁",
+      VAULT_WRONG_PASSWORD: "主密码不正确",
+      VAULT_NOT_CONFIGURED: "尚未设置主密码",
+      VAULT_ALREADY_CONFIGURED: "主密码已设置",
+      VAULT_CORRUPT: "保险库文件损坏",
+      ALREADY_ENCRYPTED: "文档已加密",
+      NOT_ENCRYPTED: "文档未加密",
     };
     const message = codeMessages[code] ? t(codeMessages[code]) : (data?.error?.message || `HTTP ${res.status}`);
     const err = new Error(message);
@@ -303,6 +310,38 @@ export class DocSaver {
   destroy() {
     clearTimeout(this.timer);
   }
+}
+
+// ---------- 加密文档保险库 ----------
+// 主密码只发给本机内核（loopback），内核派生 KEK 解包 DEK 后驻留内存；
+// 浏览器不保存密码，锁定/重启后需重新输入。
+
+export function vaultStatus() {
+  return api("GET", "/api/vault/status");
+}
+
+export function vaultSetup(password) {
+  return api("POST", "/api/vault/setup", { password });
+}
+
+export function vaultUnlock(password) {
+  return api("POST", "/api/vault/unlock", { password });
+}
+
+export function vaultLock() {
+  return api("POST", "/api/vault/lock");
+}
+
+export function vaultChangePassword(oldPassword, newPassword) {
+  return api("POST", "/api/vault/password", { oldPassword, newPassword });
+}
+
+export function encryptDoc(docId) {
+  return api("POST", `/api/docs/${docId}/encrypt`);
+}
+
+export function decryptDoc(docId) {
+  return api("POST", `/api/docs/${docId}/decrypt`);
 }
 
 // ---------- 通用工具 ----------

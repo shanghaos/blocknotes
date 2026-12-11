@@ -31,6 +31,12 @@ impl AppError {
             current_version: Some(version),
         }
     }
+
+    /// 加密文档在保险库锁定时的统一错误：读全文/写操作都会走到这里，
+    /// 前端凭 code=VAULT_LOCKED 弹解锁框。
+    pub fn vault_locked() -> Self {
+        Self::new("VAULT_LOCKED", "文档已加密且保险库处于锁定状态，请先解锁")
+    }
 }
 
 impl std::fmt::Display for AppError {

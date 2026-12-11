@@ -61,8 +61,9 @@ fn json_response(status: StatusCode, value: Value) -> Response {
 fn error_response(error: AppError) -> Response {
     let status = match error.code.as_str() {
         "NOT_FOUND" => StatusCode::NOT_FOUND,
-        "INVALID_INPUT" | "INVALID_PATH" | "PATH_UNWRITABLE" => StatusCode::BAD_REQUEST,
-        "VERSION_CONFLICT" | "HAS_DOCS" | "SYNC_BUSY" | "SPACE_BUSY" | "SNAPSHOT_BUSY" | "WORKSPACE_BUSY" | "TARGET_NOT_EMPTY" | "PATH_NOT_EMPTY" | "PATH_IN_USE" | "BAZAAR_BUSY" | "BAZAAR_LATEST" | "BAZAAR_FINISHED" | "FINGERPRINT_CHANGED" => StatusCode::CONFLICT,
+        "INVALID_INPUT" | "INVALID_PATH" | "PATH_UNWRITABLE" | "VAULT_WRONG_PASSWORD" => StatusCode::BAD_REQUEST,
+        "VERSION_CONFLICT" | "HAS_DOCS" | "SYNC_BUSY" | "SPACE_BUSY" | "SNAPSHOT_BUSY" | "WORKSPACE_BUSY" | "TARGET_NOT_EMPTY" | "PATH_NOT_EMPTY" | "PATH_IN_USE" | "BAZAAR_BUSY" | "BAZAAR_LATEST" | "BAZAAR_FINISHED" | "FINGERPRINT_CHANGED" | "ALREADY_ENCRYPTED" | "NOT_ENCRYPTED" | "VAULT_NOT_CONFIGURED" | "VAULT_ALREADY_CONFIGURED" => StatusCode::CONFLICT,
+        "VAULT_LOCKED" => StatusCode::LOCKED,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     let mut body = json!({ "error": { "code": error.code, "message": error.message } });
@@ -1684,6 +1685,22 @@ async fn dispatch_api(state: &mut AppState, method: &Method, uri: &Uri, path: &s
         if parts.len() == 3 && method == Method::DELETE { return Ok(json_response(StatusCode::OK, state.store.delete_notebook(&parts[2], query(uri, "force").as_deref() == Some("1"))?)); }
     }
 
+    // 加密文档保险库：主密码的设置/解锁/锁定/换密码；单篇加密走 /api/docs/:id/encrypt|decrypt
+    if parts.get(1).map(String::as_str) == Some("vault") {
+        if parts.get(2).map(String::as_str) == Some("status") && parts.len() == 3 && method == Method::GET { return Ok(json_response(StatusCode::OK, state.store.vault_status())); }
+        if parts.len() == 3 && method == Method::POST {
+            let body = json_body(bytes)?;
+            let result = match parts[2].as_str() {
+                "setup" => state.store.vault_setup(body.get("password").and_then(Value::as_str).unwrap_or("")),
+                "unlock" => state.store.vault_unlock(body.get("password").and_then(Value::as_str).unwrap_or("")),
+                "lock" => Ok(state.store.vault_lock()),
+                "password" => state.store.vault_change_password(body.get("oldPassword").and_then(Value::as_str).unwrap_or(""), body.get("newPassword").and_then(Value::as_str).unwrap_or("")),
+                _ => return Err(AppError::not_found(format!("未知 vault 操作：{}", parts[2]))),
+            }?;
+            return Ok(json_response(StatusCode::OK, result));
+        }
+    }
+
     if parts.get(1).map(String::as_str) == Some("docs") {
         if parts.len() == 2 && method == Method::GET { return Ok(json_response(StatusCode::OK, json!({ "docs": state.store.list_docs(query(uri, "notebook").as_deref())? }))); }
         if parts.len() == 2 && method == Method::POST { return Ok(json_response(StatusCode::CREATED, state.store.create_doc(&json_body(bytes)?)?)); }
@@ -1741,6 +1758,8 @@ async fn dispatch_api(state: &mut AppState, method: &Method, uri: &Uri, path: &s
                 ("export.md" | "export.kmd", &Method::GET) => { let kramdown = section == "export.kmd"; let exported = state.store.export_doc_markdown(id, kramdown)?; let title = exported["title"].as_str().unwrap_or("文档"); let safe: String = title.chars().map(|ch| if ['\\', '/', ':', '*', '?', '"', '<', '>', '|'].contains(&ch) { '-' } else { ch }).collect(); let safe = safe.trim().to_string(); let safe = if safe.is_empty() { "文档".into() } else { safe }; let ext = if kramdown { ".kmd.md" } else { ".md" }; let mut response = text_response(StatusCode::OK, exported["markdown"].as_str().unwrap_or("").to_string(), "text/markdown; charset=utf-8"); let disposition = format!("attachment; filename*=UTF-8''{}{}", percent_encode(&safe), ext); response.headers_mut().insert(header::CONTENT_DISPOSITION, disposition.parse().unwrap()); return Ok(response); }
                 ("subdocs-preview", &Method::GET) => { let doc_heading_mode = query(uri, "docHeadingMode").unwrap_or_else(|| "tree".into()); let content_heading_mode = query(uri, "contentHeadingMode").unwrap_or_else(|| "demote".into()); return Ok(json_response(StatusCode::OK, state.store.preview_sub_docs(id, &doc_heading_mode, &content_heading_mode)?)); }
                 ("duplicate", &Method::POST) => return Ok(json_response(StatusCode::CREATED, state.store.duplicate_doc(id)?)),
+                ("encrypt", &Method::POST) => return Ok(json_response(StatusCode::OK, state.store.encrypt_doc(id)?)),
+                ("decrypt", &Method::POST) => return Ok(json_response(StatusCode::OK, state.store.decrypt_doc(id)?)),
                 ("move", &Method::POST) => return Ok(json_response(StatusCode::OK, state.store.move_doc(id, &json_body(bytes)?)?)),
                 ("refs", &Method::GET) => return Ok(json_response(StatusCode::OK, state.store.forward_refs_of(id)?)),
                 ("context", &Method::GET) => return Ok(json_response(StatusCode::OK, json!({ "context": state.store.get_context(id)? }))),

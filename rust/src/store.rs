@@ -4,6 +4,7 @@ use crate::error::AppError;
 use crate::markdown::{blocks_to_markdown, markdown_to_blocks};
 use crate::plugin_docs;
 use crate::util::{atomic_write, assert_id, frontmatter_text, new_id, now_iso, parse_frontmatter, read_json, regex, snippet_slice, stamp, today_local, truncate_chars, valid_block_id, write_json, write_json_line};
+use crate::vault::{self, VaultFile};
 use crate::whiteboard::{create_whiteboard, sanitize_whiteboard, whiteboard_element_count, whiteboard_pages, whiteboard_search_entries};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -11,6 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use zeroize::Zeroizing;
 
 pub struct NotesStore {
     pub data_dir: PathBuf,
@@ -22,6 +24,10 @@ pub struct NotesStore {
     pub assets_dir: PathBuf,
     pub context_dir: PathBuf,
     pub settings: Value,
+    /// 加密文档保险库（vault.json 的信封：盐/KDF 参数/校验块/被包裹的 DEK）。
+    /// None 表示尚未设置主密码；解锁后的 DEK 在 vault_key 里，锁定即清空。
+    vault: Mutex<Option<VaultFile>>,
+    vault_key: Mutex<Option<Zeroizing<[u8; 32]>>>,
     /// 文档解析缓存（id → 按 mtime+size 校验的解析结果）：
     /// 列表/启动/检索/标签/书签/反链每次请求都要全库读文档，缓存让热路径免于重复解析；
     /// 本模块的写/删即时失效，外部改动（编辑器、同步落盘、快照恢复）由 stat 校验兜底。
@@ -113,7 +119,18 @@ impl NotesStore {
         let assets_dir = data_dir.join("assets");
         let context_dir = data_dir.join("context");
         for dir in [&notebooks_dir, &docs_dir, &databases_dir, &plugin_docs_dir, &history_dir, &assets_dir, &context_dir] { fs::create_dir_all(dir)?; }
-        let mut store = Self { data_dir, notebooks_dir, docs_dir, databases_dir, plugin_docs_dir, history_dir, assets_dir, context_dir, settings: default_settings(), doc_cache: Mutex::new(HashMap::new()) };
+        // vault.json 存在即加载为「已配置但锁定」；损坏在这里就显式报错，绝不静默当未配置
+        let vault_file = vault::load(data_dir.join("vault.json"))?;
+        let mut store = Self {
+            data_dir, notebooks_dir, docs_dir, databases_dir, plugin_docs_dir, history_dir, assets_dir, context_dir,
+            settings: default_settings(),
+            vault: Mutex::new(None),
+            vault_key: Mutex::new(None),
+            doc_cache: Mutex::new(HashMap::new()),
+        };
+        if let Some(file) = vault_file {
+            *store.vault.lock().unwrap() = Some(file);
+        }
         store.migrate_json_docs()?;
         if seed_welcome { store.seed_welcome_if_empty()?; }
         store.settings = store.load_settings()?;
@@ -229,6 +246,7 @@ impl NotesStore {
 
     pub fn read_doc_file(&self, id: &str) -> Result<Value, AppError> {
         let mut doc = self.cached_doc(id)?.as_ref().clone();
+        if doc["locked"] == true { return Err(AppError::vault_locked()); }
         if doc["kind"] == "database" {
             if let Ok(db) = self.read_database_file(id) { doc["database"] = db; }
         }
@@ -262,13 +280,38 @@ impl NotesStore {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return self.legacy_doc(id),
                 Err(error) => return Err(error.into()),
             };
-            let doc = Arc::new(Self::doc_from_markdown(id, &raw));
+            let doc = Arc::new(self.parse_doc_raw(id, &raw)?);
             let mut cache = self.doc_cache.lock().unwrap();
             if cache.len() >= 20_000 { cache.clear(); } // 防御性上限：id 长期翻转也不至于涨内存
             cache.insert(id.to_string(), CachedDoc { mtime_ms: mtime, size, doc: doc.clone() });
             return Ok(doc);
         }
         self.legacy_doc(id)
+    }
+
+    /// 解析原始 .md 文本。加密文档（kind=doc 且 frontmatter 标记）在这里解密：
+    /// 已解锁 → 正文解密后按普通 markdown 解析；锁定 → 占位块顶替并标记 locked，
+    /// 全库扫描（read_all_docs：bootstrap/搜索/标签/反链）据此跳过正文而整体不报错。
+    /// 注意缓存键只有 mtime+size，锁定态翻转（解锁/锁定）必须清缓存，见 vault_* 方法。
+    fn parse_doc_raw(&self, id: &str, raw: &str) -> Result<Value, AppError> {
+        let (meta, body) = parse_frontmatter(raw);
+        let kind = plugin_docs::normalize_kind(meta.get("kind").and_then(Value::as_str));
+        let encrypted = kind == "doc" && meta.get("encrypted").and_then(Value::as_bool).unwrap_or(false);
+        let mut doc = Self::doc_from_markdown(id, raw);
+        doc["encrypted"] = json!(encrypted);
+        doc["locked"] = json!(false);
+        if !encrypted { return Ok(doc); }
+        match self.current_key() {
+            Some(dek) => {
+                let plain = vault::decrypt_body(&dek, id, &body)?;
+                doc["blocks"] = Value::Array(markdown_to_blocks(&plain));
+            }
+            None => {
+                doc["blocks"] = Value::Array(vec![create_block("paragraph", &json!({}))]);
+                doc["locked"] = json!(true);
+            }
+        }
+        Ok(doc)
     }
 
     /// 旧 JSON 文档回退（Markdown 迁移前的存量），同样纳入缓存。
@@ -313,6 +356,16 @@ impl NotesStore {
         let id = file["id"].as_str().unwrap_or("");
         assert_id(id, "文档 id")?;
         let kind = plugin_docs::normalize_kind(file.get("kind").and_then(Value::as_str));
+        // 加密文档写盘守卫：锁定（拿不到 DEK）时禁止一切写路径——
+        // 此时内存里可能是占位块，回灌会把密文毁掉。覆盖 duplicate/import/restore 等直接写入口。
+        let dek = if kind == "doc" && file.get("encrypted").and_then(Value::as_bool).unwrap_or(false) {
+            match self.current_key() {
+                Some(dek) => Some(dek),
+                None => return Err(AppError::vault_locked()),
+            }
+        } else {
+            None
+        };
         let mut meta = Map::new();
         meta.insert("id".into(), json!(id));
         meta.insert("notebookId".into(), file.get("notebookId").cloned().unwrap_or(Value::Null));
@@ -327,6 +380,7 @@ impl NotesStore {
         meta.insert("updated".into(), json!(file.get("updated").and_then(Value::as_str).unwrap_or("")));
         if let Some(attrs) = file.get("attrs").and_then(Value::as_object).filter(|v| !v.is_empty()) { meta.insert("attrs".into(), Value::Object(attrs.clone())); }
         if let Some(board) = file.get("whiteboard").filter(|v| v.is_object()) { meta.insert("whiteboard".into(), sanitize_whiteboard(board)); }
+        if dek.is_some() { meta.insert("encrypted".into(), json!(true)); }
         let body = if kind == "database" {
             let db = file.get("database").filter(|v| v.is_object()).cloned()
                 .or_else(|| self.read_database_file(id).ok())
@@ -339,6 +393,10 @@ impl NotesStore {
             plugin_docs::to_markdown_body(&plugin_docs::sanitize_plugin_doc(&plugin_doc, &kind))
         } else {
             blocks_to_markdown(file.get("blocks").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]), true)
+        };
+        let body = match &dek {
+            Some(dek) => vault::encrypt_body(dek, id, &body)?,
+            None => body,
         };
         atomic_write(self.doc_path(id), format!("{}{}", frontmatter_text(&meta), body).as_bytes())?;
         self.doc_cache.lock().unwrap().remove(id);
@@ -373,6 +431,7 @@ impl NotesStore {
             "parentId": file.get("parentId").cloned().unwrap_or(Value::Null), "sort": file.get("sort").and_then(Value::as_i64).unwrap_or(0),
             "title": file.get("title").cloned().unwrap_or(json!("无标题")), "icon": file.get("icon").and_then(Value::as_str).unwrap_or(""),
             "kind": kind, "pinned": file.get("pinned").and_then(Value::as_bool).unwrap_or(false),
+            "encrypted": file.get("encrypted").and_then(Value::as_bool).unwrap_or(false),
             "version": file.get("version").and_then(Value::as_i64).unwrap_or(1), "created": file["created"], "updated": file["updated"],
             "blockCount": file.get("blocks").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
             "whiteboardElementCount": file.get("whiteboard").filter(|v| v.is_object()).map(whiteboard_element_count).unwrap_or(0),
@@ -691,6 +750,14 @@ impl NotesStore {
 
     pub fn update_doc_meta(&self, id: &str, patch: &Value) -> Result<Value, AppError> {
         self.mutate_doc(id, None, |file| {
+            // 加密文档拒绝改类型：其他类型的数据落点（whiteboard 字段/数据库 sidecar）不走正文加密
+            if file["encrypted"] == true {
+                if let Some(kind) = patch.get("kind").and_then(Value::as_str) {
+                    if plugin_docs::normalize_kind(Some(kind)) != file["kind"] {
+                        return Err(AppError::invalid("加密文档需先解除加密才能更改类型"));
+                    }
+                }
+            }
             if let Some(title) = patch.get("title").and_then(Value::as_str) {
                 let title = title.trim();
                 file["title"] = json!(if title.is_empty() { "无标题".to_string() } else { truncate_chars(title, 200) });
@@ -711,6 +778,106 @@ impl NotesStore {
                 }
             }
             Ok(json!({ "title": file["title"], "icon": file.get("icon").cloned().unwrap_or(json!("")), "kind": file["kind"] }))
+        })
+    }
+
+    // ---------- 加密文档（保险库） ----------
+
+    pub fn vault_path(&self) -> PathBuf { self.data_dir.join("vault.json") }
+
+    fn vault_file(&self) -> Option<VaultFile> { self.vault.lock().unwrap().clone() }
+
+    fn current_key(&self) -> Option<Zeroizing<[u8; 32]>> { self.vault_key.lock().unwrap().clone() }
+
+    /// 锁定态翻转改变解析结果（明文 ↔ 占位块），而缓存键只有 mtime+size，必须整体清空。
+    fn invalidate_parsed_docs(&self) {
+        self.doc_cache.lock().unwrap().clear();
+    }
+
+    fn count_encrypted_docs(&self) -> usize {
+        let Ok(entries) = fs::read_dir(&self.docs_dir) else { return 0 };
+        let mut count = 0;
+        for entry in entries.filter_map(Result::ok) {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.ends_with(".md") { continue; }
+            let Ok(raw) = fs::read_to_string(entry.path()) else { continue };
+            let (meta, _) = parse_frontmatter(&raw);
+            let kind = plugin_docs::normalize_kind(meta.get("kind").and_then(Value::as_str));
+            if kind == "doc" && meta.get("encrypted").and_then(Value::as_bool).unwrap_or(false) { count += 1; }
+        }
+        count
+    }
+
+    pub fn vault_status(&self) -> Value {
+        json!({
+            "configured": self.vault_file().is_some(),
+            "unlocked": self.current_key().is_some(),
+            "encryptedCount": self.count_encrypted_docs(),
+        })
+    }
+
+    pub fn vault_setup(&self, password: &str) -> Result<Value, AppError> {
+        let password = vault::validate_password(password)?;
+        if self.vault_file().is_some() { return Err(AppError::conflict("VAULT_ALREADY_CONFIGURED", "主密码已设置，如需更改请修改密码")); }
+        let (file, dek) = vault::new_vault_file(&password)?;
+        vault::save(self.vault_path(), &file)?;
+        *self.vault.lock().unwrap() = Some(file);
+        *self.vault_key.lock().unwrap() = Some(dek);
+        Ok(self.vault_status())
+    }
+
+    pub fn vault_unlock(&self, password: &str) -> Result<Value, AppError> {
+        let Some(file) = self.vault_file() else { return Err(AppError::conflict("VAULT_NOT_CONFIGURED", "尚未设置主密码")); };
+        let dek = vault::unwrap_dek(&file, password)?;
+        *self.vault_key.lock().unwrap() = Some(dek);
+        self.invalidate_parsed_docs();
+        Ok(self.vault_status())
+    }
+
+    pub fn vault_lock(&self) -> Value {
+        *self.vault_key.lock().unwrap() = None; // Zeroizing 丢弃即清零
+        self.invalidate_parsed_docs();
+        self.vault_status()
+    }
+
+    /// 换主密码：DEK 不变、已加密文档无需重加密；解锁态保持。
+    pub fn vault_change_password(&self, old_password: &str, new_password: &str) -> Result<Value, AppError> {
+        let new_password = vault::validate_password(new_password)?;
+        let Some(file) = self.vault_file() else { return Err(AppError::conflict("VAULT_NOT_CONFIGURED", "尚未设置主密码")); };
+        let next = vault::rewrap(&file, old_password, &new_password)?;
+        vault::save(self.vault_path(), &next)?;
+        *self.vault.lock().unwrap() = Some(next);
+        Ok(self.vault_status())
+    }
+
+    /// 加密单篇普通笔记：置 encrypted 标记，write_doc_file 据此落盘密文。
+    /// 成功后清除该文档的历史快照（快照是明文旁路）。
+    pub fn encrypt_doc(&self, id: &str) -> Result<Value, AppError> {
+        assert_id(id, "文档 id")?;
+        if self.current_key().is_none() {
+            return Err(if self.vault_file().is_some() {
+                AppError::vault_locked()
+            } else {
+                AppError::conflict("VAULT_NOT_CONFIGURED", "请先设置主密码")
+            });
+        }
+        let result = self.mutate_doc(id, None, |file| {
+            if file["kind"] != "doc" { return Err(AppError::invalid("仅普通笔记文档支持加密")); }
+            if file["encrypted"] == true { return Err(AppError::conflict("ALREADY_ENCRYPTED", "文档已加密")); }
+            file["encrypted"] = json!(true);
+            Ok(json!({ "encrypted": true }))
+        });
+        if result.is_ok() { let _ = fs::remove_dir_all(self.history_dir_of(id)); }
+        result
+    }
+
+    /// 解除加密：锁定态下 mutate_doc 经 get_doc 已报 VAULT_LOCKED。
+    pub fn decrypt_doc(&self, id: &str) -> Result<Value, AppError> {
+        assert_id(id, "文档 id")?;
+        self.mutate_doc(id, None, |file| {
+            if file["encrypted"] != true { return Err(AppError::conflict("NOT_ENCRYPTED", "文档未加密")); }
+            file["encrypted"] = json!(false);
+            Ok(json!({ "encrypted": false }))
         })
     }
 
@@ -1544,6 +1711,10 @@ impl NotesStore {
     }
 
     pub fn write_snapshot(&self, file: &Value, label: &str) -> Result<Value, AppError> {
+        // 加密文档的快照是明文旁路（history/ 落盘 JSON），一律拒绝；自动快照在 maybe_auto_snapshot 里跳过
+        if file.get("encrypted").and_then(Value::as_bool).unwrap_or(false) {
+            return Err(AppError::invalid("加密文档不支持历史快照"));
+        }
         let doc_id = file["id"].as_str().unwrap_or("");
         let dir = self.history_dir_of(doc_id);
         fs::create_dir_all(&dir)?;
@@ -1563,6 +1734,8 @@ impl NotesStore {
     }
 
     pub fn maybe_auto_snapshot(&self, file: &Value) {
+        // 加密文档跳过：history/ 快照是明文旁路
+        if file.get("encrypted").and_then(Value::as_bool).unwrap_or(false) { return; }
         let doc_id = file["id"].as_str().unwrap_or("");
         let Ok(all) = self.list_history(doc_id) else { return };
         let last = all.first().and_then(|snapshot| snapshot["savedAt"].as_str()).and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok()).map(|value| value.timestamp_millis()).unwrap_or(0);
@@ -1572,7 +1745,10 @@ impl NotesStore {
     pub fn restore_history(&self, doc_id: &str, snapshot_id: &str) -> Result<Value, AppError> {
         self.mutate_doc(doc_id, None, |file| {
             let snapshot = self.get_history(doc_id, snapshot_id)?;
-            self.write_snapshot(file, "回滚前备份")?;
+            // 加密文档跳过回滚前备份（快照是明文旁路）；恢复内容本身仍走加密落盘
+            if file.get("encrypted").and_then(Value::as_bool).unwrap_or(false) != true {
+                self.write_snapshot(file, "回滚前备份")?;
+            }
             file["blocks"] = Value::Array(sanitize_blocks(snapshot.get("blocks").unwrap_or(&Value::Null), 0));
             if file["kind"] == "whiteboard" { file["whiteboard"] = sanitize_whiteboard(snapshot.get("whiteboard").unwrap_or(&Value::Null)); }
             if file["kind"] == "database" {
@@ -1732,6 +1908,124 @@ mod cache_tests {
         let legacy = store.read_doc_file("20260101000000-cc0001").unwrap();
         assert_eq!(legacy["title"], json!("旧格式"));
         assert_eq!(store.list_docs(None).unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&store.data_dir);
+    }
+}
+
+#[cfg(test)]
+mod vault_tests {
+    use super::*;
+
+    fn temp_store(tag: &str) -> NotesStore {
+        let dir = std::env::temp_dir().join(format!("bn-store-vault-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        NotesStore::new(&dir, false).unwrap()
+    }
+
+    fn plain_text_of(doc: &Value) -> String {
+        doc["blocks"].as_array().unwrap().iter().map(block_plain_text).collect::<Vec<_>>().join("
+")
+    }
+
+    fn sample_doc(id: &str, title: &str) -> Value {
+        json!({ "id": id, "notebookId": "nb1", "parentId": null, "kind": "doc", "title": title,
+            "blocks": vec![create_block("paragraph", &json!({ "content": "机密内容：加密文档的正文。" }))] })
+    }
+
+    #[test]
+    fn encrypt_decrypt_roundtrip_and_disk_ciphertext() {
+        let store = temp_store("round");
+        let id = "20260101000000-dd0001";
+        store.write_doc_file(&sample_doc(id, "机密笔记")).unwrap();
+        // 未配置 vault：加密被拒
+        assert_eq!(store.encrypt_doc(id).unwrap_err().code, "VAULT_NOT_CONFIGURED");
+        store.vault_setup("master-pass").unwrap();
+        assert_eq!(store.vault_setup("other").unwrap_err().code, "VAULT_ALREADY_CONFIGURED");
+        store.encrypt_doc(id).unwrap();
+        // 落盘检查：正文是 enc:v1 密文行，frontmatter 带 encrypted，标题保持明文
+        let raw = fs::read_to_string(store.doc_path(id)).unwrap();
+        assert!(raw.contains("enc:v1:"), "落盘应为密文行");
+        assert!(raw.contains("encrypted: true"));
+        assert!(raw.contains("机密笔记"), "标题应保持明文");
+        assert!(!raw.contains("机密内容"), "明文正文不得落盘");
+        // 解锁态读回明文
+        let doc = store.get_doc(id).unwrap();
+        assert_eq!(doc["encrypted"], json!(true));
+        assert_eq!(doc["locked"], json!(false));
+        assert!(plain_text_of(&doc).contains("机密内容"));
+        // 解除加密 → 明文落盘
+        store.decrypt_doc(id).unwrap();
+        let raw = fs::read_to_string(store.doc_path(id)).unwrap();
+        assert!(raw.contains("机密内容"));
+        assert!(!raw.contains("enc:v1:"));
+        assert_eq!(store.get_doc(id).unwrap()["encrypted"], json!(false));
+        let _ = fs::remove_dir_all(&store.data_dir);
+    }
+
+    #[test]
+    fn locked_doc_refuses_reads_and_writes() {
+        let store = temp_store("lock");
+        let id = "20260101000000-ee0001";
+        store.write_doc_file(&sample_doc(id, "锁定笔记")).unwrap();
+        store.vault_setup("master-pass").unwrap();
+        store.encrypt_doc(id).unwrap();
+        store.vault_lock();
+        assert_eq!(store.vault_status()["unlocked"], json!(false));
+        // 读全文报 VAULT_LOCKED
+        assert_eq!(store.get_doc(id).unwrap_err().code, "VAULT_LOCKED");
+        // 写路径（mutate_doc 底层走 get_doc）同样拒绝
+        assert_eq!(store.put_doc_tree(id, None, &json!([])).unwrap_err().code, "VAULT_LOCKED");
+        // write_doc_file 直接写（duplicate/import/restore 的底层）拒绝占位块回灌
+        let mut doc = sample_doc(id, "锁定笔记");
+        doc["encrypted"] = json!(true);
+        doc["blocks"] = json!([]);
+        assert_eq!(store.write_doc_file(&doc).unwrap_err().code, "VAULT_LOCKED");
+        // 元数据投影仍带标记（列表/锁图标/标题搜索可用）
+        let meta = store.doc_meta(&store.cached_doc(id).unwrap());
+        assert_eq!(meta["encrypted"], json!(true));
+        assert_eq!(meta["title"], json!("锁定笔记"));
+        // 错密码被拒，正密码解锁后恢复明文
+        assert_eq!(store.vault_unlock("wrong").unwrap_err().code, "VAULT_WRONG_PASSWORD");
+        store.vault_unlock("master-pass").unwrap();
+        assert_eq!(store.vault_status()["unlocked"], json!(true));
+        assert!(plain_text_of(&store.get_doc(id).unwrap()).contains("机密内容"));
+        let _ = fs::remove_dir_all(&store.data_dir);
+    }
+
+    #[test]
+    fn change_password_keeps_docs_readable() {
+        let store = temp_store("repass");
+        let id = "20260101000000-ff0001";
+        store.vault_setup("old-pass").unwrap();
+        store.write_doc_file(&sample_doc(id, "换密笔记")).unwrap();
+        store.encrypt_doc(id).unwrap();
+        store.vault_change_password("old-pass", "new-pass").unwrap();
+        // 解锁态直接读（DEK 未变）
+        assert!(plain_text_of(&store.get_doc(id).unwrap()).contains("机密内容"));
+        // 锁定后旧密码失效、新密码可用（vault.json 已重写）
+        store.vault_lock();
+        assert_eq!(store.vault_unlock("old-pass").unwrap_err().code, "VAULT_WRONG_PASSWORD");
+        store.vault_unlock("new-pass").unwrap();
+        assert!(plain_text_of(&store.get_doc(id).unwrap()).contains("机密内容"));
+        let _ = fs::remove_dir_all(&store.data_dir);
+    }
+
+    #[test]
+    fn encrypted_doc_skips_snapshots_and_purges_history() {
+        let store = temp_store("snap");
+        let id = "20260101000000-gg0001";
+        store.write_doc_file(&sample_doc(id, "快照笔记")).unwrap();
+        store.create_history(id, "加密前快照").unwrap();
+        assert_eq!(store.list_history(id).unwrap().len(), 1);
+        store.vault_setup("master-pass").unwrap();
+        store.encrypt_doc(id).unwrap();
+        // 加密时清掉该文档历史快照（明文旁路）
+        assert!(store.list_history(id).unwrap().is_empty(), "加密后历史快照应被清除");
+        // 加密后手动快照被拒
+        assert!(store.create_history(id, "手动").is_err());
+        // 解锁态编辑也不产生自动快照
+        store.put_doc_tree(id, None, &json!([])).unwrap();
+        assert!(store.list_history(id).unwrap().is_empty(), "加密文档不应产生自动快照");
         let _ = fs::remove_dir_all(&store.data_dir);
     }
 }

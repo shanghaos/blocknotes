@@ -24,6 +24,7 @@ mod spaces;
 mod store;
 mod sync;
 mod util;
+mod vault;
 mod webdav;
 mod whiteboard;
 

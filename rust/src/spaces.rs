@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 const DEFAULT_SPACE_ID: &str = "default";
 const SPACE_MARKER: &str = ".blocknotes-space.json";
-const NOTE_DATA_ENTRIES: [&str; 13] = ["notebooks", "docs", "databases", "plugin-docs", "history", "assets", "context", "docs-json-backup", "siyuan-plugins", "siyuan-storage", "siyuan-assets", "sync-conflicts", "snapshots"];
-const SPACE_DATA_ENTRIES: [&str; 17] = ["notebooks", "docs", "databases", "plugin-docs", "history", "assets", "context", "docs-json-backup", "siyuan-plugins", "siyuan-storage", "siyuan-assets", "sync-conflicts", "snapshots", "settings.json", "sync", "icons", SPACE_MARKER];
+const NOTE_DATA_ENTRIES: [&str; 14] = ["notebooks", "docs", "databases", "plugin-docs", "history", "assets", "context", "docs-json-backup", "siyuan-plugins", "siyuan-storage", "siyuan-assets", "sync-conflicts", "snapshots", "vault.json"];
+const SPACE_DATA_ENTRIES: [&str; 18] = ["notebooks", "docs", "databases", "plugin-docs", "history", "assets", "context", "docs-json-backup", "siyuan-plugins", "siyuan-storage", "siyuan-assets", "sync-conflicts", "snapshots", "settings.json", "sync", "icons", "vault.json", SPACE_MARKER];
 
 fn comparable(path: &Path) -> String {
     let value = path.to_string_lossy().to_string();

@@ -33,6 +33,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 quick-xml = "0.37"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 ed25519-dalek = { version = "2", default-features = false, features = ["fast", "std"] }
+aes-gcm = { version = "0.10", features = ["std", "getrandom"] }
+argon2 = { version = "0.5", default-features = false, features = ["std"] }
+zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
