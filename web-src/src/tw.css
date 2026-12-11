@@ -1,0 +1,62 @@
+/* Tailwind 唯一入口（自 whiteboard.css 上提，供 shadcn 组件与白板共用）。
+ * 配色不在这里：调色板、亮/暗两主题与旧名别名统一在 ./theme.css（前端配色的单一事实源）。
+ *
+ * 约束延续（见 docs/2026-12-10-web-frontend-shadcn-migration.zh-CN.md §0.1）：
+ * - 不启用 Preflight：style.css 有未分层的 button/input 元素重置，Preflight
+ *   的全局重置会波及块笔记编辑器与思源兼容层；
+ * - 工具类不包进 @layer utilities：进 layer 的工具类会被未分层元素规则整体
+ *   压过（whiteboard.css 头注确立的取舍）；
+ * - source(none) + 显式 @source：只扫描 shadcn 组件目录、lib 与白板，生成
+ *   的工具类不命中块笔记其余界面。
+ *
+ * 主题机制：主题态是 :root[data-theme="light|dark"] 属性（index.html 首帧
+ * 内联脚本写入），不是 .dark 类；dark: 变体经 @custom-variant 重定义。
+ * @theme inline 把语义令牌接到工具类（bg-background、text-muted-foreground…）：
+ * 值在使用点内联，跟随 data-theme 切换。bg-accent 取 --accent-soft（悬停表面的
+ * 柔色），与旧名 --accent（主题主色）解耦。 */
+@import "tailwindcss/theme.css";
+@import "tailwindcss/utilities.css" source(none);
+@import "tw-animate-css";
+@import "./theme.css";
+
+@source "./components/ui";
+@source "./lib";
+@source "./whiteboard/vendor/moki/web/components";
+@source "./WhiteboardNote.jsx";
+
+@custom-variant hover (&:hover);
+@custom-variant dark (&:where(:root[data-theme="dark"], :root[data-theme="dark"] *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent-soft);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-overlay: var(--overlay);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+}

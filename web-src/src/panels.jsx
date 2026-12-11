@@ -4,7 +4,7 @@
 
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { animate } from "motion";
-import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import {
   ArrowDownToLine, ArrowLeftRight, ArrowUpToLine, Check, ChevronDown, ChevronLeft,
   ChevronRight, Files, History, LayoutGrid, Link2, ListTree, Minus, Pin, PinOff, Plus, RefreshCw,
@@ -120,15 +120,18 @@ export function NotebookPane({ app, forceOpen = false }) {
   const paneOpen = forceOpen || app.notebookPaneOpen;
   // 桌面收展（motion）：一条动画逐帧改写 #root 上的 --nb-open-now，栏的裁剪容器宽度与顶栏笔记本列
   // 轨道都读这个变量，逐帧值天然一致（CSS 过渡与 JS 动画各走各的时钟，会差一帧）。
-  // 收拢过程中内容仍在、随宽度淡出；动画结束才落 collapsed（子项 display:none、宽 0）。
+  // 收拢时整卡经 motion 变体滑向左缘（paneContentVariants，与右侧栏同一滑出语言）；
+  // 动画结束才落 collapsed（子项 display:none、宽 0）。
   const [settledOpen, setSettledOpen] = useState(paneOpen);
   const collapsed = !paneOpen && settledOpen === paneOpen;
-  const reduceMotion = useReducedMotion();
   const paneAnimated = useRef(false);
   useEffect(() => {
     if (forceOpen) return undefined;
     const root = document.getElementById("root");
     const target = paneOpen ? "var(--nb-track-open)" : "0px";
+    // 「减少动态」在 effect 内直读 matchMedia：useReducedMotion 是挂载时快照，
+    // 系统开关动态后停在旧值（SidePane 同口径）
+    const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (!paneAnimated.current || reduceMotion) { // 首次按持久化的开合状态、或系统「减少动态」：直接落位不播动画
       paneAnimated.current = true;
       root?.style.setProperty("--nb-open-now", target);
@@ -140,7 +143,7 @@ export function NotebookPane({ app, forceOpen = false }) {
       onComplete: () => setSettledOpen(paneOpen),
     });
     return () => controls.stop(); // 中途反向：从当前宽度续动，被停掉的动画不再回调
-  }, [paneOpen, forceOpen, reduceMotion]);
+  }, [paneOpen, forceOpen]);
 
   const content = (
     <>
@@ -471,6 +474,12 @@ export function DocListPane({ app, onOpenDoc }) {
     };
     const quickActions = [
       {
+        label: t("右侧栏"),
+        title: t("在右侧栏中打开"),
+        icon: "panel-right",
+        action: () => app.openDocInSide(d.id),
+      },
+      {
         label: d.pinned ? t("取消固定") : t("固定"),
         title: d.pinned ? t("取消固定") : t("固定到顶部"),
         icon: d.pinned ? "pin-off" : "pin",
@@ -480,8 +489,6 @@ export function DocListPane({ app, onOpenDoc }) {
       { label: t("删除"), title: t("删除文档"), icon: "trash", danger: true, action: deleteDoc },
     ];
     app.staticMenu(anchor, [
-      { label: t("在右侧栏中打开"), action: () => app.openDocInSide(d.id) },
-      { sep: true },
       { label: t("新建子文档"), action: () => app.newDoc({ parentId: d.id, notebookId: d.notebookId }) },
       { label: t("新建子白板"), action: () => app.newWhiteboard({ parentId: d.id, notebookId: d.notebookId }) },
       { label: t("新建子多维表格"), action: () => app.newDatabase({ parentId: d.id, notebookId: d.notebookId }) },
@@ -792,10 +799,28 @@ export function TabsBar({ app }) {
       <button className="tab-close" title={t("关闭")} onClick={(e) => { e.stopPropagation(); app.closePluginTab(tab.key); }}>✕</button>
     </div>
   );
+  // 设置页签（对话框「在页签中打开」）：与主区 view=settings 联动，会话内存在
+  const settingsTab = app.settingsTabOpen ? (
+    <div
+      className={`tab tab--settings${app.view === "settings" ? " active" : ""}`}
+      data-settings-tab
+      title={t("设置")}
+      onClick={() => app.focusSettingsTab()}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        app.staticMenu(pointerAnchor(e), [{ label: t("关闭"), action: () => app.closeSettingsTab() }]);
+      }}
+    >
+      <span className="tab-icon"><SlotIcon slot="settings" /></span>
+      <span className="tab-title" data-title={t("设置")}>{t("设置")}</span>
+      <button className="tab-close" title={t("关闭")} onClick={(e) => { e.stopPropagation(); app.closeSettingsTab(); }}>✕</button>
+    </div>
+  ) : null;
   const previewTab = app.tabs.find((tab) => tab.preview);
   return (
     <div id="tabs" className="tabs">
       {app.pluginTabs.map(renderPluginTab)}
+      {settingsTab}
       {previewTab && renderTab(previewTab)}
       <div className="tabs-scroll">
         {app.tabs.filter((tab) => !tab.preview).map(renderTab)}
@@ -1064,9 +1089,11 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
   useEffect(() => { if (!outline.length) setCollapsed(false); }, [outline.length]);
 
   // 未固定时，点击面板外部或按 Esc 收起；顶部工具栏的切换按钮由自身处理。
+  // keepOpen 的面板（如助手）未固定时也不随点击外部收起——打开后保持显示，Esc 仍可关。
   useEffect(() => {
     if (pinned) return;
     const onPointerDown = (e) => {
+      if (paneEntry?.keepOpen) return;
       if (paneRef.current && !paneRef.current.contains(e.target) && !e.target.closest(".rp-toolbar")) onClose();
     };
     const onKeyDown = (e) => { if (e.key === "Escape") onClose(); };
@@ -1076,19 +1103,29 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [onClose, pinned]);
+  }, [onClose, pinned, paneEntry]);
 
-  // 固定时推开正文；未固定时保持悬浮。变量由面板写入工作区，避免把宽度状态抬到应用壳。
+  // 固定时推开正文与面包屑；未固定时保持悬浮。变量由面板写入工作区，避免把宽度状态抬到应用壳。
+  // 面包屑是 .workarea 的兄弟节点、读不到 workarea 上的变量，故同时把同源变量写到 .main。
   useEffect(() => {
     const workarea = paneRef.current?.closest(".workarea");
     if (!workarea) return;
+    const main = workarea.closest(".main");
+    const reserve = pinned ? `${(collapsed ? RP_MINI_WIDTH : width) + 4}px` : "0px";
     workarea.dataset.rpSide = side;
-    workarea.style.setProperty("--rp-reserve", pinned ? `${(collapsed ? RP_MINI_WIDTH : width) + 32}px` : "0px");
+    workarea.style.setProperty("--rp-reserve", reserve);
+    if (main) {
+      main.dataset.rpSide = side;
+      main.style.setProperty("--rp-reserve", reserve);
+    }
   }, [pinned, side, width, collapsed]);
   useEffect(() => () => {
     const workarea = paneRef.current?.closest(".workarea");
+    const main = workarea?.closest(".main");
     workarea?.style.removeProperty("--rp-reserve");
     if (workarea) delete workarea.dataset.rpSide;
+    main?.style.removeProperty("--rp-reserve");
+    if (main) delete main.dataset.rpSide;
   }, []);
   useEffect(() => {
     if (!resizing) return;

@@ -33,12 +33,13 @@ export const UI_ICON_SLOTS = {
   snapshots: { emoji: "📸", names: ["camera", "history", "snapshot", "backup", "archive", "clock-outline"] },
   // 设置页的「同步」页签：取循环箭头类图标（cloud 排在末位，避免与顶栏云同步按钮同形）
   syncTab:  { emoji: "🔄", names: ["sync", "syncpack", "refresh", "cloud-sync", "sync-circle", "autorenew", "update", "cloud"] },
-  gradient: { emoji: "🌈", names: ["gradient", "rainbow", "theme-light-dark", "format-color-fill"] },
   about:    { emoji: "ℹ️", names: ["information", "information-outline", "info", "help-circle", "about", "help"] },
   close:    { emoji: "✕", names: ["close", "window-close", "close-circle", "cancel", "x"] },
   // 设置对话框：最大化 / 还原按钮（与关闭按钮并排，思源窗口控制语义）
   maximize: { emoji: "⛶", names: ["arrow-expand-all", "fullscreen", "maximize", "arrow-expand", "enlarge", "window-maximize", "fullscreen-maximize"] },
   restore:  { emoji: "⧉", names: ["arrow-collapse-all", "fullscreen-exit", "restore", "arrow-collapse", "window-restore", "picture-in-picture"] },
+  // 设置对话框：把设置内容转到主区页签打开（替代原地最大化）
+  openInTab: { emoji: "⊞", names: ["open-in-new", "tab", "tab-plus", "window-new", "window-open", "login", "arrow-top-right-on-square", "launch"] },
 };
 
 let state = { uiIconPack: "", resolved: {}, packs: [] }; // resolved: slot -> "svg:<pack>/<name>"

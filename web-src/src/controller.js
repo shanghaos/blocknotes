@@ -5,6 +5,7 @@
 
 import { DocSaver, api, debounce, getAccent, getTabAccentLine, initTheme, initUiFont, setAccent as applyAccent, setTabAccentLine as applyTabAccentLine, setTheme as applyTheme, setUiFont as applyUiFont, setUiFontSize as applyUiFontSize, toast, toggleTheme } from "./api.js";
 import { t } from "./i18n.js";
+import { SIDE_PANE_EXIT_MS } from "./ui-motion.js";
 import { Editor } from "./editor/editor.js";
 import { promptBlockAttrs } from "./panels.jsx";
 import { siyuanHost } from "./plugins/host.js";
@@ -17,6 +18,10 @@ import { reconcileMarkdownBlocks } from "./markdown.js";
 const WORKSPACE_KEY = "bn.workspace.v1";
 const toIdSet = (value) => new Set(Array.isArray(value) ? value.filter((id) => typeof id === "string") : []);
 const workspaceKey = (spaceId) => spaceId && spaceId !== "default" ? `${WORKSPACE_KEY}:${spaceId}` : WORKSPACE_KEY;
+// 笔记列表列宽（px）：null 表示跟随 CSS 响应式默认（宽屏 252 / ≤980px 为 210）
+const readDocListWidth = (value) => Number.isFinite(value)
+  ? Math.min(420, Math.max(180, Math.round(value)))
+  : null;
 
 function readWorkspace(spaceId = "default") {
   try {
@@ -56,7 +61,9 @@ export class AppController {
     // M0 泛化为列表：多个插件可各开一个页签；pluginTab 取当前激活的那个（兼容旧读取方）
     this.pluginTabs = []; // [{key, title, icon}]
     this.pluginTabKey = null;
-    this.view = "doc"; // "doc" | "folder" | "plugin"（folder=文件夹内容页签）
+    // 设置页签：设置对话框「在页签中打开」后复用同一面板铺进主区，会话内存在不持久化。
+    this.settingsTabOpen = false;
+    this.view = "doc"; // "doc" | "folder" | "plugin" | "settings"（folder=文件夹内容页签）
     this.docEpoch = 0;
     this.currentWhiteboard = null;
     this.whiteboardEpoch = 0;
@@ -72,6 +79,7 @@ export class AppController {
     this.activeNotebookId = null; // 笔记列表当前展示的笔记本（思源式三栏）
     this.activeFolderId = null; // 笔记列筛选：folder id / "__default__" / null（不过滤）
     this.notebookPaneOpen = workspace?.notebookPaneOpen !== false; // 左一列是否展开；收起后保留最左 dock 入口
+    this.docListWidth = readDocListWidth(workspace?.docListWidth); // 笔记列表列宽：null=响应式默认
     this.editorWidthMode = workspace?.editorWidthMode === "full" ? "full" : "constrained";
     this.editorMode = workspace?.editorMode === "markdown" ? "markdown" : "rich";
     this.markdownView = ["edit", "split", "preview"].includes(workspace?.markdownView) ? workspace.markdownView : "split";
@@ -85,7 +93,7 @@ export class AppController {
     // 右侧第二编辑区：与主栏独立的页签、文档、Editor 与 DocSaver 实例。
     // 命令式编辑器与容器绑定，绝不能两栏共用实例；内容保存也各走各的队列。
     this.sideOpen = workspace?.sideOpen === true;
-    this.sideRatio = Number.isFinite(workspace?.sideRatio) ? Math.min(60, Math.max(20, workspace.sideRatio)) : 32;
+    this.sideRatio = Number.isFinite(workspace?.sideRatio) ? Math.min(60, Math.max(20, workspace.sideRatio)) : 28;
     this.sideTabs = Array.isArray(workspace?.sideTabs)
       ? workspace.sideTabs
         .filter((tab) => tab && typeof tab.docId === "string")
@@ -96,6 +104,7 @@ export class AppController {
         }))
       : []; // {docId, title, icon}
     this.sideOpenRequestId = 0;
+    this.sideDestroyEpoch = 0;
     this.sideDocId = null;
     this.sideDoc = null;
     this.sideDocEpoch = 0;
@@ -137,6 +146,7 @@ export class AppController {
         tabs: this.tabs,
         currentDocId: this.currentDocId,
         notebookPaneOpen: this.notebookPaneOpen,
+        docListWidth: this.docListWidth,
         editorWidthMode: this.editorWidthMode,
         editorMode: this.editorMode,
         markdownView: this.markdownView,
@@ -169,6 +179,7 @@ export class AppController {
         }))
       : [];
     this.notebookPaneOpen = workspace?.notebookPaneOpen !== false;
+    this.docListWidth = readDocListWidth(workspace?.docListWidth);
     this.editorWidthMode = workspace?.editorWidthMode === "full" ? "full" : "constrained";
     this.editorMode = workspace?.editorMode === "markdown" ? "markdown" : "rich";
     this.markdownView = ["edit", "split", "preview"].includes(workspace?.markdownView) ? workspace.markdownView : "split";
@@ -177,7 +188,7 @@ export class AppController {
     this.splitScrollSync = workspace?.splitScrollSync === true;
     this.splitActive = "main";
     this.sideOpen = workspace?.sideOpen === true;
-    this.sideRatio = Number.isFinite(workspace?.sideRatio) ? Math.min(60, Math.max(20, workspace.sideRatio)) : 32;
+    this.sideRatio = Number.isFinite(workspace?.sideRatio) ? Math.min(60, Math.max(20, workspace.sideRatio)) : 28;
     this.sideTabs = Array.isArray(workspace?.sideTabs)
       ? workspace.sideTabs
         .filter((tab) => tab && typeof tab.docId === "string")
@@ -233,6 +244,15 @@ export class AppController {
 
   toggleNotebookPane() {
     this.notebookPaneOpen = !this.notebookPaneOpen;
+    this.persistWorkspace();
+    this.emit();
+  }
+
+  // 笔记列表列宽：拖右缘分隔条调整；传 null 恢复响应式默认宽度。
+  setDocListWidth(width) {
+    const next = width == null ? null : readDocListWidth(width);
+    if (next === this.docListWidth) return;
+    this.docListWidth = next;
     this.persistWorkspace();
     this.emit();
   }
@@ -628,12 +648,18 @@ export class AppController {
     if (this.sideOpen) {
       requestAnimationFrame(() => this.ensureSideEditor());
     } else {
-      // 关闭栏时先落盘，再销毁独立实例（容器由 React 卸载）
+      // 关闭栏时先落盘；独立实例等退场动画播完再销毁——退场期间 React 仍渲染侧栏
+      // 旧内容，立即销毁会让内容瞬间清空、空壳退场。作废条件：epoch 推进（又关过
+      // 一次）或已回到打开态（快速重开续用原实例，openDocInSide 对存活实例走 open）。
       this.sideSaver?.flush().catch(() => {});
-      this.sideSaver?.destroy();
-      this.sideSaver = null;
-      this.sideEditor?.destroy();
-      this.sideEditor = null;
+      const epoch = ++this.sideDestroyEpoch;
+      setTimeout(() => {
+        if (epoch !== this.sideDestroyEpoch || this.sideOpen) return;
+        this.sideSaver?.destroy();
+        this.sideSaver = null;
+        this.sideEditor?.destroy();
+        this.sideEditor = null;
+      }, SIDE_PANE_EXIT_MS + 20);
       if (this.activePane === "side") this.activePane = "main";
     }
     this.persistWorkspace();
@@ -641,7 +667,7 @@ export class AppController {
   }
 
   setSideRatio(ratio) {
-    const next = Math.min(60, Math.max(20, Number(ratio) || 32));
+    const next = Math.min(60, Math.max(20, Number(ratio) || 28));
     if (next === this.sideRatio) return;
     this.sideRatio = next;
     this.persistWorkspace();
@@ -656,7 +682,13 @@ export class AppController {
 
   // 容器由 React 在 sideOpen 时渲染；命令式 Editor 必须等 DOM 就绪后挂载
   ensureSideEditor() {
-    if (!this.sideOpen || this.sideEditor) return;
+    if (!this.sideOpen) return;
+    // 实例还活着但容器已被 React 换新（退场窗口内快速重开）：旧容器已脱管，销毁重挂
+    if (this.sideEditor && !this.sideEditor.container?.isConnected) {
+      this.sideEditor.destroy();
+      this.sideEditor = null;
+    }
+    if (this.sideEditor) return;
     const container = document.getElementById("side-editor-container");
     if (!container) return;
     this.sideEditor = this.makeEditor(container, { pane: "side" });
@@ -675,9 +707,14 @@ export class AppController {
     this.emit();
   }
 
-  // 在右侧栏打开文件：只动侧栏状态，不改主栏路由/页签/当前文档
+  // 在右侧栏打开文件：默认只动侧栏状态，不动主栏。
+  // 若目标恰是主栏当前文档（＋按钮/右键当前文档/Ctrl+点击当前文档），则让主栏让位，
+  // 保证同一 docId 不会在主栏 saver 与 sideSaver 上双实例编辑、互相覆盖。
   async openDocInSide(docId, { focusBlockId = null } = {}) {
     const requestId = ++this.sideOpenRequestId;
+    const yieldMain = docId === this.currentDocId;
+    // 让位场景先落盘主栏改动，确保下面 GET 到的是最新版本（否则旧树会覆盖主栏后续保存）
+    if (yieldMain) await this.saver?.flush().catch(() => {});
     if (this.sideSaver) await this.sideSaver.flush().catch(() => {});
     if (requestId !== this.sideOpenRequestId) return;
     let file;
@@ -733,6 +770,8 @@ export class AppController {
     }
     this.persistWorkspace();
     this.emit();
+    // 侧栏已就绪后再让主栏让位，避免同文档双开；让位内部会切页签/空态并再次 emit
+    if (yieldMain && requestId === this.sideOpenRequestId) await this.yieldMainPane(docId);
   }
 
   closeSideTab(docId) {
@@ -758,9 +797,36 @@ export class AppController {
     this.emit();
   }
 
-  pushCurrentToSide() {
+  // 主栏让位：把 docId 从主栏页签移除并切到相邻页签；无相邻页签则落空工作区。
+  // 调用前必须已 flush 主栏 saver（改动落盘后侧栏 GET 到的才是最新版本）。
+  async yieldMainPane(docId) {
+    const idx = this.tabs.findIndex((t) => t.docId === docId);
+    if (idx === -1) return;
+    this.tabs.splice(idx, 1);
+    if (this.currentDocId === docId) {
+      const next = this.tabs[idx] || this.tabs[idx - 1];
+      if (next) {
+        await this.openDoc(next.docId);
+      } else {
+        this.emitEvent("doc:close", { docId });
+        this.saver?.destroy();
+        this.saver = null;
+        this.currentDoc = null;
+        this.currentDocId = null;
+        this.currentWhiteboard = null;
+        this.view = "doc"; // 别把 folder 视图留在空工作区壳上
+        this.editor.close(); // 主栏 editor 是常驻实例，空态只清空 DOM，不 destroy（保留 selectionchange 监听）
+        location.hash = "#/";
+      }
+    }
+    this.persistWorkspace();
+    this.emit();
+  }
+
+  // 把主栏当前文档推送到侧栏；让位由 openDocInSide 统一处理（右键/Ctrl+点击同路径也受保护）
+  async pushCurrentToSide() {
     if (!this.currentDocId) return;
-    this.openDocInSide(this.currentDocId);
+    await this.openDocInSide(this.currentDocId);
   }
 
   onSideTitleInput = (value) => {
@@ -1555,6 +1621,30 @@ export class AppController {
 
   closeSettings() {
     this.settingsOpen = false;
+    this.emit();
+  }
+
+  // ---------- 设置页签（对话框「在页签中打开」） ----------
+
+  // 从设置浮层转入主区页签：关掉浮层、复用同一 settingsTab 子页签内容，
+  // 不动 currentDoc（编辑器/白板原样保留），与 openPluginTab 同一套视图互斥语义。
+  openSettingsTab() {
+    this.settingsOpen = false;
+    this.settingsTabOpen = true;
+    this.view = "settings";
+    this.emit();
+  }
+
+  // 点页签栏里的「设置」页签：仅激活视图；首次点由 openSettingsTab 建立
+  focusSettingsTab() {
+    if (!this.settingsTabOpen) return this.openSettingsTab();
+    this.view = "settings";
+    this.emit();
+  }
+
+  closeSettingsTab() {
+    this.settingsTabOpen = false;
+    if (this.view === "settings") this.view = "doc";
     this.emit();
   }
 

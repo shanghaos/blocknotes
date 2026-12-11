@@ -1097,7 +1097,7 @@ try {
     };
     // 删除确认是应用内对话框（confirm-dialog.jsx），不再是 window.confirm：等「删除」按钮出现后点它
     deleteItem.click();
-    const confirmButton = '.bn-modal-confirm .bn-modal-actions .bn-btn.danger';
+    const confirmButton = '[data-slot="alert-dialog-action"]';
     for (let i = 0; i < 60 && !document.querySelector(confirmButton); i++) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -1138,31 +1138,31 @@ try {
     menuButton.click();
     await new Promise((resolve) => setTimeout(resolve, 150));
     [...document.querySelectorAll('.bn-static-menu .bn-menu-action')].find((item) => item.textContent.trim() === '删除').click();
-    for (let i = 0; i < 60 && !document.querySelector('.bn-modal-confirm .bn-modal-actions .bn-btn'); i++) {
+    for (let i = 0; i < 60 && !document.querySelector('[data-slot="alert-dialog-action"]'); i++) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     await new Promise((resolve) => setTimeout(resolve, 200));
-    const dialog = document.querySelector('.bn-modal-confirm');
+    const dialog = document.querySelector('[data-slot="alert-dialog-content"]');
     window.__bnDeleteDialogFixture = { docId: doc.id, rowSelector };
     return {
       role: dialog?.getAttribute('role') || '',
-      title: dialog?.querySelector('.bn-confirm-title')?.textContent || '',
-      lead: dialog?.querySelector('.bn-confirm-lead')?.textContent || '',
-      nameBold: Boolean(dialog?.querySelector('.bn-confirm-lead strong')),
-      details: [...(dialog?.querySelectorAll('.bn-confirm-detail p') || [])].map((p) => p.textContent),
-      cancelFocused: document.activeElement === dialog?.querySelector('.bn-modal-actions .bn-btn:not(.danger)'),
+      title: dialog?.querySelector('[data-slot="alert-dialog-title"]')?.textContent || '',
+      lead: dialog?.querySelector('[data-slot="alert-dialog-description"]')?.textContent || '',
+      nameBold: Boolean(dialog?.querySelector('[data-slot="alert-dialog-description"] strong')),
+      details: [...(dialog?.querySelectorAll('[data-slot="confirm-detail"] p') || [])].map((p) => p.textContent),
+      cancelFocused: document.activeElement === dialog?.querySelector('[data-slot="alert-dialog-cancel"]'),
     };
   })()`);
   await shot("09b-delete-confirm.png");
   const deleteDialogCancel = await cdp.eval(`(async () => {
     const fixture = window.__bnDeleteDialogFixture;
     const menuButton = document.querySelector(fixture.rowSelector + ' .sb-doc-menu');
-    document.querySelector('.bn-modal-confirm .bn-modal-actions .bn-btn:not(.danger)')?.click();
-    for (let i = 0; i < 60 && document.querySelector('.bn-modal-confirm'); i++) {
+    document.querySelector('[data-slot="alert-dialog-cancel"]')?.click();
+    for (let i = 0; i < 60 && document.querySelector('[data-slot="alert-dialog-content"]'); i++) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     const info = {
-      closed: !document.querySelector('.bn-modal-confirm'),
+      closed: !document.querySelector('[data-slot="alert-dialog-content"]'),
       stillThere: Boolean(document.querySelector(fixture.rowSelector)),
       focusRestored: document.activeElement === menuButton,
     };
@@ -1535,12 +1535,14 @@ try {
   await cdp.eval(`window.__bnApp.closeSettings();`);
 
   // ---------- S11.2 主题色配置 ----------
+  // 个性化主题色写的是规范令牌内联 --primary；旧名 --accent 是它的别名（theme.css），
+  // 所以内联值读 --primary、计算值读 --accent，两头都验
   await cdp.eval(`document.getElementById("btn-settings").click()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".cfg-swatch"))`), 5000);
   await cdp.eval(`document.querySelector('.cfg-swatch[data-accent="#3e6b5f"]')?.click()`);
   await sleep(150);
   const presetAccent = await cdp.eval(`(() => ({
-    inline: document.documentElement.style.getPropertyValue("--accent").trim(),
+    inline: document.documentElement.style.getPropertyValue("--primary").trim(),
     computed: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(),
     saved: localStorage.getItem("bn.accent"),
     checked: document.querySelector('.cfg-swatch[data-accent="#3e6b5f"]')?.getAttribute("aria-checked"),
@@ -1559,7 +1561,7 @@ try {
   })()`);
   await sleep(150);
   const customAccent = await cdp.eval(`(() => ({
-    inline: document.documentElement.style.getPropertyValue("--accent").trim(),
+    inline: document.documentElement.style.getPropertyValue("--primary").trim(),
     saved: localStorage.getItem("bn.accent"),
     soft: getComputedStyle(document.documentElement).getPropertyValue("--accent-soft").trim(),
   }))()`);
@@ -1568,14 +1570,14 @@ try {
     JSON.stringify(customAccent));
   await shot("05c-theme-color.png");
   await cdp.send("Page.reload", { ignoreCache: true });
-  await waitFor(async () => await cdp.eval(`window.__bnApp?.currentDocId && document.documentElement.style.getPropertyValue("--accent").trim() === "#7c5cbf"`), 10000);
+  await waitFor(async () => await cdp.eval(`window.__bnApp?.currentDocId && document.documentElement.style.getPropertyValue("--primary").trim() === "#7c5cbf"`), 10000);
   check("S11.2 刷新后保留自定义主题色", await cdp.eval(`localStorage.getItem("bn.accent") === "#7c5cbf" && getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() === "#7c5cbf"`));
   await cdp.eval(`document.getElementById("btn-settings").click()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("theme-accent-reset"))`), 5000);
   await cdp.eval(`document.getElementById("theme-accent-reset")?.click()`);
   await sleep(150);
   const resetAccent = await cdp.eval(`(() => ({
-    inline: document.documentElement.style.getPropertyValue("--accent").trim(),
+    inline: document.documentElement.style.getPropertyValue("--primary").trim(),
     saved: localStorage.getItem("bn.accent"),
     computed: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(),
     theme: document.documentElement.dataset.theme,

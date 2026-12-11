@@ -185,22 +185,22 @@ try {
   const entryState = (name) => cdp.eval(`document.querySelector('[data-entry="${name}"]')?.getAttribute("data-entry-state") || "absent"`);
   const entryNames = () => cdp.eval(`[...document.querySelectorAll('[data-entry]')].map((el) => el.getAttribute("data-entry"))`);
   const clickEntryAction = (name) => cdp.eval(`document.querySelector('[data-entry="${name}"] .cfg-space-actions button')?.click()`);
-  const waitDialog = () => waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".bn-modal-confirm"))`), 6000, 60);
-  const waitDialogGone = () => waitFor(async () => await cdp.eval(`!document.querySelector(".bn-modal-confirm")`), 6000, 60);
+  // 确认框（confirm-dialog.jsx，shadcn AlertDialog）按 data-slot 钩子驱动：
+  // 内容/标题/说明/动作键沿用 alert-dialog-*，明细与必选勾选框是 confirm-detail / confirm-check
+  const DLG = '[data-slot="alert-dialog-content"]';
+  const waitDialog = () => waitFor(async () => await cdp.eval(`Boolean(document.querySelector(${JSON.stringify(DLG)}))`), 6000, 60);
+  const waitDialogGone = () => waitFor(async () => await cdp.eval(`!document.querySelector(${JSON.stringify(DLG)})`), 6000, 60);
   const dialogInfo = () => cdp.eval(`(() => {
-    const dialog = document.querySelector(".bn-modal-confirm");
+    const dialog = document.querySelector(${JSON.stringify(DLG)});
     return dialog ? {
       role: dialog.getAttribute("role"),
-      title: dialog.querySelector(".bn-confirm-title")?.textContent || "",
-      lead: dialog.querySelector(".bn-confirm-lead")?.textContent || "",
-      details: [...dialog.querySelectorAll(".bn-confirm-detail p")].map((p) => p.textContent),
-      confirm: dialog.querySelector(".bn-modal-actions .bn-btn:last-child")?.textContent || "",
+      title: dialog.querySelector('[data-slot="alert-dialog-title"]')?.textContent || "",
+      lead: dialog.querySelector('[data-slot="alert-dialog-description"]')?.textContent || "",
+      details: [...dialog.querySelectorAll('[data-slot="confirm-detail"] p')].map((p) => p.textContent),
+      confirm: dialog.querySelector('[data-slot="alert-dialog-action"]')?.textContent || "",
     } : null;
   })()`);
-  const dialogClick = (which) => cdp.eval(`(() => {
-    const buttons = [...document.querySelectorAll(".bn-modal-confirm .bn-modal-actions .bn-btn")];
-    (${which === "confirm" ? "buttons[buttons.length - 1]" : "buttons[0]"})?.click();
-  })()`);
+  const dialogClick = (which) => cdp.eval(`document.querySelector('[data-slot="alert-dialog-${which === "confirm" ? "action" : "cancel"}"]')?.click()`);
   const waitToast = (text) => waitFor(async () => await cdp.eval(`(document.getElementById("toast")?.textContent || "").includes(${JSON.stringify(text)})`), 10000, 60);
   const setInput = (selector, value) => cdp.eval(`(() => {
     const el = document.querySelector(${JSON.stringify(selector)});
@@ -226,7 +226,7 @@ try {
       settingsTab: window.__bnApp?.settingsTab,
       rows: [...document.querySelectorAll("[data-plugin-name]")].map((el) => el.getAttribute("data-plugin-name")),
       entries: [...document.querySelectorAll("[data-entry]")].map((el) => el.getAttribute("data-entry") + ":" + el.getAttribute("data-entry-state")),
-      dialog: document.querySelector(".bn-modal-confirm .bn-confirm-title")?.textContent || "",
+      dialog: document.querySelector('[data-slot="alert-dialog-title"]')?.textContent || "",
       banner: document.querySelector(".cfg-market-job")?.textContent || "",
       toolbar: Boolean(document.getElementById("btn-settings")),
     })`)));

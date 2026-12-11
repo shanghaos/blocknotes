@@ -105,7 +105,8 @@ export const settingsPagesRegistry = createRegistry("settingsPages");
 export const agentContextRegistry = createRegistry("agentContext");
 
 // 右栏面板槽位（M4 §3.5，第九张表）：
-// { id, title, icon, order, docScoped, minWidth, maxWidth, component, mount, unmount }
+// { id, title, icon, order, docScoped, keepOpen, minWidth, maxWidth, component, mount, unmount }
+// keepOpen=true：未固定时点击面板外部不收起（如助手）；Esc 仍可关。
 // component 是 React 组件（props: { app, docId, paneId }）；零构建插件用 mount(el, ctx) / unmount()。
 export const panesRegistry = createRegistry("panes");
 panesRegistry.get = function (id) {

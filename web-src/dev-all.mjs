@@ -1,5 +1,8 @@
 // 一键开发：同时拉起后端 API 服务（默认 24391）与 vite dev（5183）。
 // 用法：pnpm dev:all   （Ctrl+C 一并退出）
+// 外网访问（默认开启）：后端与 vite 均监听 0.0.0.0，局域网/外网设备可直连
+// http://<本机IP>:5183（前端）/ :24391（后端含静态页）；DEV_HOST=127.0.0.1 收回本机。
+// ⚠️ 服务暴露到网络，且 vite 放行任意 Host 头，仅在可信网络下使用。
 // 数据目录用插件旁 .dev-data（已在 .gitignore），可用 DEV_DATA 环境变量覆盖。
 // 端口用 DEV_PORT 覆盖：Windows 上 Hyper-V/WinNAT 会随机保留若干端口段
 // （netsh int ipv4 show excludedportrange protocol=tcp 可查），落在保留段内的端口
@@ -107,12 +110,18 @@ process.on("exit", () => {
   }
 });
 
-start("api", bin, ["serve", "--port", String(apiPort), "--data", dataDir], {
-  shell: false,
-  cwd: pluginRoot,
-});
 // shell 下传 args 会触发 DEP0190 告警（Windows 的 pnpm 是 .cmd，必须走 shell），
 // 这里用整串命令、不给 args，规避参数拼接未转义的问题。
 start("vite", "pnpm dev", [], {
   env: { ...process.env, DEV_PORT: String(apiPort) },
+});
+
+// 外网访问（默认开启）：后端与 vite 默认监听 0.0.0.0（全部网卡），局域网/外网
+// 设备可直连 http://<本机IP>:5183（前端）/ :24391（后端含静态页）。DEV_HOST 可
+// 覆盖（如 DEV_HOST=127.0.0.1 收回本机）；vite 侧由 vite.config.js 读同一变量。
+const backendHost = process.env.DEV_HOST || "0.0.0.0";
+const backendArgs = ["serve", "--port", String(apiPort), "--data", dataDir, "--host", backendHost];
+start("api", bin, backendArgs, {
+  shell: false,
+  cwd: pluginRoot,
 });

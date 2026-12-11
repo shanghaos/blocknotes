@@ -2,8 +2,8 @@
 // 遮罩点击 / Esc / ✕ 关闭。数据面全部走既有 REST：
 // GET/PUT /api/settings（宿主设置）、GET /api/sync/status、POST /api/sync/run|test。
 // 后端若是旧版本（无 /api/sync）同步页降级提示，不影响其余页签。
-// 头部提供最大化按钮：最大化后全屏铺开、左导航变成顶部页签条（同移动端布局），
-// 拖拽把手与调整大小把手隐藏，还原时按当前视口重新夹取几何。
+// 头部提供「在新页签中打开」按钮：点击后关掉浮层，在主区新建/激活设置页签，
+// 设置内容铺进页签（复用同一 SettingsSurface）；对话框本体仍可拖拽移动与右下角缩放。
 // 进出场由 App 的 AnimatePresence 驱动（motion）；退出期间 useIsPresent() 为 false，对话框置为不可交互。
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -18,6 +18,13 @@ import { PluginsTab } from "./plugin-manager.jsx";
 import { SnapshotsTab } from "./snapshots.jsx";
 import { backdropVariants, surfaceVariants } from "./ui-motion.js";
 import { getLocale, LANGUAGES, t, useI18n } from "./i18n.js";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 // 左导航页签：slot 为界面图标库槽位名（随所选图标包解析），插件页可另带 icon（svg 引用或 Emoji）
 const BASE_TABS = [
@@ -40,7 +47,8 @@ const ACCENT_PRESETS = [
   { name: "琥珀", value: "#b7791f" },
   { name: "玫红", value: "#c2416b" },
 ];
-const DEFAULT_ACCENTS = { light: "#b7442e", dark: "#e06a50", gradient: "#b7442e" };
+// 「跟随主题」时色板chip的示意色（亮色朱砂 / 暗色墨夜朱砂的近似 hex，仅供展示）
+const DEFAULT_ACCENTS = { light: "#b7442e", dark: "#e06a50" };
 const SETTINGS_DEFAULT_SIZE = { width: 880, height: 800 };
 const SETTINGS_MIN_SIZE = { width: 560, height: 420 };
 const SETTINGS_VIEWPORT_GAP = 48;
@@ -79,26 +87,15 @@ function writeDialogGeometry(element, size, position) {
   }
 }
 
-export function SettingsDialog({ app }) {
+// 设置面板本体（对话框与页签共用）：左导航 + 右内容区。
+// 当前子页签以 app.settingsTab 为唯一来源，浮层/页签之间切换不丢状态。
+// leading 插槽供对话框放入拖拽把手；页签形态不传，直接铺满主区。
+export function SettingsSurface({ app, leading = null }) {
   const { t } = useI18n();
-  const isPresent = useIsPresent();
-  const [tab, setTab] = useState(() => app.settingsTab || "appearance");
-  const [size, setSize] = useState(SETTINGS_DEFAULT_SIZE);
-  const [position, setPosition] = useState(null);
-  const [resizing, setResizing] = useState(false);
-  const [dragging, setDragging] = useState(false);
-  const [maximized, setMaximized] = useState(false);
-  const dialogRef = useRef(null);
-  const resizeRef = useRef(null);
-  const dragRef = useRef(null);
-  const sizeRef = useRef(size);
-  const positionRef = useRef(position);
-  const maximizedRef = useRef(false);
-  const frameRef = useRef(0);
-  const pendingGeometryRef = useRef(null);
   useSyncExternalStore(siyuanHost.subscribe, siyuanHost.getSnapshot);
   useSyncExternalStore(pluginRegistry.settingsPages.subscribe, () => pluginRegistry.settingsPages.version);
   const uiSnap = useUiIcons();
+  const tab = app.settingsTab || "appearance";
   const tabs = [
     ...BASE_TABS,
     // open:"tab" 的插件 dock 走主区插件页签（如「首页」），不在设置对话框出配置页
@@ -115,25 +112,81 @@ export function SettingsDialog({ app }) {
       icon: page.icon || "", // 插件自带图标优先，缺省回落 plugins 槽位
     })),
   ];
-  const activeTab = tabs.find((t) => t.id === tab) || BASE_TABS[0];
+  const activeTab = tabs.find((item) => item.id === tab) || BASE_TABS[0];
   const pluginKey = tab.startsWith("plugin:") ? tab.slice("plugin:".length) : null;
   const settingsPageId = tab.startsWith(settingsPagePrefix) ? tab.slice(settingsPagePrefix.length) : null;
   const settingsPage = settingsPageId
     ? pluginRegistry.settingsPages.all().find((page) => page.id === settingsPageId) : null;
   const selectTab = (id) => {
-    setTab(id);
     if (app.settingsTab !== id) app.setSettingsTab(id);
   };
 
-  useEffect(() => {
-    if (app.settingsTab) setTab(app.settingsTab);
-  }, [app.settingsTab]);
+  return (
+    <div className="settings-surface">
+      <nav className="settings-nav" role="tablist">
+        {tabs.map((item) => (
+          <button
+            key={item.id}
+            role="tab"
+            aria-selected={tab === item.id}
+            data-tab-id={item.id}
+            className={`settings-nav-item${tab === item.id ? " active" : ""}`}
+            onClick={() => selectTab(item.id)}
+          >
+            <span className="ico">
+              {item.icon
+                ? <IconGlyph icon={item.icon} fallback={uiIconValue(uiSnap, item.slot)} />
+                : <SlotIcon slot={item.slot} />}
+            </span>
+            {t(item.label)}
+          </button>
+        ))}
+        <div className="settings-nav-foot">印记 v{app.health?.version || "?"}</div>
+      </nav>
+      <div className="settings-main">
+        <div className="settings-head">
+          <div className="settings-head-leading">
+            {leading}
+            <span className="settings-head-title">{t(activeTab.label)}</span>
+          </div>
+        </div>
+        <div className="settings-content">
+          {tab === "appearance" && <AppearanceTab app={app} />}
+          {tab === "spaces" && <SpacesTab app={app} />}
+          {tab === "plugins" && <PluginsTab app={app} />}
+          {tab === "snapshots" && <SnapshotsTab app={app} />}
+          {tab === "sync" && <SyncTab />}
+          {tab === "about" && <AboutTab app={app} />}
+          {pluginKey && <PluginDockPanel dockKey={pluginKey} />}
+          {settingsPage && <SettingsPagePanel page={settingsPage} />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function SettingsDialog({ app }) {
+  const { t } = useI18n();
+  const isPresent = useIsPresent();
+  const [size, setSize] = useState(SETTINGS_DEFAULT_SIZE);
+  const [position, setPosition] = useState(null);
+  const [resizing, setResizing] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const dialogRef = useRef(null);
+  const resizeRef = useRef(null);
+  const dragRef = useRef(null);
+  const sizeRef = useRef(size);
+  const positionRef = useRef(position);
+  const frameRef = useRef(0);
+  const pendingGeometryRef = useRef(null);
 
   // Esc 关闭（捕获阶段，避免编辑器等消费按键）；搜索浮层开着时让给它先收
   useEffect(() => {
     if (!isPresent) return;
     const onKeyDown = (e) => {
       if (e.key === "Escape" && !app.searchOpen) {
+        // shadcn Select 的浮层挂在 portal 上：Esc 先关浮层，别连带关掉设置窗口
+        if (document.querySelector('[data-slot="select-content"][data-open]')) return;
         e.stopPropagation();
         app.closeSettings();
       }
@@ -150,7 +203,6 @@ export function SettingsDialog({ app }) {
 
   useEffect(() => {
     const onViewportResize = () => {
-      if (maximizedRef.current) return; // 最大化期间几何全由 CSS 接管，不写回尺寸状态
       const nextSize = clampSettingsSize(sizeRef.current);
       const nextPosition = positionRef.current
         ? clampSettingsPosition(positionRef.current, nextSize)
@@ -216,23 +268,6 @@ export function SettingsDialog({ app }) {
     flushGeometry();
     setSize(sizeRef.current);
     setPosition(positionRef.current);
-  };
-
-  // 最大化 / 还原：最大化期间几何交给 CSS（全屏 + 顶部页签条），
-  // 还原时按当前视口重新夹取尺寸与位置，避免最大化期间视口缩小导致越界。
-  const toggleMaximize = () => {
-    const next = !maximizedRef.current;
-    maximizedRef.current = next;
-    setMaximized(next);
-    if (!next) {
-      const nextSize = clampSettingsSize(sizeRef.current);
-      const nextPosition = positionRef.current
-        ? clampSettingsPosition(positionRef.current, nextSize)
-        : null;
-      applyGeometry(nextSize, nextPosition);
-      setSize(nextSize);
-      setPosition(nextPosition);
-    }
   };
 
   const onDragDown = (e) => {
@@ -381,69 +416,37 @@ export function SettingsDialog({ app }) {
         className="settings-dialog"
         data-resizing={resizing ? "true" : undefined}
         data-dragging={dragging ? "true" : undefined}
-        data-maximized={maximized ? "true" : undefined}
         variants={surfaceVariants()}
       >
-        <nav className="settings-nav" role="tablist">
-          {tabs.map((item) => (
+        <SettingsSurface
+          app={app}
+          leading={
             <button
-              key={item.id}
-              role="tab"
-              aria-selected={tab === item.id}
-              data-tab-id={item.id}
-              className={`settings-nav-item${tab === item.id ? " active" : ""}`}
-              onClick={() => selectTab(item.id)}
+              type="button"
+              className="settings-drag-handle"
+              aria-label={t("拖拽移动设置窗口")}
+              title={t("拖拽移动位置；方向键微调")}
+              onPointerDown={onDragDown}
+              onPointerMove={onDragMove}
+              onPointerUp={finishDrag}
+              onPointerCancel={finishDrag}
+              onLostPointerCapture={finishDrag}
+              onKeyDown={onDragKeyDown}
             >
-              <span className="ico">
-                {item.icon
-                  ? <IconGlyph icon={item.icon} fallback={uiIconValue(uiSnap, item.slot)} />
-                  : <SlotIcon slot={item.slot} />}
-              </span>
-              {t(item.label)}
+              <span aria-hidden="true" />
             </button>
-          ))}
-          <div className="settings-nav-foot">印记 v{app.health?.version || "?"}</div>
-        </nav>
-        <div className="settings-main">
-          <div className="settings-head">
-            <div className="settings-head-leading">
-              <button
-                type="button"
-                className="settings-drag-handle"
-                aria-label={t("拖拽移动设置窗口")}
-                title={t("拖拽移动位置；方向键微调")}
-                onPointerDown={onDragDown}
-                onPointerMove={onDragMove}
-                onPointerUp={finishDrag}
-                onPointerCancel={finishDrag}
-                onLostPointerCapture={finishDrag}
-                onKeyDown={onDragKeyDown}
-              >
-                <span aria-hidden="true" />
-              </button>
-              <span className="settings-head-title">{t(activeTab.label)}</span>
-            </div>
-            <div className="settings-head-actions">
-              <button
-                type="button"
-                className="settings-maximize"
-                aria-label={t(maximized ? "还原设置窗口" : "最大化设置窗口")}
-                title={t(maximized ? "还原设置窗口" : "最大化设置窗口")}
-                onClick={toggleMaximize}
-              ><SlotIcon slot={maximized ? "restore" : "maximize"} /></button>
-              <button className="settings-close" title={t("关闭 (Esc)")} onClick={() => app.closeSettings()}><SlotIcon slot="close" /></button>
-            </div>
-          </div>
-          <div className="settings-content">
-            {tab === "appearance" && <AppearanceTab app={app} />}
-            {tab === "spaces" && <SpacesTab app={app} />}
-            {tab === "plugins" && <PluginsTab app={app} />}
-            {tab === "snapshots" && <SnapshotsTab app={app} />}
-            {tab === "sync" && <SyncTab />}
-            {tab === "about" && <AboutTab app={app} />}
-            {pluginKey && <PluginDockPanel dockKey={pluginKey} />}
-            {settingsPage && <SettingsPagePanel page={settingsPage} />}
-          </div>
+          }
+        />
+        {/* 窗口控制按钮组：作为 dialog 直接子元素绝对定位右上角，对齐标题行 */}
+        <div className="settings-head-actions">
+          <button
+            type="button"
+            className="settings-maximize"
+            aria-label={t("在页签中打开设置")}
+            title={t("在页签中打开设置")}
+            onClick={() => app.openSettingsTab()}
+          ><SlotIcon slot="openInTab" /></button>
+          <button className="settings-close" title={t("关闭 (Esc)")} onClick={() => app.closeSettings()}><SlotIcon slot="close" /></button>
         </div>
         <button
           type="button"
@@ -569,28 +572,30 @@ function AppearanceTab({ app }) {
             <div className="cfg-desc">{t("界面语言说明")}</div>
           </div>
           <div className="cfg-ctrl">
-            <select
-              id="ui-language"
-              className="cfg-select"
-              aria-label={t("界面语言")}
+            <Select
               value={language}
-              onChange={(event) => setLanguage(event.target.value)}
+              onValueChange={setLanguage}
+              items={Object.fromEntries(LANGUAGES.map((item) => [item.id, item.label]))}
             >
-              {LANGUAGES.map((item) => (
-                <option key={item.id} value={item.id}>{item.label}</option>
-              ))}
-            </select>
+              <SelectTrigger id="ui-language" className="cfg-select" aria-label={t("界面语言")}>
+                <SelectValue placeholder={t("界面语言")} />
+              </SelectTrigger>
+              <SelectContent>
+                {LANGUAGES.map((item) => (
+                  <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
         </div>
         <div className="cfg-item">
           <div className="cfg-meta">
             <div className="cfg-label">{t("主题模式")}</div>
-            <div className="cfg-desc">{t("青瓷纸 / 墨夜 / 浅色（藕粉→天青渐变），顶栏月亮/太阳按钮切换亮暗")}</div>
+            <div className="cfg-desc">{t("亮色（整页藕粉→天青渐变）/ 深色，顶栏月亮/太阳按钮切换亮暗")}</div>
           </div>
           <div className="cfg-seg" role="radiogroup" aria-label={t("主题模式")}>
-            <button className={app.theme === "light" ? "active" : ""} onClick={() => setTheme("light")}><SlotIcon slot="sun" />{t("青瓷纸")}</button>
+            <button className={app.theme === "light" ? "active" : ""} onClick={() => setTheme("light")}><SlotIcon slot="sun" />{t("亮色")}</button>
             <button className={app.theme === "dark" ? "active" : ""} onClick={() => setTheme("dark")}><SlotIcon slot="moon" />{t("深色")}</button>
-            <button className={app.theme === "gradient" ? "active" : ""} onClick={() => setTheme("gradient")}><SlotIcon slot="gradient" />{t("浅色")}</button>
           </div>
         </div>
         <div className="cfg-item">
@@ -650,18 +655,24 @@ function AppearanceTab({ app }) {
             <div className="cfg-desc">{t("应用于导航、按钮、菜单与正文；代码和块 ID 仍使用等宽字体")}</div>
           </div>
           <div className="cfg-ctrl">
-            <select
-              id="ui-font-family"
-              className="cfg-select"
-              aria-label={t("界面字体")}
+            <Select
               value={app.uiFont || ""}
-              onChange={(e) => app.setUiFont(e.target.value)}
+              onValueChange={(value) => app.setUiFont(value)}
+              items={{
+                "": t("跟随主题默认"),
+                ...Object.fromEntries(UI_FONT_PRESETS.map((font) => [font.id, t(font.label)])),
+              }}
             >
-              <option value="">{t("跟随主题默认")}</option>
-              {UI_FONT_PRESETS.map((font) => (
-                <option key={font.id} value={font.id}>{t(font.label)}</option>
-              ))}
-            </select>
+              <SelectTrigger id="ui-font-family" className="cfg-select" aria-label={t("界面字体")}>
+                <SelectValue placeholder={t("跟随主题默认")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">{t("跟随主题默认")}</SelectItem>
+                {UI_FONT_PRESETS.map((font) => (
+                  <SelectItem key={font.id} value={font.id}>{t(font.label)}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
         </div>
         <div className="cfg-item">
@@ -670,17 +681,22 @@ function AppearanceTab({ app }) {
             <div className="cfg-desc">{t("默认 14 px；调整后立即生效，并随浏览器缩放保持可读")}</div>
           </div>
           <div className="cfg-ctrl">
-            <select
-              id="ui-font-size"
-              className="cfg-select"
-              aria-label={t("界面字号")}
-              value={app.uiFontSize || 14}
-              onChange={(e) => app.setUiFontSize(Number(e.target.value))}
+            <Select
+              value={String(app.uiFontSize || 14)}
+              onValueChange={(value) => app.setUiFontSize(Number(value))}
+              items={Object.fromEntries(UI_FONT_SIZES.map((size) => [
+                String(size), `${size} px${size === 14 ? t("（默认）") : ""}`,
+              ]))}
             >
-              {UI_FONT_SIZES.map((size) => (
-                <option key={size} value={size}>{size} px{size === 14 ? t("（默认）") : ""}</option>
-              ))}
-            </select>
+              <SelectTrigger id="ui-font-size" className="cfg-select" aria-label={t("界面字号")}>
+                <SelectValue placeholder="14 px" />
+              </SelectTrigger>
+              <SelectContent>
+                {UI_FONT_SIZES.map((size) => (
+                  <SelectItem key={size} value={String(size)}>{size} px{size === 14 ? t("（默认）") : ""}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <button
               id="ui-font-reset"
               className="bn-btn"
@@ -693,17 +709,28 @@ function AppearanceTab({ app }) {
             <div className="cfg-label">{t("界面图标库")}</div>
             <div className="cfg-desc">{t("顶栏按钮、文档树与设置页导航图标按候选名自动匹配所选图标包；未覆盖的槽位保持内置 Emoji")}</div>
           </div>
-          <select
-            className="cfg-select"
-            value={uiSnap.uiIconPack}
-            title={t("顶栏按钮、文档树与设置页导航图标所用图标库")}
-            onChange={(e) => setUiIconPack(e.target.value).catch(() => toast(t("界面图标库保存失败"), "error"))}
+          <Select
+            value={uiSnap.uiIconPack || ""}
+            onValueChange={(value) => setUiIconPack(value).catch(() => toast(t("界面图标库保存失败"), "error"))}
+            items={{
+              "": t("内置 Emoji"),
+              ...Object.fromEntries(packs.map((p) => [p.id, p.name || p.id])),
+            }}
           >
-            <option value="">{t("内置 Emoji")}</option>
-            {packs.map((p) => (
-              <option key={p.id} value={p.id}>{p.name || p.id}</option>
-            ))}
-          </select>
+            <SelectTrigger
+              className="cfg-select"
+              aria-label={t("界面图标库")}
+              title={t("顶栏按钮、文档树与设置页导航图标所用图标库")}
+            >
+              <SelectValue placeholder={t("内置 Emoji")} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="">{t("内置 Emoji")}</SelectItem>
+              {packs.map((p) => (
+                <SelectItem key={p.id} value={p.id}>{p.name || p.id}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
       </div>
 
@@ -882,11 +909,17 @@ function SyncTab() {
                 <div className="cfg-label">{t("同步后端")}</div>
                 <div className="cfg-desc">{t("选择 S3 兼容存储或 WebDAV；同步配置与密钥只保留在本机")}</div>
               </div>
-              <select className="cfg-select" value={isWebDav ? "webdav" : "s3"}
-                onChange={(e) => set("provider", e.target.value)}>
-                <option value="s3">{t("S3 兼容存储")}</option>
-                <option value="webdav">WebDAV</option>
-              </select>
+              <Select value={isWebDav ? "webdav" : "s3"}
+                onValueChange={(value) => set("provider", value)}
+                items={{ s3: t("S3 兼容存储"), webdav: "WebDAV" }}>
+                <SelectTrigger className="cfg-select" aria-label={t("同步后端")}>
+                  <SelectValue placeholder={t("同步后端")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="s3">{t("S3 兼容存储")}</SelectItem>
+                  <SelectItem value="webdav">WebDAV</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
             <div className="cfg-item">
               <div className="cfg-meta">

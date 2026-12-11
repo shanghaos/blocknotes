@@ -45,19 +45,23 @@ export const popoverVariants = {
 };
 
 // 笔记本栏收展：宽度由 panels.jsx NotebookPane 用一条 animate 逐帧改写 CSS 变量 --nb-open-now
-// （裁剪容器与顶栏列轨道共用，逐帧同步）；栏内内容随宽度淡入淡出并轻移
+// （裁剪容器与顶栏列轨道共用，逐帧同步）
 export const paneClipTransition = { duration: DURATION.normal, ease: EASE.standard };
+
+// 面板内容滑出（与宽度收拢同一时间线，镜向）：笔记本栏整卡滑向左缘（-100%）、
+// 右侧栏内容滑向右缘（+100%），随宽度收合读作抽屉滑进墙内，入场自缘滑回。
+// 无淡出——位移本身完成消失/浮现叙事；reduce 下 transform 即时完成，只留宽度收合。
+// 笔记本栏卡定宽且裁剪容器左缘固定，滑出全程可见；右侧栏盒右缘钉在窗缘、
+// 内容随退让缘滑出，前后半程各留一段空卡收合，同一语言。
 export const paneContentVariants = {
-  open: {
-    opacity: 1, x: 0,
-    transition: { opacity: { duration: DURATION.normal, ease: EASE.enter }, x: paneClipTransition },
-  },
-  closed: {
-    opacity: 0, x: -12,
-    // 内容比宽度收拢略快淡完，避免被裁剪边缘生硬切断
-    transition: { opacity: { duration: 0.16, ease: EASE.exit }, x: { duration: DURATION.normal, ease: EASE.exit } },
-  },
+  open: { x: 0, transition: { x: paneClipTransition } },
+  closed: { x: "-100%", transition: { x: paneClipTransition } },
 };
+export const sidePaneContentVariants = {
+  open: { x: 0, transition: { x: paneClipTransition } },
+  closed: { x: "100%", transition: { x: paneClipTransition } },
+};
+export const SIDE_PANE_EXIT_MS = 240; // ≥ 宽度退场 220ms：usePresence 据此延迟卸载
 
 // 关闭后保留 DOM 到退出动画结束；快速重开时会取消待卸载计时器。
 export function usePresence(open, exitMs = MODAL_EXIT_MS) {
