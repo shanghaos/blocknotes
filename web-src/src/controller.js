@@ -3,10 +3,12 @@
 // 命令式内核（contenteditable）与受控渲染相克，这里刻意不把 editor 放进
 // React 状态——同步点只有 emit() 一个。
 
-import { DocSaver, api, debounce, getAccent, getTabAccentLine, initTheme, initUiFont, setAccent as applyAccent, setTabAccentLine as applyTabAccentLine, setTheme as applyTheme, setUiFont as applyUiFont, setUiFontSize as applyUiFontSize, toast, toggleTheme } from "./api.js";
+import { DocSaver, api, debounce, decryptDoc, encryptDoc, getAccent, getTabAccentLine, initTheme, initUiFont, setAccent as applyAccent, setTabAccentLine as applyTabAccentLine, setTheme as applyTheme, setUiFont as applyUiFont, setUiFontSize as applyUiFontSize, toast, toggleTheme, vaultLock, vaultStatus } from "./api.js";
 import { t } from "./i18n.js";
 import { Editor } from "./editor/editor.js";
+import { confirmDialog } from "./confirm-dialog.jsx";
 import { promptBlockAttrs } from "./panels.jsx";
+import { vaultDialog } from "./vault-dialog.jsx";
 import { siyuanHost } from "./plugins/host.js";
 import { pluginRegistry } from "./plugins/registry.js";
 import { kindEntryFor } from "./plugin-doc-kind.jsx";
@@ -337,6 +339,64 @@ export class AppController {
     try {
       await api("PATCH", `/api/docs/${docId}`, { pinned: !cur.pinned });
       await this.refreshBoot();
+    } catch (e) { toast(e.message, "error"); }
+  }
+
+  // ---------- 加密文档（保险库） ----------
+
+  // 确保保险库已解锁：未设置主密码则先走设置流程（成功即解锁），已配置则弹解锁框。
+  async ensureVaultUnlocked({ anchor } = {}) {
+    const status = await vaultStatus().catch(() => null);
+    if (!status) return false;
+    if (status.unlocked) return true;
+    const result = await vaultDialog({ mode: status.configured ? "unlock" : "setup", anchor });
+    if (!result) return false;
+    this.emit();
+    return true;
+  }
+
+  // 单篇加密：解锁 → 确认（清历史快照、主密码不可找回都写进确认框）→ POST encrypt。
+  // 成功后刷新 boot（列表锁图标），当前打开的这篇重开以回到解锁后的编辑态。
+  async encryptDocWithVault(docId, { anchor } = {}) {
+    if (!(await this.ensureVaultUnlocked({ anchor }))) return;
+    const ok = await confirmDialog({
+      title: t("加密这篇文档？"),
+      lead: t("正文将以 AES-256-GCM 加密落盘，标题保持明文可见。"),
+      details: [t("加密会清除该文档的历史快照，防止明文残留。"), t("丢失主密码将无法恢复加密文档。")],
+      confirmLabel: t("加密"),
+      anchor,
+    });
+    if (!ok) return;
+    try {
+      await encryptDoc(docId);
+      await this.refreshBoot();
+      if (this.currentDocId === docId) await this.openDoc(docId);
+      toast(t("文档已加密"));
+    } catch (e) { toast(e.message, "error"); }
+  }
+
+  async decryptDocWithVault(docId, { anchor } = {}) {
+    if (!(await this.ensureVaultUnlocked({ anchor }))) return;
+    const ok = await confirmDialog({
+      title: t("解除加密？"),
+      lead: t("文档正文将以明文保存到磁盘。"),
+      confirmLabel: t("解除加密"),
+      anchor,
+    });
+    if (!ok) return;
+    try {
+      await decryptDoc(docId);
+      await this.refreshBoot();
+      if (this.currentDocId === docId) await this.openDoc(docId);
+      toast(t("文档已解除加密"));
+    } catch (e) { toast(e.message, "error"); }
+  }
+
+  async lockVault() {
+    try {
+      await vaultLock();
+      this.emit();
+      toast(t("保险库已锁定"));
     } catch (e) { toast(e.message, "error"); }
   }
 
@@ -1051,7 +1111,7 @@ export class AppController {
     this.emit();
   }
 
-  async openDoc(docId, { focusBlockId = null, fromHash = false, preview = null } = {}) {
+  async openDoc(docId, { focusBlockId = null, fromHash = false, preview = null, vaultRetry = false } = {}) {
     const requestId = ++this.openRequestId;
     if (this.saver) await this.saver.flush().catch(() => {});
     if (requestId !== this.openRequestId) return;
@@ -1059,6 +1119,12 @@ export class AppController {
     try {
       file = await api("GET", `/api/docs/${docId}`);
     } catch (e) {
+      // 加密文档在锁定态：弹解锁/设密码框，成功后重开一次（vaultRetry 防解锁仍失败时反复弹窗）
+      if (e.code === "VAULT_LOCKED" && !vaultRetry && requestId === this.openRequestId) {
+        const unlocked = await this.ensureVaultUnlocked();
+        if (unlocked && requestId === this.openRequestId) return this.openDoc(docId, { focusBlockId, fromHash, preview, vaultRetry: true });
+        return;
+      }
       if (requestId === this.openRequestId) toast(t("打开失败：{error}", { error: e.message }), "error");
       return;
     }

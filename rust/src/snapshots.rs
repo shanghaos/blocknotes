@@ -18,7 +18,7 @@ const MAX_TAG_LENGTH: usize = 64;
 const MAX_TAGS: usize = 20;
 const DEFAULT_MEMO: &str = "手动创建";
 
-pub const MANAGED_ENTRIES: [&str; 14] = [
+pub const MANAGED_ENTRIES: [&str; 15] = [
     "notebooks",
     "docs",
     "databases",
@@ -33,6 +33,7 @@ pub const MANAGED_ENTRIES: [&str; 14] = [
     "sync-conflicts",
     "icons",
     "settings.json",
+    "vault.json",
 ];
 
 fn hash_buffer(buffer: &[u8]) -> String {

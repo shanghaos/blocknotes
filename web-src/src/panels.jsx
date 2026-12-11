@@ -495,6 +495,12 @@ export function DocListPane({ app, onOpenDoc }) {
       { label: t(d.kind === "doc" ? "转为文件夹" : "转为普通笔记"), action: () => app.convertDocKind(d.id, d.kind === "doc" ? "folder" : "doc") },
       ...(d.kind !== "whiteboard" ? [{ label: t("转为白板笔记"), action: () => app.convertDocKind(d.id, "whiteboard") }] : []),
       ...(d.kind !== "database" ? [{ label: t("转为多维表格"), action: () => app.convertDocKind(d.id, "database") }] : []),
+      // 加密文档：仅普通笔记（whiteboard/database 的数据在独立落点，v1 不支持）
+      ...(d.kind === "doc" ? [{
+        label: d.encrypted ? t("解除加密") : t("加密…"),
+        title: d.encrypted ? t("解除加密，正文恢复明文落盘") : t("正文加密落盘，需主密码解锁"),
+        action: () => (d.encrypted ? app.decryptDocWithVault(d.id, { anchor }) : app.encryptDocWithVault(d.id, { anchor })),
+      }] : []),
       { label: t("移动到文件夹…"), action: () => promptMoveDocToFolder({ app, doc: d }) },
       { label: t("移动到笔记本…"), action: () => promptMoveDocToNotebook({ app, doc: d }) },
       { label: t("移到顶层"), action: async () => {
@@ -636,6 +642,7 @@ export function DocListPane({ app, onOpenDoc }) {
             <span className="sb-doc-icon"><IconGlyph icon={d.icon} fallback={uiIconValue(uiSnap, d.kind === "folder" ? "folder" : d.kind === "whiteboard" ? "whiteboard" : d.kind === "database" ? "database" : "doc")} /></span>
             <span className="sb-doc-name" title={d.title}>{d.title}</span>
             {d.pinned && <span className="sb-doc-pin" title={t("已固定到顶部")}>📌</span>}
+            {d.encrypted && <span className="sb-doc-pin" title={t("已加密，锁定态需主密码解锁")}>🔒</span>}
             <button className="sb-doc-menu" title={t("文档菜单")}
               onClick={(e) => { e.stopPropagation(); docMenu(e.currentTarget, d); }}
             >⋯</button>

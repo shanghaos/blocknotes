@@ -594,6 +594,16 @@ MCP 通道暴露为 `mcp__plugin-blocknotes__<工具名>`。
 - 预览不修改父文档或子文档、不创建历史快照；保留源块 ID 与引用，便于块引用、嵌入和跳转继续指向原文档。
 - 文档按 `parentId + sort` 深度优先遍历，白板跳过，正文末尾的单个空段落不重复带入。
 
+## 加密文档 API
+
+- `GET /api/vault/status`：保险库状态 `{ configured, unlocked, encryptedCount }`。
+- `POST /api/vault/setup | unlock`：设置主密码 / 解锁（`{ password }`）；错密码返回 400 `VAULT_WRONG_PASSWORD`。
+- `POST /api/vault/lock`：立即锁定（清出内存中的 DEK）。
+- `POST /api/vault/password`：换主密码（`{ oldPassword, newPassword }`）；DEK 不变，已加密文档无需重加密。
+- `POST /api/docs/:id/encrypt | decrypt`：单篇加密 / 解除（仅 `kind:"doc"`；加密同时清除该文档历史快照）。
+- 加密文档在保险库锁定时返回 HTTP 423 `VAULT_LOCKED`（读全文与一切写路径），列表元数据（含
+  `encrypted` 标记）始终可用。落盘格式：frontmatter `encrypted: true` + 正文单行 `enc:v1:<base64(nonce||ct)>`。
+
 ## 白板笔记 API
 
 - `POST /api/docs`：传 `kind:"whiteboard"` 创建白板笔记。
@@ -608,6 +618,13 @@ MCP 通道暴露为 `mcp__plugin-blocknotes__<工具名>`。
 
 ## 已知边界
 
+- 加密文档为落盘加密：正文以 AES-256-GCM（信封加密，主密码 argon2id
+  派生 KEK 包裹随机 DEK）加密后写入 `.md`，标题等 frontmatter 元数据保持
+  明文；仅普通笔记支持（白板/多维表格/插件文档暂不支持）。保险库锁定时
+  加密文档拒绝读写全文（HTTP 423），全文搜索/AI/插件读不到其内容；加密
+  会清除该文档历史快照（快照是明文旁路）。`vault.json`（盐 + 被包裹的
+  DEK，无明文秘密）随同步/快照/迁移走，新设备输入同一主密码即可解锁；
+  **主密码丢失不可恢复**。服务 loopback 无鉴权的既有安全模型不变。
 - UI 保存为防抖全量 PUT + 冲突时保本地内容取新版本重试（单机单用户的
   last-write-wins）；跨进程（UI 与 Agent 同时写同一文档）靠乐观锁暴露冲突。
 - 嵌入块内内容只读，点击跳转源块编辑（同文档嵌入后续可放开就地编辑）。
