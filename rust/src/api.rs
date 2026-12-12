@@ -1781,6 +1781,17 @@ async fn dispatch_api(state: &mut AppState, method: &Method, uri: &Uri, path: &s
         return Ok(json_response(StatusCode::CREATED, result));
     }
     if path == "/api/daily-note" && method == Method::POST { return Ok(json_response(StatusCode::CREATED, state.store.daily_note(&json_body(bytes)?)?)); }
+    // 链接图谱（知识图谱插件 §3.2）：普通只读 GET，照常排在途门禁。
+    if path == "/api/graph" && method == Method::GET {
+        let opts = crate::graph::GraphOptions {
+            focus: query(uri, "focus").filter(|v| !v.is_empty()),
+            depth: query(uri, "depth").and_then(|v| v.parse::<u8>().ok()).unwrap_or(1),
+            direction: crate::graph::Direction::parse(query(uri, "direction").as_deref()),
+            notebook: query(uri, "notebook").filter(|v| !v.is_empty()),
+            max_nodes: query(uri, "maxNodes").and_then(|v| v.parse::<usize>().ok()).unwrap_or(crate::graph::DEFAULT_MAX_NODES),
+        };
+        return Ok(json_response(StatusCode::OK, state.store.graph(&opts)?));
+    }
     if path == "/api/tags" && method == Method::GET { return Ok(json_response(StatusCode::OK, json!({ "tags": state.store.tags_index()? }))); }
     if path == "/api/bookmarks" && method == Method::GET { return Ok(json_response(StatusCode::OK, json!({ "bookmarks": state.store.bookmarks_index()? }))); }
     if parts.get(1).map(String::as_str) == Some("backlinks") && parts.len() == 3 && method == Method::GET { return Ok(json_response(StatusCode::OK, state.store.backlinks_of(&parts[2])?)); }

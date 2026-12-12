@@ -1557,6 +1557,11 @@ impl NotesStore {
         Ok(json!({ "blocks": Value::Object(blocks) }))
     }
 
+    /// 链接图谱（知识图谱插件 §3.2）：单遍扫描全库产出文档级节点与块级边。
+    pub fn graph(&self, opts: &crate::graph::GraphOptions) -> Result<Value, AppError> {
+        crate::graph::build(&self.read_all_docs()?, opts)
+    }
+
     pub fn forward_refs_of(&self, doc_id: &str) -> Result<Value, AppError> {
         let file = self.get_doc(doc_id)?;
         let docs = self.all_docs()?;
