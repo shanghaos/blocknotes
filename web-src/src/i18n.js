@@ -1453,6 +1453,8 @@ const EN_MESSAGES = {
   "思考过程": "Thinking",
   "问点什么…（Enter 发送，Shift+Enter 换行）": "Ask anything… (Enter to send, Shift+Enter for newline)",
   "问点什么…": "Ask anything…",
+  "调整输入框高度": "Resize input box",
+  "拖动调整高度，双击恢复默认": "Drag to resize, double-click to reset",
   "停止": "Stop",
   "发送": "Send",
   "助手": "Assistant",

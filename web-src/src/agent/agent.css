@@ -59,17 +59,22 @@
 
 /* ---------- 工具栏：会话 / 设置 ---------- */
 .agent-toolbar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.agent-toolbar .cfg-input { min-width: 0; flex: 1 1 120px; }
+/* 会话栏的 shadcn SelectTrigger 占满剩余宽度（覆盖全局 cfg-select 的定宽） */
+.agent-sessionbar [data-slot="select-trigger"] { flex: 1 1 auto; min-width: 0; width: auto; }
 .agent-sessionbar { padding-bottom: 2px; border-bottom: 1px solid var(--border-faint); }
-.agent-new { display: inline-flex; align-items: center; gap: 4px; padding: 5px 9px; flex: none; }
-.agent-settingsbar { gap: 5px; }
+/* 尺寸/配色交给 Button variant（outline sm），这里只管布局 */
+.agent-new { flex: none; }
 .agent-ref-toggle { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--fg-mute); font-size: 12px; cursor: pointer; }
-.agent-ref-toggle svg { color: var(--accent); }
+/* 只染标签直属的书本图标。不能用后代选择器：会连 Checkbox 内的对勾 svg 一起染成朱砂，与勾选底同色而不可见 */
+.agent-ref-toggle > svg { color: var(--accent); }
 .agent-hint { padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; color: var(--warn); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; line-height: 1.5; }
 
 /* ---------- 消息区 ---------- */
+/* flex-basis 取内容高：未固定的浮卡按内容定高，不受影响。shrink 取大值：固定态高度吃紧时
+   （输入框被拉高 / 面板过矮）消息区先收缩、到 80px 下限出滚动条为止，尽量不压缩输入区——
+   两者同为 shrink:1 时会按内容高度分摊收缩，输入框拖不高 */
 .agent-messages {
-  flex: 1 1 auto;
+  flex: 1 999 auto;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -152,27 +157,116 @@
 .agent-error { color: var(--danger); font-size: 12px; padding: 7px 9px; border: 1px solid var(--accent-ring); border-radius: 8px; background: var(--accent-soft); line-height: 1.5; }
 
 /* ---------- 输入区 ---------- */
-.agent-input { display: flex; gap: 7px; align-items: flex-end; padding-top: 2px; border-top: 1px solid var(--border-faint); }
+/* 磨砂圆角外壳（对齐 buddy ComposerShell）：半透明卡底 + 背景模糊 + 柔影；
+   聚焦时边框转 ring 色、外圈一层 ring 光圈（buddy: focus-within:border-ring/60 + ring-2 ring-ring/30）。 */
+.agent-input {
+  position: relative; /* 顶缘高度把手的定位基准 */
+  display: flex;
+  flex-direction: column;
+  /* 面板过矮时外壳作为可收缩的 flex 项让高，但至少留住一行输入 + 外壳固定开销（边框 2 + padding 18 + 工具行上距 5 + 单行工具行 32） */
+  min-height: calc(1.5 * 14px + 57px);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--card) 70%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--shadow-soft);
+  padding: 10px 12px 8px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.agent-input:focus-within {
+  border-color: color-mix(in srgb, var(--ring) 60%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 30%, transparent), var(--shadow-soft);
+}
+/* 聚焦跑马灯：外壳 ::before 是一圈 2px 的锥形渐变光带（遮罩只留边），朱砂光点拖着渐隐的尾迹绕边巡行。
+   叠在上面的 focus 描边之上——底色不变，只多一道流动的光。角度须登记为 @property 才能参与动画。 */
+@property --agent-marquee { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
+.agent-input::before {
+  content: "";
+  position: absolute;
+  inset: -1px; /* 盖住 1px 描边并外扩 1px：光带 2px，圆心与外壳同心 */
+  padding: 2px;
+  border-radius: 17px;
+  background: conic-gradient(from var(--agent-marquee, 0deg), transparent 0deg 240deg, var(--accent) 355deg, transparent 360deg);
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+.agent-input:focus-within::before { opacity: 1; animation: agent-marquee 2.5s linear infinite; }
+@keyframes agent-marquee { to { --agent-marquee: 360deg; } }
+/* 高度把手：贴在外壳顶缘 padding 里的细横条，整条顶缘都是拖拽热区（绝对定位，不占布局）。
+   默认不显形，悬停 / 拖动时浮现，键盘焦点转朱——同右栏与各分栏的拖拽把手 */
+.agent-input-grip {
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 12px;
+  z-index: 1;
+  height: 12px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.agent-input-grip::before {
+  content: "";
+  width: 32px;
+  height: 3px;
+  margin-top: 4px;
+  border-radius: 2px;
+  background: var(--fg-faint);
+  opacity: 0;
+  transition: background-color 0.15s, opacity 0.15s;
+}
+.agent-input-grip:hover::before,
+.agent-input.is-row-dragging .agent-input-grip::before { opacity: 0.6; }
+/* 焦点环画在横条自身上：热区是一条贴边的宽条，套全局 [tabindex]:focus-visible 的矩形环会横贯输入区顶缘 */
+.agent-pane .agent-input-grip:focus-visible { outline: none; }
+.agent-input-grip:focus-visible::before {
+  background: var(--accent);
+  opacity: 1;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* 无边框透明 textarea，高度由 rows 属性决定（默认 2 行，顶缘把手可调），内容多时框内滚动。
+   min-height:1.5em（一行）/ field-sizing:fixed 压掉 ui Textarea 自带的 min-h-16 与 field-sizing-content；
+   外壳被压缩时它独自收缩、最低留一行；聚焦效果在外壳上，故组件自带的 focus ring 一并清零（特异性压过 Tailwind 工具类）。 */
 .agent-input textarea {
-  flex: 1 1 auto;
-  min-height: 44px;
-  max-height: 160px;
+  display: block;
+  flex: 0 1 auto;
+  width: 100%;
+  height: auto;
+  min-height: 1.5em;
+  field-sizing: fixed;
   resize: none;
   overflow-y: auto;
-  padding: 10px 11px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--card);
+  padding: 0 2px;
+  border: none;
+  background: transparent;
   color: var(--fg);
   font: inherit;
   font-size: 14px;
   line-height: 1.5;
-  transition: border-color 0.15s, box-shadow 0.15s;
 }
 .agent-input textarea::placeholder { color: var(--fg-faint); }
-.agent-input textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
-.agent-send { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 44px; min-width: 44px; padding: 0 13px; flex: none; }
-.agent-send:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 选择器带 .agent-pane：下方「焦点可见」通则里 :is() 的特异性是 (0,3,0)，不带前缀压不过它——
+   textarea 一聚焦就在外壳里多套一圈朱色矩形环，和聚焦描边 / 跑马灯叠在一起 */
+.agent-pane .agent-input textarea:focus,
+.agent-pane .agent-input textarea:focus-visible { outline: none; border: none; box-shadow: none; }
+
+/* 工具行：控件在左（窄栏自动换行），圆形发送键钉在右 */
+.agent-composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 5px; flex: none; }
+.agent-composer-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; flex: 1 1 auto; min-width: 0; }
+/* 模式/模型下拉去边框：盖掉全局 .cfg-select 的 1px 描边与组件自带的 border/focus 描边，
+   与旁边的「引用当前文档」同为一行素控件；键盘焦点仍由下方 focus-visible outline 可见 */
+.agent-composer-controls .cfg-select { min-width: 0; width: auto; flex: 0 1 auto; border: none; }
+
+/* 圆形发送键：尺寸/配色交给 Button variant（default=实心 primary、destructive=停止软底、
+   禁用走库内 opacity 口径），这里只覆盖圆形与布局 */
+.agent-input .agent-send { border-radius: 50%; flex: none; }
 
 /* ---------- 焦点可见（键盘可达） ---------- */
 .agent-pane :is(button, a, [role="button"], select, input, textarea, summary):focus-visible {
@@ -183,7 +277,9 @@
 /* ---------- 窄屏：整屏浮层时放大点击区 ---------- */
 @media (max-width: 640px) {
   .agent-pane { padding: 12px; }
-  .agent-new, .agent-send { min-height: 44px; }
+  .agent-new { min-height: 44px; }
+  .agent-input .agent-send { width: 44px; height: 44px; } /* 圆形键放大触达面 */
+  .agent-input { min-height: calc(1.5 * 14px + 69px); } /* 工具行随之长到 44px */
   .agent-tool-head { min-height: 44px; }
   .agent-suggest { min-height: 44px; }
   .agent-status-text { display: none; } /* 极窄栏只留状态点，title 兜语义 */
@@ -196,4 +292,6 @@
   .agent-suggest:active { transform: none; }
   .agent-status.is-running .agent-status-dot { animation: none; }
   .agent-msg.streaming .agent-bubble::after { animation: none; opacity: 1; }
+  /* 聚焦跑马灯是持续巡行的装饰动效：减少动态下不出，静态 focus 描边照旧 */
+  .agent-input:focus-within::before { animation: none; opacity: 0; }
 }

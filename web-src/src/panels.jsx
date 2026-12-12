@@ -7,7 +7,7 @@ import { animate } from "motion";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import {
   ArrowDownToLine, ArrowLeftRight, ArrowUpToLine, Check, ChevronDown, ChevronLeft,
-  ChevronRight, Files, History, LayoutGrid, Link2, ListTree, Minus, Pin, PinOff, Plus, RefreshCw,
+  ChevronRight, Files, History, LayoutGrid, Link2, ListTree, Minus, Pin, PinOff, Plus, RefreshCw, X,
 } from "lucide-react";
 import { api, fmtTime, toast } from "./api.js";
 import { confirmDialog } from "./confirm-dialog.jsx";
@@ -1103,7 +1103,12 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
       if (paneEntry?.keepOpen) return;
       if (paneRef.current && !paneRef.current.contains(e.target) && !e.target.closest(".rp-toolbar")) onClose();
     };
-    const onKeyDown = (e) => { if (e.key === "Escape") onClose(); };
+    const onKeyDown = (e) => {
+      if (e.key !== "Escape") return;
+      // shadcn Select 浮层开着时 Esc 只关浮层，不收面板（同设置页的 [data-open] 拦截口径）
+      if (document.querySelector('[data-slot="select-content"][data-open]')) return;
+      onClose();
+    };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
     return () => {
@@ -1126,13 +1131,18 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
       main.style.setProperty("--rp-reserve", reserve);
     }
   }, [pinned, side, width, collapsed]);
-  useEffect(() => () => {
+  // 卸载时清掉变量与 data-rp-side。宿主元素在挂载时先接住：清理函数执行时 paneRef 已被 React 置空，
+  // 现取现用什么都清不掉——固定态被直接收起（头部关闭键、ctx.ui.closePane）时正文会一直让着位。
+  // （工具栏开关钮是先取消固定再收起，变量已由上面的 effect 归零，才一直没暴露。）
+  useEffect(() => {
     const workarea = paneRef.current?.closest(".workarea");
     const main = workarea?.closest(".main");
-    workarea?.style.removeProperty("--rp-reserve");
-    if (workarea) delete workarea.dataset.rpSide;
-    main?.style.removeProperty("--rp-reserve");
-    if (main) delete main.dataset.rpSide;
+    return () => {
+      workarea?.style.removeProperty("--rp-reserve");
+      if (workarea) delete workarea.dataset.rpSide;
+      main?.style.removeProperty("--rp-reserve");
+      if (main) delete main.dataset.rpSide;
+    };
   }, []);
   useEffect(() => {
     if (!resizing) return;
@@ -1307,6 +1317,18 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
               ? (side === "right" ? <ChevronLeft size={15} strokeWidth={1.8} aria-hidden="true" /> : <ChevronRight size={15} strokeWidth={1.8} aria-hidden="true" />)
               : (side === "right" ? <ChevronRight size={15} strokeWidth={1.8} aria-hidden="true" /> : <ChevronLeft size={15} strokeWidth={1.8} aria-hidden="true" />)}
           </button>
+        )}
+        {/* keepOpen 的面板（如助手）不随点击外部收起，固定后 Esc 也不收：头部给显式关闭键。
+            只收起面板、不改固定偏好（工具栏开关钮是收起并取消固定） */}
+        {paneEntry?.keepOpen && (
+          <button
+            id="rp-close"
+            type="button"
+            className="rp-tool"
+            title={t("关闭")}
+            aria-label={t("关闭")}
+            onClick={onClose}
+          ><X size={15} strokeWidth={1.8} aria-hidden="true" /></button>
         )}
       </div>
       {tab === "outline" && !isWhiteboard && !collapsed && (
