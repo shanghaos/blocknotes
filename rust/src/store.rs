@@ -1562,6 +1562,10 @@ impl NotesStore {
         let docs = self.all_docs()?;
         let refs: Vec<Value> = extract_refs(file["blocks"].as_array().unwrap()).into_iter().map(|reference| {
             for other in &docs {
+                // 文档级目标：((文档id)) 引用整篇文档也算有效出链，targetPreview 写法与 peek_blocks 一致
+                if other["id"].as_str() == Some(&reference.to_block_id) {
+                    return json!({ "fromBlockId": reference.from_block_id, "toBlockId": reference.to_block_id, "label": reference.label, "via": reference.via, "targetDocId": other["id"], "targetDocTitle": other["title"], "targetPreview": format!("文档：{}", other["title"].as_str().unwrap_or("")) });
+                }
                 if find_block(other["blocks"].as_array().unwrap(), &reference.to_block_id).is_some() {
                     return json!({ "fromBlockId": reference.from_block_id, "toBlockId": reference.to_block_id, "label": reference.label, "via": reference.via, "targetDocId": other["id"], "targetDocTitle": other["title"], "targetPreview": Self::block_preview_of(other, &reference.to_block_id) });
                 }
@@ -1908,6 +1912,42 @@ mod cache_tests {
         let legacy = store.read_doc_file("20260101000000-cc0001").unwrap();
         assert_eq!(legacy["title"], json!("旧格式"));
         assert_eq!(store.list_docs(None).unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&store.data_dir);
+    }
+}
+
+#[cfg(test)]
+mod refs_tests {
+    use super::*;
+
+    fn temp_store(tag: &str) -> NotesStore {
+        let dir = std::env::temp_dir().join(format!("bn-store-refs-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        NotesStore::new(&dir, false).unwrap()
+    }
+
+    // 出链端点认文档级目标（§3.3）：((文档id)) 不再 broken，targetPreview 与 peek_blocks 同写法。
+    #[test]
+    fn forward_refs_accepts_doc_level_targets() {
+        let store = temp_store("doc-level");
+        let target = "20260101000000-tt00001";
+        let source = "20260101000000-ss00001";
+        store.write_doc_file(&json!({ "id": target, "notebookId": "nb1", "title": "目标文档",
+            "blocks": vec![create_block("paragraph", &json!({ "id": "20260101000000-b1b0000", "content": "被引用的块" }))] })).unwrap();
+        store.write_doc_file(&json!({ "id": source, "notebookId": "nb1", "title": "来源文档",
+            "blocks": vec![create_block("paragraph", &json!({ "content": format!("见 (({target})) 与 ((20260101000000-b1b0000)) 与 ((20260101000000-nn00000))") }))] })).unwrap();
+        let refs = store.forward_refs_of(source).unwrap()["refs"].as_array().unwrap().clone();
+        assert_eq!(refs.len(), 3);
+        let doc_ref = refs.iter().find(|r| r["toBlockId"] == json!(target)).expect("文档级引用应在");
+        assert_ne!(doc_ref.get("broken"), Some(&json!(true)), "文档级目标不算 broken");
+        assert_eq!(doc_ref["targetDocId"], json!(target));
+        assert_eq!(doc_ref["targetDocTitle"], json!("目标文档"));
+        assert_eq!(doc_ref["targetPreview"], json!("文档：目标文档"));
+        let block_ref = refs.iter().find(|r| r["toBlockId"] == json!("20260101000000-b1b0000")).expect("块级引用应在");
+        assert_ne!(block_ref.get("broken"), Some(&json!(true)), "块级目标照旧有效");
+        assert_eq!(block_ref["targetDocId"], json!(target));
+        let broken = refs.iter().find(|r| r.get("broken") == Some(&json!(true))).expect("不存在的目标仍 broken");
+        assert_eq!(broken["toBlockId"], json!("20260101000000-nn00000"));
         let _ = fs::remove_dir_all(&store.data_dir);
     }
 }
