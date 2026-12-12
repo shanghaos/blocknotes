@@ -1,6 +1,6 @@
 {
   "name": "blocknotes-bazaar",
-  "updated": "2026-12-08T02:30:00Z",
+  "updated": "2026-12-12T00:00:00Z",
   "entries": [
     {
       "name": "siyuan-migrate",
@@ -277,6 +277,34 @@
       "provides": [
         "search"
       ]
+    },
+    {
+      "name": "knowledge-graph",
+      "kind": "plugin",
+      "displayName": {
+        "default": "Knowledge Graph",
+        "zh_CN": "知识图谱",
+        "en_US": "Knowledge Graph"
+      },
+      "description": {
+        "default": "See how your notes connect. A whole-space graph as a main tab: block references and embeds become edges, drill down into block-level links, encrypted docs shown truthfully. Link facts come from the kernel's /api/graph endpoint.",
+        "zh_CN": "以图谱浏览笔记之间的连接：主区页签看全库结构，块级引用与嵌入成边，选中文档可下钻到块级，加密文档如实标注。链接事实来自内核 /api/graph，停用即回滚、不留内核状态。"
+      },
+      "version": "1.0.0",
+      "author": "blocknotes",
+      "category": "官方",
+      "keywords": [
+        "知识图谱",
+        "图谱",
+        "链接",
+        "反向引用",
+        "graph"
+      ],
+      "compat": "verified",
+      "package": {
+        "type": "local",
+        "path": "plugin/bundled-plugins/knowledge-graph"
+      }
     }
   ]
 }

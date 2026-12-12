@@ -129,6 +129,8 @@ Rust 之前的 Node 后端，**运行时已不再加载**——`plugin.json` 只
   （Plugin 基类 / Dialog / confirm / showMessage / eventBus，按 notehelper
   实际依赖面核对），宿主沙箱加载插件、托管 dock 入口（最左 dock 栏，
   类名同思源 `.dock__item[data-type=…]`，插件状态角标可自行挂载；
+  图标可拖动排序，顺序记在本机 `bn.dockOrder`、不随空间走，新装的插件
+  排在末尾；冒烟 `node smoke/smoke_dock_order.mjs`；
   点击默认在设置对话框中展示插件配置页，`addDock` 声明 `open: "tab"`
   则开主区插件页签、面板挂 doc-area，页签与文档互切）、全局命令快捷键与
   `b3-*` 基础样式（映射印记主题变量）。
@@ -289,6 +291,13 @@ ES module 入口 + `definePlugin`；八张贡献点注册表、docKinds、信封
   `BLOCKNOTES_CACHE_DIR` 与占位符 `{cache_dir}` 取得；卸载插件时一并删除。不进同步（点前缀）、
   不进快照与迁移（白名单未列入）。约束：缓存不得写进插件目录——信任指纹按插件目录内容算，
   写一下就会让服务冻结。适用场景：向量索引、嵌入式引擎的库文件等可重建数据。
+- **知识图谱**（内置默认安装，一期）：`GET /api/graph` 给出链接事实的单一出处——块级引用
+  （`((块id))`）与嵌入（`block:块id`）解析成文档级边；`knowledge-graph` 插件（`plugin/bundled-plugins/knowledge-graph/`）
+  在主区页签渲染全库图谱：文档级聚合加权、维度开关（引用/嵌入/文档树父子/未连接文档）、
+  选中详情与两篇文档间的块级引用、块级下钻、确定性力导向布局（Canvas 2D）、
+  加密文档如实标注（锁定不出链、内部块引用进 unresolved）、`vault:changed` 即时重拉、
+  减少动画分块收敛。停用即回滚，内核不留状态。设计：`docs/2026-12-12-blocknotes-knowledge-graph-plugin.zh-CN.md`；
+  冒烟：`node smoke/smoke_graph.mjs`。二期再做右栏局部面板、`notes_graph` MCP 工具与上下文贡献。
 
 ### 插件市场
 
@@ -299,8 +308,10 @@ ES module 入口 + `definePlugin`；八张贡献点注册表、docKinds、信封
   `material-file-icons`、`siyuan-notehelper`、`feishu-collector`、`mermaid` 均为免下载的本地包，安装不依赖网络。
   其中 `homepage` 源码在 `plugin/siyuan-homepage/`，其余插件包在 `plugin/bundled-plugins/`；
   两个图标包以 `kind: "icons"` 登记，安装后由图标包扫描器识别。
-  **默认安装**：空间首次挂载（含首次启动、新建或切换到空间）会自动安装前五个插件
-  （mermaid 仅入目录、不默认安装）；已有同名插件不覆盖。`siyuan-plugins/.blocknotes-default-plugins.json` 记录初始化完成，
+  **默认安装**：空间首次挂载（含首次启动、新建或切换到空间）会自动安装八个插件
+  （`homepage`、`Lucide-icon`、`material-file-icons`、`siyuan-notehelper`、`feishu-collector`、
+  `model-center`、`agent`、`knowledge-graph`；mermaid 与 search-vector 仅入目录、不默认安装）；
+  已有同名插件不覆盖。`siyuan-plugins/.blocknotes-default-plugins.json` 记录初始化完成，
   之后手动卸载不会在下次启动时自动补装。
   远程目录的基址由编译期常量 `DEFAULT_BASE_URL`（`rust/src/bazaar.rs`）给出，指向集市仓库
   `howe1010/blocknotes-plugin` 的 Pages `https://howe1010.github.io/blocknotes-plugin`（索引与上架流程见其 README）；
@@ -668,10 +679,14 @@ node smoke/smoke_node.mjs          # 23 项：Node 回退实现的对齐冒烟�
 node smoke/smoke_webdav.mjs        # 38 项：WebDAV 认证 / 编码 / 双设备同步冒烟，含同步不阻塞请求、并发改动保全与读超时
 node smoke/smoke_siyuan.mjs        # 56 项：思源兼容层冒烟
 node smoke/smoke_bazaar.mjs        # 110 项：插件市场 HTTP 冒烟（回环夹具扮演集市与 GitHub / Gitea / Gitea 接口，含索引签名三态与多平台直装、源切换、provides 声明校验；BLOCKNOTES_BAZAAR_LIVE=1 追加真实 GitHub 下载）
-node smoke/smoke_bazaar_ui.mjs     # 39 项：插件市场真实浏览器冒烟——安装确认、进度取消、卸载、仓库直装（无头 Edge）
+node smoke/smoke_bazaar_ui.mjs     # 42 项：插件市场真实浏览器冒烟——安装确认、进度取消、卸载、仓库直装（无头 Edge）
+node smoke/smoke_graph.mjs         # 64 项：链接图谱——/api/graph 接口段（解析/focus/截断/确定性）、加密段、
+                                   #         页签段（dock 入口、选中/双击/下钻、vault:changed 重拉、减少动画、启停恢复）（无头 Edge）
 node smoke/smoke_host_bare.mjs     # 5 项：不合规思源插件只显示为加载失败，界面不崩（无头 Edge）
 node smoke/smoke_spaces.mjs        # 45 项：空间创建 / 切换 / 迁移 / 删除 / MCP 跟随
 node smoke/smoke_homepage.mjs      # 21 项：「首页」原生插件 UI 冒烟：dock 入口、面板区块、搜索与跳转（无头 Edge）
+node smoke/smoke_dock_order.mjs    # 40 项：dock 图标拖动排序——真实指针拖动改序并落库、刷新保持、栏外/Esc 取消、拖过不误触点击、
+                                    #         新增条目排栏尾、停用插件回原位、减少动态、触屏拖动与轻点（无头 Edge）
 node smoke/smoke_siyuan_migrate.mjs # 25 项：「思源迁移」原生插件冒烟：mock 思源内核、迁移落库与二轮原位更新（无头 Edge）
 node smoke/smoke_native_plugin.mjs  # 43 项：原生插件端到端——加载与 React 岛、私有存储、命令面板与热键、设置页、
                                     #         右栏面板槽位（docScoped、停用自动关闭）、启停、空间切换重载、engines 门槛、
