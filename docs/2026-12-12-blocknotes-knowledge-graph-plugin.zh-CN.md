@@ -369,7 +369,7 @@ notes_graph({ docId, depth?: 1 | 2, direction?: "both" | "out" | "in", limit?: 1
 | 套件 | 基线（2026-12-09） | 一期 | 二期 |
 | --- | --- | --- | --- |
 | `cargo test` | 126 | **143 通过**（+graph.rs 8、+refs 回归 1、其余为同期新增） | |
-| `smoke_graph.mjs` | — | **64 通过**（接口 25 + 加密 10 + 页签 29） | |
+| `smoke_graph.mjs` | — | **67 通过**（接口 25 + 加密 10 + 页签 32；64 + 标签缺陷修复新增 3，见 §6.4） | |
 | `smoke.mjs` | 216（现有存量崩点，见 §5.1 第 5 条） | **216 通过**（存量崩点在 shadcn 迁移收尾中已消失；工具数断言修正为实际 33，见落地记录） | |
 | `smoke_native_plugin.mjs` | 43 | **23 通过后断**：命令面板段的 `.cmd-palette-*` 选择器是 shadcn 迁移前的存量过期断言，HEAD 基线（458b56b worktree）同样 23 后断——非本次回归，属 §5.1 第 5 条同类待改写 | |
 | `smoke_bazaar.mjs` / `smoke_bazaar_ui.mjs` | 110 / 39 | **110 / 42 通过**（bazaar_ui 随默认清单到八个改 S0/S1，+3 项） | |
@@ -462,4 +462,28 @@ notes_graph({ docId, depth?: 1 | 2, direction?: "both" | "out" | "in", limit?: 1
   dev 服务（`--data .dev-data`）锁定，等停服后 `cargo build --release` 覆盖即可（本记录的
   内核验证均以 `rust/target/{debug,release}/blocknotes.exe` 完成）。
 - 插件包内无产物要构建：`plugin/bundled-plugins/knowledge-graph/` 原样伺服。
+
+### 6.4 一期后修复：节点标签与悬停 undefined（2026-12-12 晚）
+
+**现象**（用户报告）：图谱页签节点悬停显示 `undefined`。核对发现画布标签也退化成文档
+id——一期交付的两张主题截图（16:36 拍摄）里标签全是 `20261212163615-xxxxxxx` 形式的 id，
+交付时就带着这个缺陷；64 项冒烟没有任何一项读画布标签/悬停文案，全绿漏过。
+
+**根因**：`createSimulation` 构建模拟节点时只保留 `id/kind/degree` 与坐标，`title/icon/locked`
+等展示字段被丢弃——而画布渲染的正是模拟节点（`canvas.setGraph(sim)`）。同源问题一处：
+下钻块节点的摘要预览写在聚合节点上（`rebuild` 的 `blockNodes` 取自输入数组），模拟节点
+拿不到，悬停只能显示 `block:` 前缀的 id。
+
+**修复**：模拟节点改为透传输入节点的全部字段（`layout.js`）；摘要预览同时写回聚合节点与
+`simRef` 里的模拟节点（`index.js`）。
+
+**防回归**：单测「布局节点保留展示字段」（已在旧代码上验证会红：标签读出的是 id）；
+`kgView` 冒烟观察点带 `label` 字段，smoke_graph 新增 3 项——节点标签是标题（非
+id/undefined）、悬停文案是标题、下钻块节点悬停是摘要预览；64→67 项。插件版本
+1.0.0→1.0.1（`bazaar/index.json` 同步）：内置插件是空间首建时的副本，已装空间要在插件
+管理里点「更新」才拿到修复；内核在启动时把内置目录读进内存（`Bazaar::with_base`），
+运行中的实例重启后才认得 1.0.1。
+
+**截图**：`docs/2026-12-12-knowledge-graph-light.png` / `-dark.png` 重拍（4800×3000，
+标签为标题；kgView 断言与图像复核双重确认）。
 

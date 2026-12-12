@@ -680,8 +680,8 @@ node smoke/smoke_webdav.mjs        # 38 项：WebDAV 认证 / 编码 / 双设备
 node smoke/smoke_siyuan.mjs        # 56 项：思源兼容层冒烟
 node smoke/smoke_bazaar.mjs        # 110 项：插件市场 HTTP 冒烟（回环夹具扮演集市与 GitHub / Gitea / Gitea 接口，含索引签名三态与多平台直装、源切换、provides 声明校验；BLOCKNOTES_BAZAAR_LIVE=1 追加真实 GitHub 下载）
 node smoke/smoke_bazaar_ui.mjs     # 42 项：插件市场真实浏览器冒烟——安装确认、进度取消、卸载、仓库直装（无头 Edge）
-node smoke/smoke_graph.mjs         # 64 项：链接图谱——/api/graph 接口段（解析/focus/截断/确定性）、加密段、
-                                   #         页签段（dock 入口、选中/双击/下钻、vault:changed 重拉、减少动画、启停恢复）（无头 Edge）
+node smoke/smoke_graph.mjs         # 67 项：链接图谱——/api/graph 接口段（解析/focus/截断/确定性）、加密段、
+                                   #         页签段（dock 入口、标签与悬停为标题、选中/双击/下钻摘要、vault:changed 重拉、减少动画、启停恢复）（无头 Edge）
 node smoke/smoke_host_bare.mjs     # 5 项：不合规思源插件只显示为加载失败，界面不崩（无头 Edge）
 node smoke/smoke_spaces.mjs        # 45 项：空间创建 / 切换 / 迁移 / 删除 / MCP 跟随
 node smoke/smoke_homepage.mjs      # 21 项：「首页」原生插件 UI 冒烟：dock 入口、面板区块、搜索与跳转（无头 Edge）
