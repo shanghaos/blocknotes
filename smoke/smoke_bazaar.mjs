@@ -52,7 +52,19 @@ async function waitForHealth(port, timeoutMs = 20000) {
   return false;
 }
 
-async function call(port, method, urlPath, body) {
+// 写请求对 WORKSPACE_BUSY 重试：agent-serve 启动时经 with_startup_lock 建 NotesStore
+// （agent/mod.rs），与启动后立刻到达的写请求偶发撞锁；BUSY 是「稍后重试」语义。
+async function callRetryBusy(port, method, urlPath, body, tries = 40) {
+  let last = null;
+  for (let i = 0; i < tries; i += 1) {
+    last = await call(port, method, urlPath, body);
+    if (last.data?.error?.code !== "WORKSPACE_BUSY") return last;
+    await sleep(250);
+  }
+  return last;
+}
+
+async function callOnce(port, method, urlPath, body) {
   const res = await fetch(`http://127.0.0.1:${port}${urlPath}`, {
     method,
     headers: body !== undefined ? { "content-type": "application/json" } : undefined,
@@ -60,6 +72,18 @@ async function call(port, method, urlPath, body) {
   });
   const data = await res.json().catch(() => ({}));
   return { status: res.status, ...data };
+}
+
+// WORKSPACE_BUSY 是「稍后重试」语义：agent-serve 启动时经 with_startup_lock 建 NotesStore
+// （agent/mod.rs），与启动后立刻到达的写请求偶发撞锁；对 BUSY 统一重试。
+async function call(port, method, urlPath, body) {
+  let last = null;
+  for (let i = 0; i < 40; i += 1) {
+    last = await callOnce(port, method, urlPath, body);
+    if (last.error?.code !== "WORKSPACE_BUSY") return last;
+    await sleep(250);
+  }
+  return last;
 }
 
 // ---------- 断言 ----------
@@ -112,7 +136,7 @@ async function bazaarSmoke(port, dataDir, fixture, packs) {
 
   console.log("[2] 安装内置条目（免下载）");
   let started = await call(port, "POST", "/api/bazaar/install", { name: "homepage" });
-  check("登记任务回 202 与任务号", started.status === 202 && Boolean(started.job?.id));
+  check("登记任务回 202 与任务号", started.status === 202 && Boolean(started.job?.id), JSON.stringify(started));
   let job = await waitJob(port, started.job.id);
   check("内置条目安装成功", job.phase === "done", JSON.stringify(job.error));
   check("结果带名称与版本", job.result?.name === "homepage" && job.result?.version === "0.2.0" && job.result?.via === "builtin");
@@ -407,7 +431,7 @@ child.stderr.on("data", (data) => process.stderr.write(`[server] ${data}`));
 try {
   check("服务就绪", await waitForHealth(port));
   const defaults = await installedList(port);
-  check("首次启动默认安装五个内置插件（M4 加入 model-center）", ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "model-center"].every((name) => defaults.some((item) => item.name === name && item.enabled)), JSON.stringify(defaults.map((item) => item.name)));
+  check("首次启动默认安装八个内置插件（知识图谱插件 §3.11）", ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent", "knowledge-graph"].every((name) => defaults.some((item) => item.name === name && item.enabled)), JSON.stringify(defaults.map((item) => item.name)));
   const defaultsMarker = path.join(dataDir, "siyuan-plugins", ".blocknotes-default-plugins.json");
   check("默认安装幂等标记已写入", fs.existsSync(defaultsMarker));
   // 市场安装流程从未安装状态开始验证；标记已存在，后续启动不会自动补装。

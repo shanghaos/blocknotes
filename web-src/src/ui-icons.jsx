@@ -1,10 +1,11 @@
 // 界面图标库：顶栏按钮与文档树默认图标的槽位化渲染。
 // 设置 uiIconPack 指定图标包后，各槽位按候选名在包内自动匹配 SVG
-// （各图标库命名不一，按候选序取首个命中）；无命中回落内置 Emoji。
+// （各图标库命名不一，按候选序取首个命中）；无命中回落内置 Emoji——
+// 声明了 glyph 的槽位先用内核自带的同风格字形兜底，选了图标包就不出 Emoji。
 
 import { useSyncExternalStore } from "react";
 import { api } from "./api.js";
-import { IconGlyph } from "./doc-icon.jsx";
+import { IconGlyph, KERNEL_ICON_PACK } from "./doc-icon.jsx";
 
 // 槽位定义：emoji 为内置默认；names 为在图标包内的候选名（kebab-case，不分大小写，
 // 按序取首个命中）。候选兼顾思源 Material 图标包（VSCode Material Icon Theme 系，
@@ -36,6 +37,9 @@ export const UI_ICON_SLOTS = {
   // 设置页的「加密」页签：锁/盾/钥匙类图标
   vaultTab: { emoji: "🔒", names: ["lock", "lock-outline", "shield-lock", "shield", "key-variant", "security"] },
   about:    { emoji: "ℹ️", names: ["information", "information-outline", "info", "help-circle", "about", "help"] },
+  // 模型中心（原生插件的设置页导航）：脑 / 芯片 / 机器人类字形。思源系图标包多半没有这类字形，
+  // 故带内核自带的同风格字形（glyph）兜底
+  modelCenter: { emoji: "🧠", names: ["brain", "brain-circuit", "brain-cog", "cpu", "microchip", "bot", "robot"], glyph: true },
   close:    { emoji: "✕", names: ["close", "window-close", "close-circle", "cancel", "x"] },
   // 设置对话框：最大化 / 还原按钮（与关闭按钮并排，思源窗口控制语义）
   maximize: { emoji: "⛶", names: ["arrow-expand-all", "fullscreen", "maximize", "arrow-expand", "enlarge", "window-maximize", "fullscreen-maximize"] },
@@ -68,7 +72,10 @@ function apply(uiIconPack, packs) {
       const byName = new Map(pack.icons.map((n) => [n.toLowerCase(), n]));
       for (const [slot, def] of Object.entries(UI_ICON_SLOTS)) {
         const hit = def.names.map((n) => byName.get(n.toLowerCase())).find(Boolean);
-        if (hit) resolved[slot] = `svg:${pack.id}/${hit}`;
+        // ui: 前缀 → IconGlyph 走 mask + currentColor，图标随主题色变化（深色模式不再是黑块）
+        // 包内挑不到 → 仅声明了 glyph 的槽位用内核自带字形，其余留空回落内置 Emoji
+        if (hit) resolved[slot] = `ui:${pack.id}/${hit}`;
+        else if (def.glyph) resolved[slot] = `ui:${KERNEL_ICON_PACK}/${slot}`;
       }
     }
   }
@@ -120,6 +127,15 @@ export function useUiIcons() {
 // 槽位当前取值：命中图标包 → svg 引用；否则内置 Emoji
 export function uiIconValue(snap, slot) {
   return snap.resolved[slot] || UI_ICON_SLOTS[slot]?.emoji || "";
+}
+
+// 内置 Emoji 是槽位「未选图标包」时的默认取值。下表里的槽位允许页面直接借用：页面图标正是它的
+// 默认 Emoji 时（模型中心的 🧠、未带图标页面的缺省 🧩）视同该槽位，调用方据此让它跟随用户的图标包。
+// 只开白名单——close/newDoc 这类符号形 Emoji 太常见，不能见着就认。
+const BORROWABLE_SLOTS = ["plugins", "modelCenter"];
+export function slotForEmoji(icon) {
+  const slot = BORROWABLE_SLOTS.find((name) => UI_ICON_SLOTS[name].emoji === icon);
+  return slot || null;
 }
 
 export function SlotIcon({ slot }) {

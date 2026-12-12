@@ -405,21 +405,64 @@ try {
       // 面板发现夹具 agent（info 正常、协议兼容）
       const ready = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".agent-input textarea"))`), 10000);
       check("输入区可用（发现夹具 agent）", ready);
-      // 选中新会话并发送一轮
-      await cdp.eval(`(() => {
-        const select = document.querySelector(".agent-toolbar select");
-        if (!select) return false;
-        select.value = "${uiSessionId}";
-        select.dispatchEvent(new Event("change", { bubbles: true }));
+      // 输入框高度可调：顶缘把手是可聚焦 separator，上下方向键按整行增减并落 localStorage（末了按回默认 2 行）
+      const rowsResized = await cdp.eval(`(async () => {
+        const grip = document.querySelector('.agent-input [data-slot="agent-input-grip"]');
+        const textarea = document.querySelector(".agent-input textarea");
+        if (!grip || !textarea) return null;
+        const before = textarea.rows;
+        grip.focus();
+        const press = async (key) => {
+          grip.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+          await new Promise((r) => setTimeout(r, 100));
+        };
+        await press("ArrowUp");
+        await press("ArrowUp");
+        const grown = textarea.rows;
+        await press("ArrowDown");
+        const after = textarea.rows;
+        await press("ArrowDown");
+        return {
+          before, grown, after, restored: textarea.rows,
+          now: grip.getAttribute("aria-valuenow"), stored: localStorage.getItem("bn.agent.inputRows"),
+        };
+      })()`);
+      check("输入框高度可调（方向键按行增减并记忆）", ready
+        && rowsResized?.before === 2 && rowsResized?.grown === 4 && rowsResized?.after === 3 && rowsResized?.restored === 2
+        && rowsResized?.now === "2" && rowsResized?.stored === "2", JSON.stringify(rowsResized));
+      // 「打开模型中心」入口：未配模型时面板出提示条，点击应落到设置里的模型中心页签
+      //（原生插件设置页的页签 id 是 plugin-page:<id>，不是 dock 页签的 plugin:<key>）
+      const hintReady = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".agent-hint .bn-btn"))`), 10000);
+      await cdp.eval(`document.querySelector(".agent-hint .bn-btn")?.click()`);
+      const mcLanded = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.settings-dialog [role="tab"][aria-selected="true"][data-tab-id="plugin-page:model-center"]') && document.querySelector(".settings-dialog .settings-content .mc-page"))`), 8000);
+      check("「打开模型中心」定位到模型中心页签并渲染", hintReady && mcLanded, `hint=${hintReady} landed=${mcLanded}`);
+      await cdp.eval(`document.querySelector(".settings-close")?.click()`);
+      await waitFor(async () => await cdp.eval(`!document.querySelector(".settings-dialog")`), 5000);
+      // 选中新会话并发送一轮（会话选择已 shadcn 化：点开浮层 → 按值/文案点选项 → 等浮层收起）
+      const triggerClicked = await cdp.eval(`(() => {
+        const trigger = document.querySelector('.agent-toolbar [data-slot="select-trigger"]');
+        if (!trigger) return false;
+        trigger.click();
         return true;
       })()`);
+      check("会话浮层可展开", triggerClicked === true
+        && await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-slot="select-content"][data-open]'))`), 5000));
+      const itemClicked = await cdp.eval(`(() => {
+        const items = [...document.querySelectorAll('[data-slot="select-content"][data-open] [data-slot="select-item"]')];
+        const item = items.find((el) => el.dataset.value === "${uiSessionId}" || el.textContent.includes("UI 会话"));
+        if (!item) return false;
+        item.click();
+        return true;
+      })()`);
+      check("选中目标会话且浮层收起", itemClicked === true
+        && await waitFor(async () => await cdp.eval(`!document.querySelector('[data-slot="select-content"][data-open]')`), 5000));
       const sent = await cdp.eval(`(() => {
         const textarea = document.querySelector(".agent-input textarea");
         if (!textarea) return false;
         const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
         setter.call(textarea, "UI 你好");
         textarea.dispatchEvent(new Event("input", { bubbles: true }));
-        const btn = [...document.querySelectorAll(".agent-input .bn-btn")].find((b) => b.textContent.includes("发送"));
+        const btn = document.querySelector('.agent-input [data-slot="agent-send"]');
         btn.click();
         return true;
       })()`);
@@ -439,7 +482,30 @@ try {
       const stillUsable = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".agent-input textarea"))`), 15000);
       check("面板随缝切换到内置 agent（仍可用）", stillUsable);
 
-      await cdp.eval(`window.__bnApp?.closeRightPane?.() || true`);
+      // 头部关闭键（keepOpen 面板不随点击外部收起，靠它收起）：未固定形态
+      const closeButton = await cdp.eval(`(() => {
+        const head = document.querySelector("#rightpane .rp-head");
+        const button = document.getElementById("rp-close");
+        return { exists: Boolean(button?.querySelector("svg")), last: head?.lastElementChild === button, label: button?.getAttribute("aria-label") || "" };
+      })()`);
+      await cdp.eval(`document.getElementById("rp-close").click()`);
+      const closedUnpinned = await waitFor(async () => await cdp.eval(`!document.getElementById("rightpane")`), 5000);
+      check("助手面板头部有关闭键，点击收起", closeButton.exists && closeButton.last && closeButton.label === "关闭" && closedUnpinned
+        && await cdp.eval(`document.getElementById("btn-right-pane-kernel/agent").getAttribute("aria-pressed") === "false"`), JSON.stringify(closeButton));
+      // 固定形态（此时 Esc 与点击外部都不收）：关闭键照样收起，让出正文宽度，且保留固定偏好——再开仍是固定态
+      await cdp.eval(`document.getElementById("btn-right-pane-kernel/agent").click()`);
+      const pinnedReady = await waitFor(async () => await cdp.eval(`document.getElementById("rp-pin")?.getAttribute("aria-pressed") === "false"`), 5000);
+      await cdp.eval(`document.getElementById("rp-pin").click()`);
+      const pinned = await waitFor(async () => await cdp.eval(`document.getElementById("rightpane")?.classList.contains("rp-pinned") && Boolean(document.getElementById("rp-close"))`), 5000);
+      await cdp.eval(`document.getElementById("rp-close").click()`);
+      const closedPinned = await waitFor(async () => await cdp.eval(`!document.getElementById("rightpane") && getComputedStyle(document.querySelector(".workarea")).getPropertyValue("--rp-reserve").trim() === "0px" && !document.querySelector(".workarea").hasAttribute("data-rp-side")`), 5000);
+      const pinPrefKept = await cdp.eval(`JSON.parse(localStorage.getItem("bn.rightPane") || "{}").pinned === true`);
+      await cdp.eval(`document.getElementById("btn-right-pane-kernel/agent").click()`);
+      const reopenedPinned = await waitFor(async () => await cdp.eval(`document.getElementById("rightpane")?.classList.contains("rp-pinned") === true`), 5000);
+      check("固定态关闭键收起面板并让出宽度，保留固定偏好", pinnedReady && pinned && closedPinned && pinPrefKept && reopenedPinned,
+        JSON.stringify({ pinnedReady, pinned, closedPinned, pinPrefKept, reopenedPinned }));
+      await cdp.eval(`document.getElementById("rp-pin").click(); document.getElementById("rp-close").click();`);
+      await waitFor(async () => await cdp.eval(`!document.getElementById("rightpane")`), 5000);
       check("UI 全程零页面异常", errors.length === 0, JSON.stringify([...new Set(errors)]).slice(0, 400));
     } finally {
       try { browser.kill(); } catch { /* 尽力而为 */ }

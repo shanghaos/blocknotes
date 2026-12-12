@@ -66,7 +66,7 @@ pub const STAGING_DIR: &str = ".bazaar-staging";
 pub const MARKER_FILE: &str = "blocknotes-market.json";
 /// 空间插件目录内的默认安装标记：首次挂载装好指定内置包后写入，之后不再自动补装。
 const DEFAULT_PLUGINS_MARKER: &str = ".blocknotes-default-plugins.json";
-const DEFAULT_PLUGIN_NAMES: [&str; 7] = ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent"];
+const DEFAULT_PLUGIN_NAMES: [&str; 8] = ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent", "knowledge-graph"];
 const REMOTE_TTL_MS: i64 = 6 * 3600 * 1000;
 const REMOTE_STALE_MS: i64 = 24 * 3600 * 1000;
 const REFRESH_RETRY_MS: i64 = 5 * 60 * 1000;
@@ -1703,10 +1703,10 @@ mod tests {
         fs::write(existing.join("custom.txt"), b"keep").unwrap();
 
         let installed = ensure_default_plugins(&root, &siyuan).unwrap();
-        assert_eq!(installed.len(), 6, "七默认减去已存在的 homepage（M4 加入 model-center、M5 加入 agent）");
+        assert_eq!(installed.len(), 7, "八默认减去已存在的 homepage（M4 加入 model-center、M5 加入 agent、知识图谱 §3.11）");
         assert_eq!(siyuan.get_installed("homepage").unwrap().manifest["version"], "9.9.9");
         assert!(existing.join("custom.txt").exists());
-        for name in ["Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent"] {
+        for name in ["Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent", "knowledge-graph"] {
             assert!(siyuan.get_installed(name).is_some());
             assert_eq!(read_json(siyuan.plugins_dir.join(name).join(MARKER_FILE)).unwrap()["catalog"], "builtin");
         }

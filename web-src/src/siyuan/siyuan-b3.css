@@ -40,6 +40,23 @@
 .dock__item.active { background: var(--accent-soft); color: var(--accent); }
 .dock__icon { width: 17px; height: 17px; fill: currentColor; }
 
+/* 插件图标拖动排序（SiyuanDockLayer useDockSort）：被拖的图标浮起跟手——卡面加软
+   阴影压住底下的图标；其余图标平移一格让位。让位过渡只在排序进行中挂载：松手那
+   一帧「顺序落定」与「位移清零」同帧提交，带着过渡会从让位处再滑一格。
+   touch-action: none——触屏按住图标即拖，手势不让给滚动。
+   user-select: none——图标是纯图标按钮；不关选择的话，按住它拖出自身盒子时浏览器
+   会把选区拉成跨节点的一段并残留，之后再按图标就被当成拖「已选内容」走原生拖放，
+   当场 pointercancel，之后每次拖动都失效。 */
+.sy-dock-item { touch-action: none; user-select: none; }
+.sy-dock-rail.is-sorting .dock__item { transition: transform var(--motion-fast) var(--ease-standard); }
+.sy-dock-rail .dock__item.is-dragging {
+  z-index: 3;
+  background: var(--card);
+  box-shadow: var(--shadow-soft);
+  color: var(--fg);
+  transition: none;
+}
+
 /* 插件自挂的同步状态角标（notehelper-dock-badge） */
 .dock__item .notehelper-dock-badge {
   position: absolute;
@@ -119,6 +136,8 @@
 }
 .b3-button--outline:hover { background: var(--accent-soft); color: var(--accent-deep); }
 .b3-button.sy-danger { background: var(--danger); border-color: var(--danger); }
+/* 按钮里的小图标（同步助手 dock 面板的「立即同步」）：不定尺寸的话 svg 会撑满按钮 */
+.b3-button__icon { width: 14px; height: 14px; fill: currentColor; vertical-align: -2px; }
 
 .b3-text-field,
 .b3-select {

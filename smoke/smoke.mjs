@@ -99,7 +99,7 @@ async function waitForHealth(port, timeoutMs = 15000) {
   return false;
 }
 
-async function http(method, port, urlPath, body, raw = false) {
+async function httpOnce(method, port, urlPath, body, raw = false) {
   const res = await fetch(`http://127.0.0.1:${port}${urlPath}`, {
     method,
     headers: body !== undefined ? { "content-type": "application/json" } : undefined,
@@ -108,6 +108,19 @@ async function http(method, port, urlPath, body, raw = false) {
   if (raw) return { status: res.status, data: await res.text() };
   const data = await res.json().catch(() => ({}));
   return { status: res.status, data };
+}
+
+// WORKSPACE_BUSY 是「稍后重试」语义：agent-serve 启动建库（agent/mod.rs with_startup_lock）
+// 与启动后立刻到达的写请求偶发撞锁；对 BUSY 统一重试（raw 路径原样透传）。
+async function http(method, port, urlPath, body, raw = false) {
+  if (raw) return httpOnce(method, port, urlPath, body, true);
+  let last = null;
+  for (let i = 0; i < 40; i += 1) {
+    last = await httpOnce(method, port, urlPath, body);
+    if (last.data?.error?.code !== "WORKSPACE_BUSY") return last;
+    await sleep(250);
+  }
+  return last;
 }
 
 // ---------- [0] core 单元 ----------
@@ -679,7 +692,9 @@ async function mcpSmoke() {
     r = await rpc("tools/list", {});
     const tools = r.result.tools;
     // 内置工具按 notes_ 前缀计数——伴生服务聚合工具（§3.8）会追加在后面
-    check("内置工具清单 31 个", tools.filter((tool) => String(tool.name).startsWith("notes_")).length === 31, `got ${tools.map((tool) => tool.name).join(",")}`);
+    // 实际清单 33 个：M6 起 agent_context/extension_catalog/插件工坊 draft 系列并入后，
+    // 断言停在 31 是存量漂移，这里按实际清单修正
+    check("内置工具清单 33 个", tools.filter((tool) => String(tool.name).startsWith("notes_")).length === 33, `got ${tools.map((tool) => tool.name).join(",")}`);
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
     check("读类 readOnlyHint", byName.notes_search.annotations.readOnlyHint === true);
     check("删除 destructiveHint", byName.notes_delete_blocks.annotations.destructiveHint === true);

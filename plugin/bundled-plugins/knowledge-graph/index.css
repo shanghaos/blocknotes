@@ -1,0 +1,406 @@
+/* knowledge-graph 插件样式（知识图谱插件 §3.5/§3.9）。
+   取色全部走宿主 theme.css 令牌，不写主题色值；.kg- 前缀避免与宿主冲突。 */
+
+.kg-host {
+  height: 100%;
+  min-height: 0;
+}
+
+.kg-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  color: var(--foreground);
+  font-size: var(--font-ui-size, 14px);
+}
+
+/* 工具栏：维度开关、搜索、动作 */
+.kg-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+
+.kg-toggles {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.kg-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 13px;
+}
+
+.kg-toggle input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.kg-toggle-mark {
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--muted-foreground);
+  border-radius: 4px;
+  display: inline-block;
+  position: relative;
+  background: var(--background);
+  flex: none;
+}
+
+.kg-toggle input:checked + .kg-toggle-mark {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.kg-toggle input:checked + .kg-toggle-mark::after {
+  content: "";
+  position: absolute;
+  left: 3.5px;
+  top: 0.5px;
+  width: 4px;
+  height: 7px;
+  border-right: 1.5px solid var(--primary-foreground, #fff);
+  border-bottom: 1.5px solid var(--primary-foreground, #fff);
+  transform: rotate(40deg);
+}
+
+.kg-toggle input:focus-visible + .kg-toggle-mark {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.kg-search {
+  position: relative;
+  margin-left: auto;
+}
+
+.kg-search-input {
+  width: 220px;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 8px);
+  padding: 4px 10px;
+  color: var(--foreground);
+  font-size: 13px;
+}
+
+.kg-search-input:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.kg-search-results {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 240px;
+  max-height: 280px;
+  overflow: auto;
+  background: var(--popover, var(--card));
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 8px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  z-index: 10;
+  padding: 4px;
+}
+
+.kg-search-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  color: var(--foreground);
+  cursor: pointer;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kg-search-item:hover {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+
+.kg-toolbar-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.kg-btn {
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  border-radius: var(--radius, 8px);
+  padding: 4px 10px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.kg-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--foreground) 6%, var(--background));
+}
+
+.kg-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.kg-root button:focus-visible,
+.kg-root input:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+/* 提示条：隐藏的未连接文档、unresolved、错误 */
+.kg-hints {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+
+.kg-hint {
+  background: none;
+  border: 0;
+  color: var(--muted-foreground);
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  font-size: 12.5px;
+}
+
+.kg-hint-static {
+  cursor: default;
+  text-decoration: none;
+}
+
+.kg-hint-error {
+  color: var(--destructive, var(--cinnabar));
+}
+
+/* 画布区 */
+.kg-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: var(--background);
+  overflow: hidden;
+}
+
+.kg-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+.kg-tooltip {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  background: var(--popover, var(--card));
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 8px);
+  padding: 4px 8px;
+  font-size: 12px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kg-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-foreground);
+}
+
+/* 详情条：选中节点、相邻文档、两篇文档间的块级引用 */
+.kg-detail {
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  padding: 10px 12px;
+  max-height: 42%;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kg-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.kg-detail-title {
+  font-weight: 600;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.kg-detail-counts {
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+}
+
+.kg-detail-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+
+.kg-badge {
+  font-size: 11px;
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-weight: 400;
+}
+
+.kg-neighbors-head {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  margin-bottom: 4px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.kg-neighbor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kg-neighbor-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kg-neighbor-doc {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  background: none;
+  border: 0;
+  color: var(--foreground);
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kg-neighbor-doc:hover {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+
+.kg-neighbor-weight {
+  background: none;
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+  border-radius: 999px;
+  font-size: 11.5px;
+  padding: 1px 8px;
+  cursor: pointer;
+  flex: none;
+}
+
+.kg-neighbor-weight:hover {
+  color: var(--foreground);
+}
+
+.kg-pair {
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
+}
+
+.kg-pair-close {
+  background: none;
+  border: 0;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  font-size: 14px;
+  padding: 0 4px;
+}
+
+.kg-pair-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kg-pair-item {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  background: none;
+  border: 0;
+  text-align: left;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--foreground);
+  font-size: 12.5px;
+  width: 100%;
+}
+
+.kg-pair-item:hover {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+
+.kg-pair-via {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.kg-pair-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.kg-pair-arrow {
+  flex: none;
+  color: var(--muted-foreground);
+}

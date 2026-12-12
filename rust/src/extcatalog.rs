@@ -8,7 +8,7 @@
 
 use serde_json::{json, Value};
 
-pub const CATALOG_VERSION: i64 = 1;
+pub const CATALOG_VERSION: i64 = 2;
 
 /// 贡献点（注册表）清单：id + ctx 路径 + 条目字段约定。与
 /// `web-src/src/plugins/registry.js` 的注册表逐一对应（运行时对照冒烟守边界）。
@@ -25,10 +25,11 @@ pub const CONTRIBUTIONS: &[(&str, &str, &str)] = &[
     ("agentContext", "ctx.agent.registerContext", "上下文贡献（M5 §3.8）：{ id, label, order, budgetChars, collect({ app, docId }) }"),
 ];
 
-/// 页面内应用事件名（ctx.events）——与 context.js 的 EVENT_NAMES 闭集一致（8 个）。
+/// 页面内应用事件名（ctx.events）——与 context.js 的 EVENT_NAMES 闭集一致（9 个）。
 pub const APP_EVENTS: &[&str] = &[
     "app:ready", "space:changed", "doc:open", "doc:close",
     "doc:changed", "doc:saved", "selection:changed", "plugins:changed",
+    "vault:changed",
 ];
 
 /// 能力词表（原生插件设计 §3.3；声明式展示，不强制）。
@@ -53,6 +54,7 @@ pub const REST_FAMILIES: &[(&str, &str)] = &[
     ("notebooks", "/api/notebooks：笔记本 CRUD"),
     ("docs", "/api/docs 与 /api/docs/:id（tree/blocks/history/whiteboard/database 等子段）：文档与块读写，写操作带 expectedVersion 乐观锁"),
     ("search", "/api/search：全文检索（q/type/notebookId/limit）"),
+    ("graph", "/api/graph：链接图谱（focus/depth/direction/notebook/maxNodes）——图谱、反链、助手共用的链接事实（知识图谱插件 §3.2）"),
     ("llm", "/api/llm/models|providers|chat|embed|complete|test|discover：模型中心与网关（密钥只存内核；chat 走归一 SSE）"),
     ("seams", "/api/seams 与 /api/seams/:seam：能力缝状态与覆盖"),
     ("hooks", "/api/hooks（GET 状态/审计）与 /api/hooks/evaluate：决断钩子"),

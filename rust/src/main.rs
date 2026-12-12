@@ -6,6 +6,7 @@ mod services;
 mod database;
 mod error;
 mod extcatalog;
+mod graph;
 mod hooks;
 mod icons;
 mod llm;

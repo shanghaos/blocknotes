@@ -7,7 +7,7 @@
 // 品牌印记是一枚朱文方印，呼应全站「松烟墨 · 朱批」主题。此文件只管结构与状态，
 // 主题相关的颜色一律走 theme.css 令牌，见 ./agent.css。
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   BookOpen,
@@ -25,12 +25,33 @@ import { api } from "../api.js";
 import { useI18n } from "../i18n.js";
 import { MarkdownPreview } from "../MarkdownPreview.jsx";
 import { markdownToBlocks } from "../../../core.mjs";
-import { agentContextRegistry } from "../plugins/registry.js";
+import { agentContextRegistry, settingsPagesRegistry } from "../plugins/registry.js";
 import { agentClient, subscribeEvents } from "./client.js";
+import { Button } from "../components/ui/button.jsx";
+import { Checkbox } from "../components/ui/checkbox.jsx";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select.jsx";
+import { Textarea } from "../components/ui/textarea.jsx";
 import "./agent.css";
 
 const MODES = [["ask", "每次确认"], ["acceptEdits", "接受编辑"], ["auto", "自动"]];
 const CONTEXT_BUDGET = 24000;
+// 模型中心是原生插件：设置页经 ctx.ui.registerSettingsPage 登记，页签 id 是 plugin-page:<id>
+// （plugin:<key> 是思源方言插件 dock 的页签，对不上）
+const MODEL_CENTER_PLUGIN = "model-center";
+const MODEL_CENTER_TAB = `plugin-page:${MODEL_CENTER_PLUGIN}`;
+// 输入框高度按「行」记忆（与字号无关，跨会话保留）：顶缘把手拖拽 / 上下方向键按整行增减
+const INPUT_ROWS_KEY = "bn.agent.inputRows";
+const INPUT_ROWS_DEFAULT = 2;
+const INPUT_ROWS_MIN = 1;
+const INPUT_ROWS_MAX = 24;
+const clampInputRows = (value) => Math.min(INPUT_ROWS_MAX, Math.max(INPUT_ROWS_MIN, Math.round(value)));
+const readInputRows = () => {
+  try {
+    const raw = localStorage.getItem(INPUT_ROWS_KEY);
+    const value = Number(raw);
+    return raw && Number.isFinite(value) ? clampInputRows(value) : INPUT_ROWS_DEFAULT;
+  } catch { return INPUT_ROWS_DEFAULT; }
+};
 const WELCOME_SUGGESTIONS = [
   ["请总结当前文档的要点", "总结当前文档"],
   ["请解释我选中的文字", "解释选中的文字"],
@@ -160,9 +181,13 @@ export function ChatPane({ app, docId }) {
   const [model, setModel] = useState("default");
   const [referenceDoc, setReferenceDoc] = useState(true);
   const [error, setError] = useState("");
+  const [inputRows, setInputRows] = useState(readInputRows);
+  const [rowDragging, setRowDragging] = useState(false);
   const streamRef = useRef("");
   const inputRef = useRef(null);
   const messagesRef = useRef(null);
+  const rowDragRef = useRef(null);
+  const scrollPinRef = useRef(null);
 
   // 发现：seams.agent → 提供方 /agent/info（核对协议版本）
   const base = seam && seam.provider && seam.provider !== "builtin" && seam.provider !== "" ? `/api/plugins/${encodeURIComponent(seam.provider)}/api` : "";
@@ -301,15 +326,28 @@ export function ChatPane({ app, docId }) {
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages, streaming, approvals]);
 
-  // textarea 随内容长高（上限由 CSS 的 max-height 兜住）；空输入保持单行基线，
-  // 避免长 placeholder 换行把输入框撑高。
+  // 输入框高度：跨会话记忆；拖动期间全局给 ns 光标并禁选中（同右栏宽度拖拽）
   useEffect(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    if (!input) { el.style.height = ""; return; }
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
-  }, [input]);
+    try { localStorage.setItem(INPUT_ROWS_KEY, String(inputRows)); } catch { /* 隐私模式下忽略持久化失败 */ }
+  }, [inputRows]);
+  useEffect(() => {
+    if (!rowDragging) return;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = "ns-resize";
+    document.body.style.userSelect = "none";
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+    };
+  }, [rowDragging]);
+  // 输入框变高/变矮时消息区随之伸缩：原先贴底的保持贴底，否则保持到末尾的距离（不把读旧消息的人拽到底）
+  useLayoutEffect(() => {
+    const el = messagesRef.current;
+    const distance = scrollPinRef.current;
+    scrollPinRef.current = null;
+    if (el && distance !== null) el.scrollTop = el.scrollHeight - el.clientHeight - distance;
+  }, [inputRows]);
 
   // 上下文收集（§3.8）：并行跑全部贡献者，按 order 分配预算，总量 24k
   const collectContext = async () => {
@@ -371,6 +409,44 @@ export function ChatPane({ app, docId }) {
     inputRef.current?.focus();
   };
 
+  // 模型中心插件被停用时它的设置页不在：退到插件管理去启用，免得落进一个没有页签的空设置
+  const openModelCenter = () => {
+    const registered = settingsPagesRegistry.all().some((page) => page.id === MODEL_CENTER_PLUGIN);
+    app?.openSettings?.(registered ? MODEL_CENTER_TAB : "plugins");
+  };
+
+  // 改输入框行数前记下消息区到末尾的距离，供上方 useLayoutEffect 在伸缩后原位保持
+  const beforeResizeInput = () => {
+    const el = messagesRef.current;
+    if (el) scrollPinRef.current = el.scrollHeight - el.scrollTop - el.clientHeight;
+  };
+  const onRowDragDown = (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const lineHeight = parseFloat(getComputedStyle(inputRef.current).lineHeight) || 21;
+    rowDragRef.current = { y: e.clientY, rows: inputRows, lineHeight };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setRowDragging(true);
+  };
+  const onRowDragMove = (e) => {
+    const start = rowDragRef.current;
+    if (!start) return;
+    beforeResizeInput();
+    setInputRows(clampInputRows(start.rows + (start.y - e.clientY) / start.lineHeight)); // 往上拖变高
+  };
+  const onRowDragUp = (e) => {
+    if (!rowDragRef.current) return;
+    rowDragRef.current = null;
+    setRowDragging(false);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+  };
+  const onRowDragKeyDown = (e) => {
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    beforeResizeInput();
+    setInputRows((value) => clampInputRows(value + (e.key === "ArrowUp" ? 1 : -1)));
+  };
+
   if (seam === undefined) {
     return (
       <div className="agent-pane agent-empty">
@@ -408,41 +484,31 @@ export function ChatPane({ app, docId }) {
         <StatusDot running={running} t={t} />
       </header>
 
-      {/* 会话行：首个 .agent-toolbar 的 select 必须是会话选择器（块菜单/冒烟据此定位） */}
+      {/* 会话行:控件已 shadcn 化,冒烟按 data-slot 驱动(首个 [data-slot="select-trigger"] 是会话选择) */}
       <div className="agent-toolbar agent-sessionbar">
-        <select className="cfg-input" value={sessionId} onChange={(e) => setSessionId(e.target.value)} aria-label={t("会话")}>
-          {sessions.map((session) => (
-            <option key={session.id} value={session.id}>{session.title || session.id}</option>
-          ))}
-        </select>
-        <button type="button" className="bn-btn agent-new" onClick={newSession} title={t("新会话")} aria-label={t("新会话")}>
+        <Select
+          value={sessionId}
+          onValueChange={setSessionId}
+          items={Object.fromEntries(sessions.map((session) => [session.id, session.title || session.id]))}
+        >
+          <SelectTrigger className="cfg-select" size="sm" aria-label={t("会话")}>
+            <SelectValue placeholder={t("会话")} />
+          </SelectTrigger>
+          <SelectContent>
+            {sessions.map((session) => (
+              <SelectItem key={session.id} value={session.id}>{session.title || session.id}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Button type="button" variant="outline" size="sm" className="agent-new" onClick={newSession} title={t("新会话")} aria-label={t("新会话")}>
           <Plus size={15} aria-hidden="true" /><span>{t("新会话")}</span>
-        </button>
-      </div>
-
-      {/* 设置行：模式 / 模型 / 引用当前文档 */}
-      <div className="agent-toolbar agent-settingsbar">
-        <select className="cfg-input" value={mode} onChange={(e) => setMode(e.target.value)} aria-label={t("权限模式")}>
-          {MODES.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
-        </select>
-        <select className="cfg-input" value={model} onChange={(e) => setModel(e.target.value)} aria-label={t("模型")}>
-          <option value="default">{t("默认模型")}</option>
-          {(models?.models || []).map((entry) => (
-            <option key={`${entry.provider}/${entry.id}`} value={`${entry.provider}/${entry.id}`}>{entry.label || entry.provider} · {entry.id}</option>
-          ))}
-        </select>
-        {docId ? (
-          <label className="agent-ref-toggle">
-            <input type="checkbox" checked={referenceDoc} onChange={(e) => setReferenceDoc(e.target.checked)} />
-            <BookOpen size={13} aria-hidden="true" />{t("引用当前文档")}
-          </label>
-        ) : null}
+        </Button>
       </div>
 
       {noModel && (
         <div className="agent-hint">
           <span>{t("还没有配置模型。到「模型中心」添加提供方与密钥，并设置默认对话模型。")}</span>
-          <button type="button" className="bn-btn" onClick={() => app?.openSettings?.("plugin:model-center")}>{t("打开模型中心")}</button>
+          <button type="button" className="bn-btn" onClick={openModelCenter}>{t("打开模型中心")}</button>
         </div>
       )}
 
@@ -488,9 +554,32 @@ export function ChatPane({ app, docId }) {
         {error ? <div className="agent-error" role="alert">{error}</div> : null}
       </div>
 
-      <div className="agent-input">
-        <textarea
+      {/* 输入区：磨砂圆角外壳（对齐 buddy ComposerShell）——顶缘高度把手 + 无边框 textarea 在上，
+          底部工具行放下：左侧模式/模型/引用文档，右侧圆形发送键。
+          容器类 .agent-input 与内部 textarea 是块菜单预填与冒烟脚本的定位约定，勿改。 */}
+      <div className={`agent-input${rowDragging ? " is-row-dragging" : ""}`}>
+        {/* 高度把手：整条顶缘是拖拽热区；可聚焦 separator，上下方向键按行增减，双击恢复默认 */}
+        <div
+          className="agent-input-grip"
+          data-slot="agent-input-grip"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label={t("调整输入框高度")}
+          aria-valuemin={INPUT_ROWS_MIN}
+          aria-valuemax={INPUT_ROWS_MAX}
+          aria-valuenow={inputRows}
+          title={t("拖动调整高度，双击恢复默认")}
+          tabIndex={0}
+          onPointerDown={onRowDragDown}
+          onPointerMove={onRowDragMove}
+          onPointerUp={onRowDragUp}
+          onPointerCancel={onRowDragUp}
+          onDoubleClick={() => { beforeResizeInput(); setInputRows(INPUT_ROWS_DEFAULT); }}
+          onKeyDown={onRowDragKeyDown}
+        />
+        <Textarea
           ref={inputRef}
+          rows={inputRows}
           value={input}
           placeholder={t("问点什么…")}
           aria-label={t("问点什么…（Enter 发送，Shift+Enter 换行）")}
@@ -503,13 +592,49 @@ export function ChatPane({ app, docId }) {
             }
           }}
         />
-        {running
-          ? <button type="button" className="bn-btn danger agent-send" onClick={stop} title={t("停止")} aria-label={t("停止")}>
-              <Square size={14} aria-hidden="true" /><span>{t("停止")}</span>
-            </button>
-          : <button type="button" className="bn-btn primary agent-send" disabled={!input.trim()} onClick={send} title={t("发送")}>
-              <ArrowUp size={16} aria-hidden="true" /><span>{t("发送")}</span>
-            </button>}
+        <div className="agent-composer-bar">
+          <div className="agent-composer-controls">
+            <Select value={mode} onValueChange={setMode} items={Object.fromEntries(MODES.map(([value, label]) => [value, t(label)]))}>
+              <SelectTrigger className="cfg-select" size="sm" aria-label={t("权限模式")}>
+                <SelectValue placeholder={t("权限模式")} />
+              </SelectTrigger>
+              <SelectContent>
+                {MODES.map(([value, label]) => <SelectItem key={value} value={value}>{t(label)}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select
+              value={model}
+              onValueChange={setModel}
+              items={Object.fromEntries([
+                ["default", t("默认模型")],
+                ...(models?.models || []).map((entry) => [`${entry.provider}/${entry.id}`, `${entry.label || entry.provider} · ${entry.id}`]),
+              ])}
+            >
+              <SelectTrigger className="cfg-select" size="sm" aria-label={t("模型")}>
+                <SelectValue placeholder={t("模型")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="default">{t("默认模型")}</SelectItem>
+                {(models?.models || []).map((entry) => (
+                  <SelectItem key={`${entry.provider}/${entry.id}`} value={`${entry.provider}/${entry.id}`}>{entry.label || entry.provider} · {entry.id}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {docId ? (
+              <label className="agent-ref-toggle">
+                <Checkbox checked={referenceDoc} onCheckedChange={(checked) => setReferenceDoc(checked)} aria-label={t("引用当前文档")} />
+                <BookOpen size={13} aria-hidden="true" />{t("引用当前文档")}
+              </label>
+            ) : null}
+          </div>
+          {running
+            ? <Button type="button" variant="destructive" size="icon" className="agent-send" data-slot="agent-stop" onClick={stop} title={t("停止")} aria-label={t("停止")}>
+                <Square size={14} aria-hidden="true" />
+              </Button>
+            : <Button type="button" size="icon" className="agent-send" data-slot="agent-send" disabled={!input.trim()} onClick={send} title={t("发送")} aria-label={t("发送")}>
+                <ArrowUp size={16} aria-hidden="true" />
+              </Button>}
+        </div>
       </div>
     </div>
   );

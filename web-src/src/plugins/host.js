@@ -97,6 +97,7 @@ class PluginHost {
     this.keyHandler = null;
     this.app = null;        // AppController（attachApp 注入；事件与命令执行用）
     this.pluginUndos = new Map(); // owner -> 撤销函数[]（docks/topbar/commands/settingsPages）
+    this.dockOwners = new Map();  // dock key -> 插件名：收失效插件页签时判归属（见 closeStalePluginTabs）
   }
 
   subscribe = (cb) => {
@@ -169,6 +170,8 @@ class PluginHost {
         editor.render();
       }
       if (this.docks.length) this.activeDock = null; // 不自动展开，等用户点
+      // 启停与空间切换的重载走到这里：清单已换新，开着但插件已不在的页签收掉
+      this.closeStalePluginTabs();
     })();
     this.loadPromise = run;
     try {
@@ -322,14 +325,19 @@ class PluginHost {
       pluginName: plugin.name,
       icon: options.config?.icon || options.icon || "",
       title: options.config?.title || options.title || options.type,
-      // open:"tab" = 页签形态：dock 点击开主区插件页签（openPluginTab），
-      // 面板挂 doc-area；缺省仍为 settings 形态（设置对话框插件面板）
-      open: options?.open === "tab" ? "tab" : "settings",
+      // 形态只有两种：tab = dock 点击开主区插件页签（openPluginTab），面板挂 doc-area；
+      // settings = 设置对话框里的插件配置页。思源方言的 addDock 面板在思源里本就是
+      // 可停靠成页签的面板，缺省按页签；原生方言的缺省值（settings）由
+      // registerNativeDock 定好再传进来，这里只认显式的 settings
+      open: options.open === "settings" ? "settings" : "tab",
+      // siyuan = 思源方言 addDock 的面板（按窄栏面板设计，页签形态下收成一栏）；native = 原生方言
+      source: options.native ? "native" : "siyuan",
       init: options.init,
       destroy: options.destroy,
       element: null,
       inited: false,
     }, plugin.name);
+    this.dockOwners.set(key, plugin.name);
     this.trackUndo(plugin.name, undo);
     this.emit();
     return this.docks.find((d) => d.key === key) || null;
@@ -344,7 +352,9 @@ class PluginHost {
       type: options?.type || options?.id,
       icon: options?.icon,
       title: options?.title,
-      open: options?.open,
+      // 原生方言缺省是 settings 形态；声明 open:"tab" 才开主区页签
+      open: options?.open === "tab" ? "tab" : "settings",
+      native: true,
       init: mount ? ({ element }) => mount(element) : undefined,
       destroy: unmount ? () => unmount() : undefined,
     });
@@ -359,7 +369,28 @@ class PluginHost {
     try { dock.destroy?.({ element: dock.element }); } catch { /* 尽力而为 */ }
     dock.element?.remove();
     dock.__undo?.();
+    // 面板没了，它开着的主区页签一并收掉
+    this.closePluginTab(key);
     this.emit();
+  }
+
+  // 页签形态的 dock 随插件停用/卸载（或切到没装它的空间）消失后，收掉它开着的主区
+  // 页签。按「插件还在不在已加载清单里」判，而不是看 dock 有没有重新登记：思源插件
+  // 的 onload 不被 loadAll 等待，addDock 可能晚于重载收尾才调到，那种页签要留着。
+  // dockOwners 记着每个页签属于谁，重载时不清。
+  closeStalePluginTabs() {
+    const app = this.app || (typeof window !== "undefined" ? window.__bnApp : null);
+    for (const tab of [...(app?.pluginTabs || [])]) {
+      if (this.docks.some((d) => d.key === tab.key)) continue;
+      const owner = this.dockOwners.get(tab.key);
+      if (owner && this.petals.some((p) => p.name === owner)) continue;
+      app.closePluginTab(tab.key);
+    }
+  }
+
+  closePluginTab(key) {
+    const app = this.app || (typeof window !== "undefined" ? window.__bnApp : null);
+    if (app?.pluginTabs?.some((tab) => tab.key === key)) app.closePluginTab(key);
   }
 
   // 首次展开时创建并挂载 dock 内容（element 必须已在文档中，插件会绑事件）
@@ -368,6 +399,7 @@ class PluginHost {
     const el = document.createElement("div");
     el.className = "sy-dock-content";
     el.dataset.key = dock.key;
+    el.dataset.source = dock.source;
     dock.element = el;
     dock.inited = true;
     (this.panelHost || document.body).appendChild(el);
@@ -405,9 +437,10 @@ class PluginHost {
   attachPanelHost(el) {
     this.panelHost = el;
     if (!el) return;
-    // 容器就绪后，把已 init 的 dock 内容搬进容器（正常时序下 dock 尚未 init，此为兜底）
+    // 容器就绪后，把已 init 的 settings 形态 dock 内容搬进容器（正常时序下 dock 尚未
+    // init，此为兜底）。页签形态的面板归主区页签，不能顺手搬走
     for (const dock of this.docks) {
-      if (dock.inited && dock.element && dock.element.parentElement !== el) el.appendChild(dock.element);
+      if (dock.open !== "tab" && dock.inited && dock.element && dock.element.parentElement !== el) el.appendChild(dock.element);
     }
   }
 
@@ -424,6 +457,11 @@ class PluginHost {
     if (!dock || !container) return null;
     if (!dock.inited) this.ensureDockMounted(dock);
     if (dock.element && dock.element.parentElement !== container) container.appendChild(dock.element);
+    // 几个插件页签可以同时开着，面板都留在这个容器里（切走不卸载，切回状态还在）：
+    // 只亮当前激活的那个，否则它们会上下叠在同一个滚动区里
+    for (const item of this.docks) {
+      if (item.element && item.element.parentElement === container) item.element.hidden = item.key !== key;
+    }
     return dock;
   }
 

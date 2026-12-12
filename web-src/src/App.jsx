@@ -741,13 +741,17 @@ export function App() {
           {!isMobile && <DocListSplitter app={app} />}
         </div>
         <main className="main">
-          <Crumbs
-            app={app}
-            rightPaneTab={rightPaneTab}
-            rightPaneOpen={rightPaneOpen}
-            onSelectRightPane={selectRightPane}
-          />
-          <div className="workarea" onPointerDown={() => app.setActivePane("main")}>
+          {/* 面包屑行（文档路径 + 右栏工具）只属于文档视图：设置页签视图下不渲染，
+              设置面板直接顶到页签条下方（纸面顶缘由 .is-settings-view 自己留缝收圆） */}
+          {app.view !== "settings" && (
+            <Crumbs
+              app={app}
+              rightPaneTab={rightPaneTab}
+              rightPaneOpen={rightPaneOpen}
+              onSelectRightPane={selectRightPane}
+            />
+          )}
+          <div className="workarea" data-view={app.view} onPointerDown={() => app.setActivePane("main")}>
            <SplitWorkspace app={app} enabled={app.splitView && app.currentDoc?.kind === "doc" && app.view === "doc" && !kindEntry?.editorHidden}>
             <div className={`doc-area${kindEntry?.areaClass ? ` ${kindEntry.areaClass}` : ""}${app.editorWidthMode === "full" ? " is-full-width" : ""}${app.view === "plugin" ? " is-plugin-view" : ""}${app.view === "folder" ? " is-folder-view" : ""}${app.view === "settings" ? " is-settings-view" : ""}`}>
               {app.pluginTab && <PluginTabView app={app} />}

@@ -11,7 +11,7 @@ import { motion, useIsPresent } from "motion/react";
 import { api, fmtTime, toast, UI_FONT_PRESETS, UI_FONT_SIZES, vaultChangePassword, vaultLock, vaultStatus } from "./api.js";
 import { vaultDialog } from "./vault-dialog.jsx";
 import { IconGlyph } from "./doc-icon.jsx";
-import { SlotIcon, setUiIconPack, uiIconValue, useUiIcons } from "./ui-icons.jsx";
+import { SlotIcon, setUiIconPack, slotForEmoji, uiIconValue, useUiIcons } from "./ui-icons.jsx";
 import { siyuanHost } from "./plugins/host.js";
 import { pluginRegistry } from "./plugins/registry.js";
 import { SpacesTab } from "./spaces.jsx";
@@ -41,6 +41,13 @@ const BASE_TABS = [
 const pluginTabId = (key) => `plugin:${key}`;
 const settingsPagePrefix = "plugin-page:";
 const settingsPageTabId = (id) => `${settingsPagePrefix}${id}`;
+// 原生插件设置页的导航图标：插件自带图标优先，缺省回落 plugins 槽位。
+// 但自带图标若是可借用槽位的内置默认 Emoji（模型中心的 🧠），视同该槽位——
+// 选了图标包就跟随图标包，与左导航其它页签同风格；未选包时仍是插件自己的 Emoji。
+const settingsPageIcon = (page, uiSnap) => {
+  const slot = slotForEmoji(page.icon);
+  return (slot && uiSnap.resolved[slot]) || page.icon || "";
+};
 const ACCENT_PRESETS = [
   { name: "朱砂", value: "#b7442e" },
   { name: "青瓷", value: "#3e6b5f" },
@@ -100,7 +107,8 @@ export function SettingsSurface({ app, leading = null }) {
   const tab = app.settingsTab || "appearance";
   const tabs = [
     ...BASE_TABS,
-    // open:"tab" 的插件 dock 走主区插件页签（如「首页」），不在设置对话框出配置页
+    // 页签形态的插件 dock（思源方言的 addDock 面板、原生方言声明 open:"tab" 的）走主区
+    // 插件页签（如「首页」），不在设置对话框出配置页
     ...siyuanHost.docks.filter((dock) => dock.open !== "tab").map((dock) => ({
       id: pluginTabId(dock.key),
       label: dock.title,
@@ -111,11 +119,14 @@ export function SettingsSurface({ app, leading = null }) {
       id: settingsPageTabId(page.id),
       label: page.label,
       slot: "plugins",
-      icon: page.icon || "", // 插件自带图标优先，缺省回落 plugins 槽位
+      icon: settingsPageIcon(page, uiSnap), // 插件自带图标优先；取自可借用槽位默认 Emoji 的随图标包
     })),
   ];
   const activeTab = tabs.find((item) => item.id === tab) || BASE_TABS[0];
   const pluginKey = tab.startsWith("plugin:") ? tab.slice("plugin:".length) : null;
+  // 页签形态的 dock 归主区，设置里不接管它的面板（挂进来会把它从页签里搬走）
+  const pluginDock = pluginKey
+    ? siyuanHost.docks.find((dock) => dock.key === pluginKey && dock.open !== "tab") : null;
   const settingsPageId = tab.startsWith(settingsPagePrefix) ? tab.slice(settingsPagePrefix.length) : null;
   const settingsPage = settingsPageId
     ? pluginRegistry.settingsPages.all().find((page) => page.id === settingsPageId) : null;
@@ -160,7 +171,7 @@ export function SettingsSurface({ app, leading = null }) {
           {tab === "vault" && <VaultTab app={app} />}
           {tab === "sync" && <SyncTab />}
           {tab === "about" && <AboutTab app={app} />}
-          {pluginKey && <PluginDockPanel dockKey={pluginKey} />}
+          {pluginDock && <PluginDockPanel dockKey={pluginDock.key} />}
           {settingsPage && <SettingsPagePanel page={settingsPage} />}
         </div>
       </div>

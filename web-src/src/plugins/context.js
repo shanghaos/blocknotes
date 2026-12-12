@@ -21,6 +21,7 @@ const KERNEL_KINDS = new Set(["doc", "folder", "whiteboard", "database"]);
 const EVENT_NAMES = new Set([
   "app:ready", "space:changed", "doc:open", "doc:close",
   "doc:changed", "doc:saved", "selection:changed", "plugins:changed",
+  "vault:changed",
 ]);
 
 /// ctx 一级命名空间（M6 §3.10）：与下方 createPluginContext 构造的 ctx 同文件
@@ -125,6 +126,7 @@ export function createPluginContext({ host, entry }) {
       // 顶栏按钮：{ id, title, icon, onClick }
       registerTopbar: (options) => host.registerTopBarButton(name, options),
       // 设置页：{ id, label, icon, mount(el), unmount(el) }
+      // icon 若取界面图标槽位的内置默认 Emoji（如模型中心的 🧠），设置导航会让它跟随用户的图标包
       registerSettingsPage: (page) => {
         const undo = settingsPagesRegistry.register({
           id: page?.id || `${name}-page`,

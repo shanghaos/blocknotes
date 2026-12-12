@@ -372,6 +372,8 @@ export class AppController {
     const result = await vaultDialog({ mode: status.configured ? "unlock" : "setup", anchor });
     if (!result) return false;
     this.emit();
+    // 解锁态翻转影响全库读到的正文（锁定文档是占位块），插件需立即重拉
+    this.emitEvent("vault:changed", { unlocked: true });
     return true;
   }
 
@@ -416,6 +418,7 @@ export class AppController {
     try {
       await vaultLock();
       this.emit();
+      this.emitEvent("vault:changed", { unlocked: false });
       toast(t("保险库已锁定"));
     } catch (e) { toast(e.message, "error"); }
   }
@@ -530,7 +533,7 @@ export class AppController {
 
   // ---------- 应用事件总线 ----------
   // 事件名（设计 §3.3）：app:ready / space:changed / doc:open / doc:close /
-  // doc:changed / doc:saved / selection:changed / plugins:changed。
+  // doc:changed / doc:saved / selection:changed / plugins:changed / vault:changed。
   // 监听器收到 { detail }，异常只记日志不外溢。
 
   on(event, fn) {
