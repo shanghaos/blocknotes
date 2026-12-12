@@ -231,6 +231,9 @@ try {
     const preset = ["${docA.id}", "${docB.id}", "${docC.id}"];
     window.__bnApp.tabs.filter((t) => !preset.includes(t.docId)).forEach((t) => window.__bnApp.closeTab(t.docId));
   })()`);
+  // closeTab 异步收尾：等非预设页签真的收掉再往下开页签，否则 S1 的页签数断言会被残留欢迎页签偶发干扰
+  await waitFor(async () => await cdp.eval(
+    `window.__bnApp.tabs.every((t) => ["${docA.id}", "${docB.id}", "${docC.id}"].includes(t.docId))`), 10000);
   for (const id of [docA.id, docB.id, docC.id]) {
     await openDoc(id);
     await waitFor(async () => await cdp.eval(`window.__bnApp.currentDocId === "${id}"`), 15000);
@@ -310,6 +313,23 @@ try {
   // ---------- S8 插件页签右键仅「关闭」 ----------
   await cdp.eval(`window.__bnApp.openPluginTab("testpluginhome", "首页")`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('#tabs .tab[data-plugin-tab="testpluginhome"]'))`), 10000);
+  // 插件页签视图同设置视图（S9）：不渲染面包屑行，纸面自留 4px 缝并收顶角
+  // （上边距带过渡：等计算值落定再采样；切回文档后恢复由 S9 前置覆盖）
+  await waitFor(async () => await cdp.eval(
+    `window.__bnApp.view === "plugin" && getComputedStyle(document.querySelector(".doc-area")).marginTop === "4px"`), 5000);
+  const pluginCrumbs = await cdp.eval(`(() => {
+    const style = getComputedStyle(document.querySelector(".doc-area"));
+    return {
+      crumbs: Boolean(document.getElementById("crumbs")),
+      rpToolbar: Boolean(document.querySelector(".rp-toolbar")),
+      dataView: document.querySelector(".workarea")?.dataset.view ?? null,
+      marginTop: style.marginTop,
+      topRadius: style.borderTopLeftRadius,
+    };
+  })()`);
+  check("S8 插件页签视图不渲染面包屑行，面板自留 4px 缝并收顶角",
+    !pluginCrumbs.crumbs && !pluginCrumbs.rpToolbar && pluginCrumbs.dataView === "plugin"
+    && pluginCrumbs.marginTop === "4px" && pluginCrumbs.topRadius === "12px", JSON.stringify(pluginCrumbs));
   await cdp.eval(`(() => {
     const el = document.querySelector('#tabs .tab[data-plugin-tab="testpluginhome"]');
     el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 60, clientY: 40 }));

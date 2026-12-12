@@ -302,6 +302,9 @@ try {
   check("S2 面板收成一栏（不铺满主区）", notePanel?.width > 300 && notePanel.width <= 680, String(notePanel?.width));
   const syncIcon = await cdp.eval(`(() => { const el = document.querySelector(${JSON.stringify(`${tabPanel(NOTE_KEY)} #dockQuickSync .b3-button__icon`)}); return el ? Math.round(el.getBoundingClientRect().width) : -1; })()`);
   check("S2 「立即同步」按钮的图标是常规尺寸", syncIcon > 0 && syncIcon <= 16, String(syncIcon));
+  // 插件页签视图不渲染面包屑行（文档路径与右栏工具只属于文档视图）；几何断言在
+  // smoke_tab_menu S8，这里只验渲染层
+  check("S2 插件页签视图不渲染面包屑行", await cdp.eval(`window.__bnApp.view === "plugin" && !document.getElementById("crumbs") && !document.querySelector(".rp-toolbar")`));
 
   // ---------- S3 设置导航：不再列这些面板，也不会把面板从页签里搬走 ----------
   await cdp.eval(`document.getElementById("btn-settings").click()`);

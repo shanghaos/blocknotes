@@ -517,7 +517,7 @@ textarea:focus-visible, [tabindex]:focus-visible {
 
 /* 插件页签视图（dock open:"tab"，如「首页」）：独占 doc-area；
    文档内容兄弟节点（标题行/编辑器/白板/Markdown 等）整体隐藏但保持挂载，
-   切回文档页签即恢复（编辑器与白板状态不丢） */
+   切回文档页签即恢复（编辑器与白板状态不丢）；不渲染面包屑行（App.jsx） */
 .doc-area.is-plugin-view > :not(.plugin-tab-view) { display: none !important; }
 .plugin-tab-view {
   flex: 1; min-height: 0; overflow-y: auto;
@@ -533,8 +533,10 @@ textarea:focus-visible, [tabindex]:focus-visible {
 /* 设置页签视图（设置对话框「在页签中打开」）：设置面板独占 doc-area，
    文档内容兄弟节点整体隐藏但保持挂载，切回文档/插件页签即恢复 */
 .doc-area.is-settings-view > :not(.settings-surface) { display: none !important; }
-/* 设置视图不渲染面包屑行（App.jsx：文档路径与右栏工具都与设置无关），白纸顶缘改由设置面板承担：
-   上留 4px 缝、顶角收圆，与面包屑行在位时的纸面轮廓一致（缝宽/圆弧与 .crumbs 同值） */
+/* 设置/插件页签视图不渲染面包屑行（App.jsx：文档路径与右栏工具只属于文档视图），
+   白纸顶缘改由 doc-area 自己承担：上留 4px 缝、顶角收圆，
+   与面包屑行在位时的纸面轮廓一致（缝宽/圆弧与 .crumbs 同值） */
+.doc-area.is-plugin-view,
 .doc-area.is-settings-view {
   margin-top: 4px;
   border-top-left-radius: var(--radius); border-top-right-radius: var(--radius);
@@ -731,8 +733,9 @@ textarea:focus-visible, [tabindex]:focus-visible {
 }
 .rightpane[data-side="left"] .rp-scroll-tools { right: auto; left: -34px; }
 @media (min-width: 641px) {
-  /* 设置视图没有面包屑行，workarea 顶就是纸面顶：固定态右栏不再上移一个面包屑高度，
-     与设置面板同留 4px 缝（两端仍与左侧栏齐平） */
+  /* 设置/插件页签视图没有面包屑行，workarea 顶就是纸面顶：固定态右栏不再上移一个
+     面包屑高度，与面板同留 4px 缝（两端仍与左侧栏齐平） */
+  .workarea[data-view="plugin"] .rightpane.rp-open.rp-pinned,
   .workarea[data-view="settings"] .rightpane.rp-open.rp-pinned { top: 4px; }
   .rightpane[data-tab="outline"][data-kind="doc"]:not([data-collapsed="true"]) { right: 42px; }
   .rightpane[data-tab="outline"][data-kind="doc"][data-side="left"]:not([data-collapsed="true"]) { left: 42px; right: auto; }

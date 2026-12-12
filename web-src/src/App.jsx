@@ -741,9 +741,9 @@ export function App() {
           {!isMobile && <DocListSplitter app={app} />}
         </div>
         <main className="main">
-          {/* 面包屑行（文档路径 + 右栏工具）只属于文档视图：设置页签视图下不渲染，
-              设置面板直接顶到页签条下方（纸面顶缘由 .is-settings-view 自己留缝收圆） */}
-          {app.view !== "settings" && (
+          {/* 面包屑行（文档路径 + 右栏工具）只属于文档视图：设置/插件页签视图下不渲染，
+              面板直接顶到页签条下方（纸面顶缘由 .is-settings-view/.is-plugin-view 自己留缝收圆） */}
+          {app.view !== "settings" && app.view !== "plugin" && (
             <Crumbs
               app={app}
               rightPaneTab={rightPaneTab}
