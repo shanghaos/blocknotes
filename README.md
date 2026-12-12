@@ -689,9 +689,10 @@ node smoke/smoke_spaces.mjs        # 45 项：空间创建 / 切换 / 迁移 / �
 node smoke/smoke_homepage.mjs      # 21 项：「首页」原生插件 UI 冒烟：dock 入口、面板区块、搜索与跳转（无头 Edge）
 node smoke/smoke_dock_order.mjs    # 40 项：dock 图标拖动排序——真实指针拖动改序并落库、刷新保持、栏外/Esc 取消、拖过不误触点击、
                                     #         新增条目排栏尾、停用插件回原位、减少动态、触屏拖动与轻点（无头 Edge）
-node smoke/smoke_dock_tab.mjs      # 40 项：dock 面板形态——思源方言 addDock 面板一律主区页签（内置同步助手 + 思源/原生夹具）、点图标开页签
-                                    #         不弹设置、视图不渲染面包屑行、设置导航不列也不搬走面板、切文档再切回状态保留、多页签只亮激活的、
-                                    #         「配置」按形态路由、宿主重载换新面板、停用/切到没装它的空间收页签、原生缺省仍是设置形态（无头 Edge）
+node smoke/smoke_dock_tab.mjs      # 41 项：dock 面板形态——思源方言 addDock 面板一律主区页签（内置同步助手 + 思源/原生夹具）、点图标开页签
+                                    #         不弹设置、视图不渲染面包屑行、同步助手页不限宽（其他思源面板仍收一栏）、设置导航不列也不搬走面板、
+                                    #         切文档再切回状态保留、多页签只亮激活的、「配置」按形态路由、宿主重载换新面板、
+                                    #         停用/切到没装它的空间收页签、原生缺省仍是设置形态（无头 Edge）
 node smoke/smoke_siyuan_migrate.mjs # 25 项：「思源迁移」原生插件冒烟：mock 思源内核、迁移落库与二轮原位更新（无头 Edge）
 node smoke/smoke_native_plugin.mjs  # 43 项：原生插件端到端——加载与 React 岛、私有存储、命令面板与热键、设置页、
                                     #         右栏面板槽位（docScoped、停用自动关闭）、启停、空间切换重载、engines 门槛、

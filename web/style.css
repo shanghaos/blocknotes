@@ -526,9 +526,11 @@ textarea:focus-visible, [tabindex]:focus-visible {
 .plugin-tab-view .bnhome-body { max-width: 860px; margin: 0 auto; }
 /* 多个插件页签同时开着时面板都留在这个容器里，宿主只给当前激活的那个去掉 hidden */
 .plugin-tab-view > .sy-dock-content[hidden] { display: none; }
-/* 思源方言 addDock 的面板（如笔记同步助手，声明宽 300）按窄栏设计：铺满主区时表单一行
+/* 思源方言 addDock 的面板（声明宽 300 的窄栏形态）按窄栏设计：铺满主区时表单一行
    会拉到近千像素。页签形态下收成一栏，宽度与设置窗内容区同量级，贴左不居中（表单起点固定） */
 .plugin-tab-view > .sy-dock-content[data-source="siyuan"] { max-width: 680px; }
+/* 笔记同步助手例外：其表单/状态/日志按宽面板设计，页签形态不限宽、铺满主区 */
+.plugin-tab-view > .sy-dock-content[data-key="siyuan-notehelpernotehelper_sync_dock"] { max-width: none; }
 
 /* 设置页签视图（设置对话框「在页签中打开」）：设置面板独占 doc-area，
    文档内容兄弟节点整体隐藏但保持挂载，切回文档/插件页签即恢复 */

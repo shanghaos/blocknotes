@@ -299,7 +299,7 @@ try {
   check("S2 页签栏出现同名页签", await cdp.eval(`(document.querySelector('#tabs .tab[data-plugin-tab="${NOTE_KEY}"]')?.textContent || "").includes("笔记同步助手")`));
   const notePanel = await openedBy(NOTE_KEY);
   check("S2 面板只挂在主区页签里", notePanel?.inTab === true && notePanel?.inSettings === false, JSON.stringify(notePanel));
-  check("S2 面板收成一栏（不铺满主区）", notePanel?.width > 300 && notePanel.width <= 680, String(notePanel?.width));
+  check("S2 同步助手页不限宽（铺满主区）", notePanel?.width > 680, String(notePanel?.width));
   const syncIcon = await cdp.eval(`(() => { const el = document.querySelector(${JSON.stringify(`${tabPanel(NOTE_KEY)} #dockQuickSync .b3-button__icon`)}); return el ? Math.round(el.getBoundingClientRect().width) : -1; })()`);
   check("S2 「立即同步」按钮的图标是常规尺寸", syncIcon > 0 && syncIcon <= 16, String(syncIcon));
   // 插件页签视图不渲染面包屑行（文档路径与右栏工具只属于文档视图）；几何断言在
@@ -330,6 +330,9 @@ try {
   const syOpened = await waitView(SY_KEY);
   const syMounted = await waitFor(async () => await inPluginView(SY_KEY, "#sy-fixture-name"), 5000, 100);
   check("S4 思源夹具的 dock 面板开在主区页签", syOpened && syMounted, await view());
+  // 不限宽豁免只给同步助手：其他思源面板（夹具）仍收成一栏
+  const syPanel = await openedBy(SY_KEY);
+  check("S4 其他思源面板仍收成一栏（豁免不外溢）", syPanel?.width > 300 && syPanel.width <= 680, String(syPanel?.width));
   check("S4 面板只初始化一次", await cdp.eval(`window.__syFixture.inits === 1`), await cdp.eval(`JSON.stringify(window.__syFixture)`));
   await cdp.eval(`(() => {
     const input = document.querySelector(${JSON.stringify(`${tabPanel(SY_KEY)} #sy-fixture-name`)});
