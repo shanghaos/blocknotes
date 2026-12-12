@@ -406,7 +406,7 @@ export function PluginsTab({ app }) {
       return;
     }
     app.closeSettings();
-    app.openPluginTab(dock.key, dock.title, dock.icon);
+    app.openPluginTab(dock.key, dock.title, dock.icon, dock.pluginName);
   };
 
   // ---------- 集市动作 ----------

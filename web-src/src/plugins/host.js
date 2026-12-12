@@ -377,9 +377,13 @@ class PluginHost {
   // 页签形态的 dock 随插件停用/卸载（或切到没装它的空间）消失后，收掉它开着的主区
   // 页签。按「插件还在不在已加载清单里」判，而不是看 dock 有没有重新登记：思源插件
   // 的 onload 不被 loadAll 等待，addDock 可能晚于重载收尾才调到，那种页签要留着。
-  // dockOwners 记着每个页签属于谁，重载时不清。
+  // dockOwners 记着每个页签属于谁，重载时不清；刷新恢复的页签带着归属插件名
+  // （plugin 字段），先补登记再判——addDock 未到的窗口里靠它认出「插件还在」。
   closeStalePluginTabs() {
     const app = this.app || (typeof window !== "undefined" ? window.__bnApp : null);
+    for (const tab of app?.pluginTabs || []) {
+      if (tab.plugin && !this.dockOwners.has(tab.key)) this.dockOwners.set(tab.key, tab.plugin);
+    }
     for (const tab of [...(app?.pluginTabs || [])]) {
       if (this.docks.some((d) => d.key === tab.key)) continue;
       const owner = this.dockOwners.get(tab.key);

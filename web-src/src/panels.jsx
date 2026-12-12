@@ -786,7 +786,7 @@ export function TabsBar({ app }) {
       </div>
     );
   };
-  // 插件页签（dock open:"tab" 的插件，如「首页」）：置于最前，仅会话内存在。
+  // 插件页签（dock open:"tab" 的插件，如「首页」）：置于最前，清单随持久化恢复（刷新不关闭）。
   // M0 泛化为列表：每个插件页签独立渲染，激活态按 pluginTabKey 判定
   const renderPluginTab = (tab) => (
     <div

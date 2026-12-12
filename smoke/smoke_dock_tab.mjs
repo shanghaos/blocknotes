@@ -3,8 +3,9 @@
 // 思源方言、原生方言两个夹具插件，断言：思源面板一律页签形态、原生方言缺省仍是设置
 // 形态；点 dock 图标开主区页签且设置浮层不弹；页签里面板完整、收成一栏；设置导航不再
 // 列这些面板、也不会把它们从页签里搬走；页签切走再切回状态保留；插件管理「配置」按
-// 形态路由；宿主重载后仍在的插件页签保留并换新面板；停用插件或切到没装它的空间后
-// 页签收掉；原生 settings 形态照旧开在设置里；全程零页面异常。
+// 形态路由；宿主重载后仍在的插件页签保留并换新面板；插件页签刷新后原样恢复（停在
+// 插件页签就翻回插件视图，残留 hash 不抢视图），插件已不在的恢复页签在启动时收掉；
+// 停用插件或切到没装它的空间后页签收掉；原生 settings 形态照旧开在设置里；全程零页面异常。
 // 用法：node smoke/smoke_dock_tab.mjs
 
 import { spawn } from "node:child_process";
@@ -411,6 +412,35 @@ try {
   check("S7 重载后仍在的插件页签保留", reloaded && beforeReload.every((key) => afterReload.includes(key)) && afterReload.length === beforeReload.length, JSON.stringify({ beforeReload, afterReload }));
   check("S7 当前页签的面板换成新实例", await waitFor(async () => await inPluginView(NOTE_KEY, "#dockQuickSync"), 8000, 100));
 
+  // ---------- S7.5 刷新：插件页签应用级持久化，冷启动原样恢复（激活态含残留 hash 场景） ----------
+  // 前置即 S7 结束态：停在同步助手页签、两个插件页签同开；此前 S4 开过文档，hash 是 #/d/ 残留
+  const savedTabs = await cdp.eval(`JSON.parse(localStorage.getItem("bn.plugin-tabs.v1") || "null")`);
+  check("S7.5 停在插件页签时页签清单已落盘",
+    Boolean(savedTabs?.tabs?.length === 2 && savedTabs.tabs.every((tab) => typeof tab.plugin === "string" && tab.plugin))
+    && savedTabs.activeKey === NOTE_KEY && savedTabs.active === NOTE_KEY, JSON.stringify(savedTabs));
+  await cdp.send("Page.reload", { ignoreCache: true });
+  const resumed = await waitFor(async () => await cdp.eval(
+    `window.__bnApp && window.__pluginHost && window.__bnApp.view === "plugin" && window.__bnApp.pluginTab?.key === ${JSON.stringify(NOTE_KEY)}`),
+  25000, 300);
+  await sleep(600); // 等面板搬入与渲染稳定
+  const afterReloadTabs = await tabKeys();
+  const panelBack = await inPluginView(NOTE_KEY, "#dockQuickSync");
+  check("S7.5 刷新后插件页签原样保留（含归属字段）",
+    resumed && afterReloadTabs.length === 2 && afterReloadTabs.includes(NOTE_KEY) && afterReloadTabs.includes(SY_KEY),
+    JSON.stringify({ tabs: afterReloadTabs, view: await view() }));
+  check("S7.5 刷新后停在原插件页签、面板挂回（残留 hash 不抢视图）",
+    resumed && panelBack && Boolean(await hasTab(NOTE_KEY)), JSON.stringify({ panelBack }));
+  // 文档视图侧不回归：切到文档，刷新后回文档视图，插件页签仍在页签栏（active 不残留）
+  await cdp.eval(`window.__bnApp.openDoc(window.__bnApp.tabs[0].docId)`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.view === "doc"`), 8000, 100);
+  await cdp.send("Page.reload", { ignoreCache: true });
+  const backToDoc = await waitFor(async () => await cdp.eval(
+    `window.__bnApp && window.__bnApp.view === "doc" && (window.__bnApp.pluginTabs || []).length === 2`), 25000, 300);
+  check("S7.5 停在文档时刷新：回文档视图，插件页签仍在页签栏", backToDoc, JSON.stringify({ tabs: await tabKeys() }));
+  await activateChip(NOTE_KEY); // 回到同步助手页签，保持 S8 的前置（当前页签是同步助手）
+  await waitView(NOTE_KEY);
+  await openManager(); // reload 刷掉了 S7 留下的设置浮层，S8 的停用开关在里面，重开补回前置
+
   // ---------- S8 停用插件：dock 与它的页签一并收掉 ----------
   const destroysBefore = await cdp.eval(`window.__syFixture.destroys`);
   await cdp.eval(`document.querySelector('[data-plugin-name="${SY_NAME}"] [role="switch"]')?.click()`);
@@ -420,6 +450,65 @@ try {
   check("S8 停用插件后移除 dock 与它的页签", disabled && !(await tabKeys()).includes(SY_KEY), JSON.stringify({ tabs: await tabKeys(), view: await view() }));
   check("S8 停用时面板已销毁", await cdp.eval(`window.__syFixture.destroys === ${destroysBefore + 1}`), await cdp.eval(`JSON.stringify(window.__syFixture)`));
   check("S8 别的插件页签不受影响", (await tabKeys()).includes(NOTE_KEY));
+
+  // ---------- S8.5 启动时的失效页签：收掉、不留空白主区、不连带覆盖工作区 ----------
+  // 前置即 S8 停用后：夹具页签已收、停在同步助手页签。模拟「应用没开着时插件被停用/移除」：
+  // 把夹具页签塞回持久化记录并标成激活态（最坏情况），刷新后它应被宿主收掉
+  const docsBefore = await cdp.eval(`window.__bnApp.tabs.map((t) => t.docId)`);
+  await cdp.eval(`(() => {
+    const data = JSON.parse(localStorage.getItem("bn.plugin-tabs.v1"));
+    data.tabs.push({ key: ${JSON.stringify(SY_KEY)}, title: "思源夹具", icon: "", plugin: ${JSON.stringify(SY_NAME)} });
+    data.activeKey = ${JSON.stringify(SY_KEY)};
+    data.active = ${JSON.stringify(SY_KEY)};
+    localStorage.setItem("bn.plugin-tabs.v1", JSON.stringify(data));
+  })()`);
+  await cdp.send("Page.reload", { ignoreCache: true });
+  // 宿主收失效页签与 init 恢复激活态谁先谁后不定，两种次序的终态都应是文档视图
+  const staleSettled = await waitFor(async () => await cdp.eval(
+    `window.__bnApp && window.__bnApp.view === "doc" && window.__pluginHost?.status === "ready"`
+    + ` && !(window.__bnApp.pluginTabs || []).some((t) => t.key === ${JSON.stringify(SY_KEY)})`
+    + ` && Boolean(document.querySelector(".doc-area")) && !document.querySelector(".doc-area").classList.contains("is-plugin-view")`),
+  25000, 300);
+  await sleep(600);
+  const staleState = JSON.parse(await view());
+  const staleTabs = await tabKeys();
+  const docsAfter = await cdp.eval(`window.__bnApp.tabs.map((t) => t.docId)`);
+  check("S8.5 刷新后已停用插件的恢复页签被收掉，其余插件页签保留",
+    staleSettled && !staleTabs.includes(SY_KEY) && staleTabs.includes(NOTE_KEY) && !(await hasTab(SY_KEY)), JSON.stringify({ staleTabs }));
+  check("S8.5 失效的是激活页签：落回文档视图，不留空白主区", staleSettled && staleState.view === "doc", JSON.stringify(staleState));
+  check("S8.5 文档页签不受影响", JSON.stringify(docsBefore) === JSON.stringify(docsAfter), JSON.stringify({ docsBefore, docsAfter }));
+  // 插件/设置页签方法只写自己的 key：启动时宿主收失效页签可能早于工作区读回，那时连带写
+  // per-space 工作区会用空状态覆盖上次的页签布局。探针：屏蔽 emit（不触发重渲染）后调
+  // 这五个方法，数 persistWorkspace / savePluginTabs 各被调了几次；调完复原状态
+  const persistProbe = await cdp.eval(`(() => {
+    const app = window.__bnApp;
+    const snapshot = { pluginTabKey: app.pluginTabKey, view: app.view, settingsOpen: app.settingsOpen, settingsTabOpen: app.settingsTabOpen };
+    const real = { persist: app.persistWorkspace, save: app.savePluginTabs, emit: app.emit };
+    let persistHits = 0, saveHits = 0;
+    app.persistWorkspace = () => { persistHits += 1; };
+    app.savePluginTabs = () => { saveHits += 1; };
+    app.emit = () => {};
+    try {
+      app.openPluginTab("__probe__", "probe", "", "probe");
+      app.closePluginTab("__probe__");
+      app.openSettingsTab();
+      app.focusSettingsTab();
+      app.closeSettingsTab();
+    } finally {
+      app.persistWorkspace = real.persist;
+      app.savePluginTabs = real.save;
+      app.emit = real.emit;
+      Object.assign(app, snapshot);
+    }
+    real.save.call(app);
+    real.emit.call(app);
+    return { persistHits, saveHits };
+  })()`);
+  check("S8.5 插件/设置页签方法不连带写 per-space 工作区（各写自己的 key）",
+    persistProbe.persistHits === 0 && persistProbe.saveHits === 5, JSON.stringify(persistProbe));
+  await activateChip(NOTE_KEY); // 回到同步助手页签，补回 S8 后续步骤的前置
+  await waitView(NOTE_KEY);
+  await openManager(); // reload 刷掉了设置浮层，重新启用夹具的开关在里面
   await cdp.eval(`document.querySelector('[data-plugin-name="${SY_NAME}"] [role="switch"]')?.click()`);
   await waitFor(async () => await cdp.eval(
     `Boolean(document.querySelector(${JSON.stringify(q(SY_KEY))})) && !document.querySelector('[data-plugin-name="${SY_NAME}"] [role="switch"]')?.disabled`,

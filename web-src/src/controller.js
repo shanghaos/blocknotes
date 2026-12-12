@@ -34,6 +34,18 @@ function readWorkspace(spaceId = "default") {
   }
 }
 
+// 插件页签是应用级会话状态（跨空间：切空间后仍安装的插件页签保留，没装的由宿主
+// closeStalePluginTabs 收掉），不进 per-space workspace，单独一个 key 持久化——刷新不关闭
+const PLUGIN_TABS_KEY = "bn.plugin-tabs.v1";
+function readPluginTabs() {
+  try {
+    const value = JSON.parse(localStorage.getItem(PLUGIN_TABS_KEY) || "null");
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 export class AppController {
   constructor() {
     this.boot = { notebooks: [], docs: [], tree: [], tags: [], bookmarks: [] };
@@ -59,10 +71,13 @@ export class AppController {
     this.currentDoc = null;
     this.currentDocId = null;
     // 插件页签（dock open:"tab" 的插件，如「首页」）：doc-area 当前显示哪一面。
-    // 页签不持久化（会话内存在），currentDoc/编辑器状态原样保留，切回即恢复。
+    // currentDoc/编辑器状态原样保留，切回即恢复；页签清单应用级持久化（刷新不关闭），
+    // 面板本体每次启动重新挂载。
     // M0 泛化为列表：多个插件可各开一个页签；pluginTab 取当前激活的那个（兼容旧读取方）
-    this.pluginTabs = []; // [{key, title, icon}]
+    this.pluginTabs = []; // [{key, title, icon, plugin}]，见 restorePluginTabs
     this.pluginTabKey = null;
+    this.savedPluginTabActive = null; // 刷新前停在插件页签时记住激活 key（init 末尾翻回插件视图）
+    this.restorePluginTabs();
     // 设置页签：设置对话框「在页签中打开」后复用同一面板铺进主区，会话内存在不持久化。
     this.settingsTabOpen = false;
     this.view = "doc"; // "doc" | "folder" | "plugin" | "settings"（folder=文件夹内容页签）
@@ -163,6 +178,42 @@ export class AppController {
         collapsedDocIds: [...this.collapsedDocIds],
       }));
     } catch { /* 存储不可用时不应阻塞编辑 */ }
+    this.savePluginTabs();
+  }
+
+  // 插件页签持久化（应用级 key）：active 记「刷新瞬间停在插件页签」的 key，下次启动
+  // 据此翻回插件视图。两条落盘路径：persistWorkspace 顺带调它（打开文档等离开插件
+  // 视图的路径都要刷新 active）；插件/设置页签方法只调它、不走 persistWorkspace——
+  // 启动时宿主收失效页签（closeStalePluginTabs）可能早于工作区读回，那时写 per-space
+  // 工作区会用构造期的空 tabs 覆盖上次的页签布局
+  savePluginTabs() {
+    try {
+      localStorage.setItem(PLUGIN_TABS_KEY, JSON.stringify({
+        tabs: this.pluginTabs,
+        activeKey: this.pluginTabKey,
+        active: this.view === "plugin" ? this.pluginTabKey : null,
+      }));
+    } catch { /* 存储不可用时不应阻塞编辑 */ }
+  }
+
+  restorePluginTabs() {
+    const data = readPluginTabs();
+    const tabs = [];
+    const seen = new Set();
+    for (const tab of Array.isArray(data?.tabs) ? data.tabs : []) {
+      // plugin（归属插件名）是失效判断的依据，缺了无法安全恢复
+      if (!tab || typeof tab.key !== "string" || typeof tab.plugin !== "string" || seen.has(tab.key)) continue;
+      seen.add(tab.key);
+      tabs.push({
+        key: tab.key.slice(0, 200),
+        title: typeof tab.title === "string" && tab.title ? tab.title.slice(0, 200) : tab.key,
+        icon: typeof tab.icon === "string" ? tab.icon.slice(0, 200) : "",
+        plugin: tab.plugin.slice(0, 200),
+      });
+    }
+    this.pluginTabs = tabs;
+    this.pluginTabKey = this.pluginTabs.some((tab) => tab.key === data?.activeKey) ? data.activeKey : null;
+    this.savedPluginTabActive = this.pluginTabKey && this.pluginTabKey === data?.active ? this.pluginTabKey : null;
   }
 
   loadSpaceWorkspace(spaceId = "default") {
@@ -952,7 +1003,13 @@ export class AppController {
     });
     window.addEventListener("hashchange", () => this.handleHash());
 
-    if (location.hash.match(/^#\/d\//)) {
+    // 刷新前停在插件页签时翻回插件视图：hash 是残留（指向工作区当前文档）或没有 hash
+    // 才恢复；hash 指向别的文档（外部链接/书签）时文档优先，插件页签保留但不抢视图。
+    // 面板挂载由 PluginTabView 每次渲染重试，插件晚注册也能挂上
+    const hashDocId = (location.hash.match(/^#\/d\/([A-Za-z0-9_-]+)/) || [])[1] || null;
+    const pluginTabResumes = Boolean(this.savedPluginTabActive
+      && (!hashDocId || hashDocId === this.savedCurrentDocId));
+    if (hashDocId) {
       await this.handleHash();
     } else if (this.workspaceRestored) {
       const targetId = this.tabs.some((tab) => tab.docId === this.savedCurrentDocId)
@@ -962,6 +1019,14 @@ export class AppController {
     } else {
       await this.handleHash({ fallbackFirst: true });
     }
+    // 页签还在不在要等 await 之后判：等待期间宿主可能已把失效的恢复页签收掉，
+    // 那时翻回去就是一个没有面板的插件视图（主区空白）
+    if (pluginTabResumes && this.pluginTabs.some((t) => t.key === this.savedPluginTabActive)) {
+      this.pluginTabKey = this.savedPluginTabActive;
+      this.view = "plugin";
+      this.savePluginTabs(); // 上面的 openDoc 刚把 active 写成 null，翻回后写回
+    }
+    this.savedPluginTabActive = null;
     this.emit();
     this.emitEvent("app:ready");
   }
@@ -1701,6 +1766,7 @@ export class AppController {
     this.settingsOpen = false;
     this.settingsTabOpen = true;
     this.view = "settings";
+    this.savePluginTabs();
     this.emit();
   }
 
@@ -1708,12 +1774,14 @@ export class AppController {
   focusSettingsTab() {
     if (!this.settingsTabOpen) return this.openSettingsTab();
     this.view = "settings";
+    this.savePluginTabs();
     this.emit();
   }
 
   closeSettingsTab() {
     this.settingsTabOpen = false;
     if (this.view === "settings") this.view = "doc";
+    this.savePluginTabs();
     this.emit();
   }
 
@@ -1726,17 +1794,20 @@ export class AppController {
 
   // 打开/激活插件页签：doc-area 切到插件面板（view=plugin），不动 currentDoc；
   // 再点任意文档（openDoc）即回到文档视图，页签留在页签栏可随时切回。
-  // 签名不变（M0 泛化为列表：同 key 激活已有页签，新 key 追加）。
-  openPluginTab(key, title = "", icon = "") {
+  // M0 泛化为列表：同 key 激活已有页签，新 key 追加；plugin 记归属插件名
+  // （持久化恢复的页签靠它判失效收留，见 closeStalePluginTabs）。
+  openPluginTab(key, title = "", icon = "", plugin = "") {
     const tab = this.pluginTabs.find((t) => t.key === key);
     if (tab) {
       if (title) tab.title = title;
       if (icon) tab.icon = icon;
+      if (plugin) tab.plugin = plugin;
     } else {
-      this.pluginTabs.push({ key, title: title || key, icon: icon || "" });
+      this.pluginTabs.push({ key, title: title || key, icon: icon || "", plugin: plugin || "" });
     }
     this.pluginTabKey = key;
     this.view = "plugin";
+    this.savePluginTabs();
     this.emit();
   }
 
@@ -1750,6 +1821,7 @@ export class AppController {
       this.pluginTabKey = this.pluginTabs[this.pluginTabs.length - 1]?.key || null;
       this.view = "doc";
     }
+    this.savePluginTabs();
     this.emit();
   }
 

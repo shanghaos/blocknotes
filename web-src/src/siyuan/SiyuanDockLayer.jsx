@@ -227,7 +227,7 @@ export function SiyuanDockLayer({ app, notebookOpen, onToggleNotebook }) {
             title={dragging ? undefined : d.open === "tab" ? d.title : t("{title}（在设置中打开）", { title: d.title })}
             style={shift ? { transform: `translate3d(0, ${shift}px, 0)` } : undefined}
             onPointerDown={onPointerDown(d.key)}
-            onClick={() => (d.open === "tab" ? app.openPluginTab(d.key, d.title, d.icon) : app.openSettings(pluginTabId(d.key)))}
+            onClick={() => (d.open === "tab" ? app.openPluginTab(d.key, d.title, d.icon, d.pluginName) : app.openSettings(pluginTabId(d.key)))}
           >
             <svg className="dock__icon"><use xlinkHref={d.icon ? `#${d.icon}` : "#iconPlugin"} /></svg>
           </div>
