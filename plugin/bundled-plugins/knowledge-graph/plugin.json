@@ -10,7 +10,7 @@
     "zh_CN": "以图谱浏览笔记之间的连接：主区页签看全库结构，块级引用与嵌入成边，选中文档可下钻到块级，加密文档如实标注。链接事实来自内核 /api/graph，停用即回滚、不留内核状态。",
     "en_US": "See how your notes connect. A whole-space graph as a main tab: block references and embeds become edges, drill down into block-level links, encrypted docs shown truthfully. Link facts come from the kernel's /api/graph endpoint."
   },
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "blocknotes",
   "api": "blocknotes",
   "engines": { "blocknotes": ">=0.6.0" },

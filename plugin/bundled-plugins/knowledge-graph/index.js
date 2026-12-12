@@ -111,13 +111,19 @@ function GraphApp({ ctx, t, toast }) {
       el.dataset.kgDrill = drillRef.current || '';
     }
     startLoop();
-    // 下钻块节点的标签换成摘要预览（§3.2：端点不带摘要，按需取）
+    // 下钻块节点的悬停文案换成摘要预览（§3.2：端点不带摘要，按需取）。
+    // 模拟节点是独立副本：摘要要同时写回聚合节点（详情条）与 sim 节点（画布悬停），
+    // 只写输入数组的话画布拿不到（标签缺陷同源的教训）。
     const blockNodes = nodes.filter((node) => node.kind === 'block');
     if (blockNodes.length) {
       peekBlocks(blockNodes.map((node) => node.id.slice('block:'.length))).then((blocks) => {
         for (const node of blockNodes) {
           const info = blocks[node.id.slice('block:'.length)];
-          if (info?.exists) node.title = String(info.preview || '').slice(0, 24) || node.id;
+          if (!info?.exists) continue;
+          const text = String(info.preview || '').slice(0, 24) || node.id;
+          node.title = text;
+          const simNode = simRef.current?.nodes.find((n) => n.id === node.id);
+          if (simNode) simNode.title = text;
         }
         canvas.requestDraw();
       }).catch(() => {});
@@ -186,6 +192,8 @@ function GraphApp({ ctx, t, toast }) {
       id: node.id,
       x: Math.round(node.x * view.scale + view.x),
       y: Math.round(node.y * view.scale + view.y),
+      // 与画布标签层同一表达式：冒烟据此断言标签是标题（不是 id，更不是 undefined）
+      label: node.kind === 'block' ? '' : String(node.title ?? node.id),
     }));
     el.dataset.kgView = JSON.stringify({ view, nodes });
   }, []);

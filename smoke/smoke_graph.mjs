@@ -203,6 +203,11 @@ const INJECT = `(() => {
     window.dispatchEvent(new PointerEvent('pointerup', opts));
   };
   window.__kgDbl = (x, y) => { window.__kgClick(x, y); setTimeout(() => window.__kgClick(x, y), 60); };
+  // 合成悬停：插件把 pointermove 挂在 window 上，命中节点后出 .kg-tooltip
+  window.__kgHover = (x, y) => {
+    const opts = { bubbles: true, clientX: x, clientY: y, pointerId: 1, isPrimary: true, pointerType: 'mouse' };
+    window.dispatchEvent(new PointerEvent('pointermove', opts));
+  };
   const origRaf = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = (cb) => origRaf((t) => { window.__kgSmoke.raf += 1; return cb(t); });
   const origFetch = window.fetch.bind(window);
@@ -375,6 +380,21 @@ if (!edge) {
     };
     const clickPage = async (pt) => { await cdp.eval(`window.__kgClick(${JSON.stringify(pt.x)}, ${JSON.stringify(pt.y)})`); };
 
+    // 标签与悬停都是文档标题（回归：布局节点曾丢掉展示字段，标签退化成 id、悬停显示 undefined）
+    {
+      const view = await readView();
+      const labelOf = (docId) => view.nodes.find((n) => n.id === docId)?.label;
+      check("节点标签是文档标题（不是 id / undefined）", labelOf(fx.B) === "乙" && labelOf(fx.A) === "甲"
+        && view.nodes.every((n) => typeof n.label === "string" && n.label && n.label !== "undefined" && n.label !== n.id),
+        JSON.stringify(view.nodes.map((n) => n.label)));
+    }
+    {
+      const at = await posOf(fx.B);
+      await cdp.eval(`window.__kgHover(${JSON.stringify(at.x)}, ${JSON.stringify(at.y)}); true`);
+      const tip = async () => cdp.eval(`document.querySelector('.kg-tooltip')?.textContent || ''`);
+      check("悬停文案是文档标题（不是 undefined）", await waitFor(async () => (await tip()) === "乙", 8000), await tip());
+    }
+
     // 单击选中
     let p = await posOf(fx.B);
     await clickPage(p);
@@ -413,6 +433,17 @@ if (!edge) {
       kgVisible: await cdp.eval(`document.querySelector('.kg-root')?.dataset?.kgVisible`),
       kgNodes: await cdp.eval(`document.querySelector('.kg-root')?.dataset?.kgNodes`),
     }));
+    // 下钻块节点的悬停文案是摘要预览（blocks-peek 异步回填到 sim 节点；不是 block:id）
+    check("下钻块节点悬停显示摘要预览", await waitFor(async () => {
+      const view = await readView();
+      for (const blockNode of (view?.nodes || []).filter((n) => String(n.id).startsWith("block:")).slice(0, 4)) {
+        await cdp.eval(`window.__kgHover(${JSON.stringify(rect.left + blockNode.x)}, ${JSON.stringify(rect.top + blockNode.y)}); true`);
+        const tip = await cdp.eval(`document.querySelector('.kg-tooltip')?.textContent || ''`);
+        // 文档标题夹具全是单字（甲乙丙丁戊）：≥2 字且非 block: 前缀即摘要预览
+        if (tip.length >= 2 && !tip.startsWith("block:") && tip !== "undefined") return true;
+      }
+      return false;
+    }, 12000));
     await cdp.eval(`[...document.querySelectorAll('.kg-toolbar button')].find((b) => b.textContent.includes('退出下钻'))?.click(); true`);
     check("退出下钻", await waitFor(async () => (await cdp.eval(`document.querySelector('.kg-root')?.dataset?.kgDrill || ''`)) === "", 8000));
 

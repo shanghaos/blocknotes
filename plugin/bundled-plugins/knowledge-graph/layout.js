@@ -153,13 +153,15 @@ function applyRepulsion(node, quad, theta, repulsion, ideal2, fx, fy) {
 
 /**
  * 创建布局模拟。options: { seed, width, height, positions: Map<id, {x, y, fixed?}>, ...DEFAULTS }
- * nodes: [{ id, degree?, kind? }]；links: [{ source, target, anchor?, length? }]
+ * nodes: [{ id, degree?, kind?, ...展示字段 }]；links: [{ source, target, anchor?, length? }]
  * （source/target 是节点 id；端点不存在的 link 被丢弃）。
+ * 节点对象的其余字段原样带过：画布渲染的就是模拟节点（canvas.setGraph(sim)），
+ * 标签、悬停与锁定标记读的 title / icon / locked 都取自这里，不能只留布局字段。
  */
 export function createSimulation(inputNodes, inputLinks, options = {}) {
   const opts = { ...DEFAULTS, ...options };
   const nodes = inputNodes.map((node) => ({
-    id: node.id,
+    ...node,
     kind: node.kind || "doc",
     degree: node.degree || 0,
     x: 0, y: 0, vx: 0, vy: 0,

@@ -1,4 +1,5 @@
-// knowledge-graph 布局单测（node --test）：确定性、收敛到理想长度、无 NaN、增量与固定点。
+// knowledge-graph 布局单测（node --test）：确定性、收敛到理想长度、无 NaN、增量与固定点、
+// 布局节点保留展示字段。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSimulation, fitView, hashSeed } from '../layout.js';
@@ -8,6 +9,27 @@ const B = '20260101000000-docb001';
 const C = '20260101000000-docc001';
 
 const run = (sim) => { sim.run(400); return sim; };
+
+test('布局节点保留展示字段：画布标签与悬停读到的是标题', () => {
+  // 回归：createSimulation 曾只留 id/kind/degree，画布拿到的是模拟节点，
+  // 标签退化成 id、悬停显示 undefined、锁定标记画不出来。夹具标题必须与 id 不同才测得出。
+  const nodes = [
+    { id: A, title: '欢迎使用印记', icon: '📘', kind: 'doc', locked: true, degree: 1 },
+    { id: B, title: '块引用与反链', icon: '🔗', kind: 'doc', degree: 1 },
+  ];
+  const sim = run(createSimulation(nodes, [{ source: A, target: B }], { seed: 7 }));
+  const a = sim.nodes.find((n) => n.id === A);
+  const b = sim.nodes.find((n) => n.id === B);
+  // 与 canvas.js 标签层、index.js 悬停文案同一表达式
+  assert.equal(String(a.title ?? a.id), '欢迎使用印记', '标签用标题而不是 id');
+  assert.equal(`${a.title}`, '欢迎使用印记', '悬停文案不是 undefined');
+  assert.equal(a.icon, '📘');
+  assert.equal(a.locked, true, '锁定标记依赖的字段要带到画布');
+  assert.equal(`${b.title}`, '块引用与反链');
+  assert.equal(sim.nodes.find((n) => n.id === A).kind, 'doc');
+  assert.equal(sim.nodes[0].degree, 1, '布局字段照旧补默认值');
+  assert.ok(Number.isFinite(a.x) && Number.isFinite(a.y), '坐标照常算出');
+});
 
 test('同一输入两次布局结果相同（确定性）', () => {
   const nodes = [{ id: A, degree: 1 }, { id: B, degree: 1 }, { id: C, degree: 0 }];
