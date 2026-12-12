@@ -194,6 +194,7 @@ export default definePlugin({
       await cdp.connect();
       await cdp.send("Page.enable");
       await cdp.send("Runtime.enable");
+
       const errors = [];
       cdp.ws.onmessage = (event) => {
         const msg = JSON.parse(event.data);
