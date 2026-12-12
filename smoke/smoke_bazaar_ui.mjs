@@ -143,9 +143,17 @@ try {
   }, 20000);
   const defaultPluginsResponse = await fetch(`http://127.0.0.1:${appPort}/api/siyuan/plugins`);
   const defaultPlugins = (await defaultPluginsResponse.json()).plugins || [];
-  check("S0 首次启动默认安装五个内置插件", ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector"].every((name) => defaultPlugins.some((item) => item.name === name && item.enabled)), JSON.stringify(defaultPlugins.map((item) => item.name)));
-  for (const name of ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector"]) {
-    const removed = await fetch(`http://127.0.0.1:${appPort}/api/bazaar/plugins/${name}`, { method: "DELETE" });
+  // 默认清单随知识图谱插件变为八个（知识图谱插件 §3.11）
+  check("S0 首次启动默认安装八个内置插件", ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent", "knowledge-graph"].every((name) => defaultPlugins.some((item) => item.name === name && item.enabled)), JSON.stringify(defaultPlugins.map((item) => item.name)));
+  for (const name of ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent", "knowledge-graph"]) {
+    // 卸载是写请求：agent-serve 启动建库（agent/mod.rs with_startup_lock）会短暂持锁，BUSY 按语义重试
+    let removed = null;
+    for (let i = 0; i < 40; i += 1) {
+      removed = await fetch(`http://127.0.0.1:${appPort}/api/bazaar/plugins/${name}`, { method: "DELETE" });
+      const body = await removed.json().catch(() => ({}));
+      if (body?.error?.code !== "WORKSPACE_BUSY") break;
+      await sleep(250);
+    }
     check(`S0 清理默认插件 ${name} 以验证空列表`, removed.ok);
   }
   await waitFor(async () => {
@@ -244,9 +252,10 @@ try {
   await waitFor(async () => await cdp.eval(`document.querySelectorAll('${TABS}').length === 2`), 5000);
 
   // ---------- S1 默认视图仍是已装列表，市场在旁边一档 ----------
-  // 默认插件清单 M5 起含 agent（装完非空），空列表提示只在空空间出现——这里改为
-  // 验证已装列表正常渲染 + 市场页签存在
-  await waitFor(async () => await cdp.eval(`document.querySelectorAll(".settings-content .cfg-plugin-row").length >= 1`), 8000);
+  // S0 已把默认插件全部清掉（清单随知识图谱插件到八个，知识图谱插件 §3.11）：
+  // 已装列表应为空，空列表提示出现；市场页签存在
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".settings-content"))`), 8000);
+  await sleep(800);
   const initial = await cdp.eval(`(() => ({
     selected: document.querySelector('${TABS}[aria-selected="true"]')?.textContent.trim(),
     tabs: [...document.querySelectorAll('${TABS}')].map((el) => el.textContent.trim()),
@@ -254,7 +263,7 @@ try {
     hasMarket: Boolean(document.querySelector(".cfg-market-tools")),
   }))()`);
   check("S1 插件管理默认停在已装列表", initial.selected === "已安装" && initial.tabs.join(",") === "已安装,市场" && !initial.hasMarket, JSON.stringify(initial));
-  check("S1 已装列表非空（默认插件已装）", initial.installedRows >= 1, JSON.stringify(initial.installedRows));
+  check("S1 已装列表为空（默认插件已清空）", initial.installedRows === 0, JSON.stringify(initial.installedRows));
 
   // ---------- S2 市场：目录、徽标、是否需要确认 ----------
   await segClick("市场");

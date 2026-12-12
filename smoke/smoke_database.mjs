@@ -42,7 +42,7 @@ async function waitForHealth(port) {
   throw new Error("server 启动超时");
 }
 
-async function http(port, method, urlPath, body) {
+async function httpOnce(port, method, urlPath, body) {
   const response = await fetch(`http://127.0.0.1:${port}${urlPath}`, {
     method,
     headers: body !== undefined ? { "content-type": "application/json" } : undefined,
@@ -50,6 +50,18 @@ async function http(port, method, urlPath, body) {
   });
   const data = await response.json().catch(() => ({}));
   return { status: response.status, data };
+}
+
+// WORKSPACE_BUSY 是「稍后重试」语义：agent-serve 启动建库（agent/mod.rs with_startup_lock）
+// 与启动后立刻到达的写请求偶发撞锁，对 BUSY 统一重试。
+async function http(port, method, urlPath, body) {
+  let last = null;
+  for (let i = 0; i < 40; i += 1) {
+    last = await httpOnce(port, method, urlPath, body);
+    if (last.data?.error?.code !== "WORKSPACE_BUSY") return last;
+    await sleep(250);
+  }
+  return last;
 }
 
 function mcpCall(proc, id, method, params = {}) {
