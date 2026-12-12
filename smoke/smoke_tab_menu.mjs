@@ -226,7 +226,9 @@ try {
     });
   }`);
 
-  // 关掉首启自动打开的欢迎页签，再开三个页签，当前停在甲
+  // 关掉首启自动打开的欢迎页签，再开三个页签，当前停在甲。
+  // 先等 tabs 注入（启动早期 tabs 还是空的，filter 摸不到欢迎页签会漏关）
+  await waitFor(async () => await cdp.eval(`window.__bnApp.tabs.length > 0`), 10000);
   await cdp.eval(`(() => {
     const preset = ["${docA.id}", "${docB.id}", "${docC.id}"];
     window.__bnApp.tabs.filter((t) => !preset.includes(t.docId)).forEach((t) => window.__bnApp.closeTab(t.docId));
@@ -412,7 +414,57 @@ try {
   const backDoc = await layoutState();
   check("S9 关闭设置页签回文档视图：面包屑行与右栏几何复原",
     backReady && backDoc.view === "doc" && !backDoc.settingsTab && backDoc.crumbs && backDoc.rpToolbar && backDoc.dataView === "doc"
-      && backDoc.marginTop === "0px" && backDoc.paneTop === "-45px", JSON.stringify(backDoc));
+    && backDoc.marginTop === "0px" && backDoc.paneTop === "-45px", JSON.stringify(backDoc));
+
+  // ---------- S9.5 双击页签关闭（文档/预览/插件/设置页签同一手势，与 ✕/右键「关闭」同 action） ----------
+  const dblTabByDocId = (docId) => cdp.eval(`(() => {
+    const el = [...document.querySelectorAll("#tabs .tab")].find((el) => el.__tabId === "${docId}");
+    if (!el) return false;
+    el.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    return true;
+  })()`);
+  // 文档页签：双击当前的甲 → 收掉甲并导航到丁
+  await cdp.eval(`window.__bnTagTabs()`);
+  const dblDocFired = await dblTabByDocId(docA.id);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.tabs.length === 1 && window.__bnApp.currentDocId === "${docD.id}"`), 10000);
+  let s95 = await snap();
+  check("S9.5 双击文档页签关闭并导航到相邻页签",
+    dblDocFired && s95.tabs.length === 1 && s95.tabs[0].id === docD.id && s95.currentDocId === docD.id, JSON.stringify(s95));
+  // 预览页签：双击乙的 preview 页签 → 收掉，当前仍停丁
+  await openDoc(docB.id, `{ preview: true }`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.tabs.some((t) => t.docId === "${docB.id}" && t.preview)`), 15000);
+  await cdp.eval(`window.__bnTagTabs()`);
+  const dblPreviewFired = await dblTabByDocId(docB.id);
+  // closeTab 的 openDoc 导航是异步的：等到当前文档也落回丁再采样
+  await waitFor(async () => await cdp.eval(`!window.__bnApp.tabs.some((t) => t.docId === "${docB.id}") && window.__bnApp.currentDocId === "${docD.id}"`), 10000);
+  s95 = await snap();
+  check("S9.5 双击预览页签关闭", dblPreviewFired && !s95.tabs.some((t) => t.id === docB.id) && s95.currentDocId === docD.id, JSON.stringify(s95));
+  // 插件页签：双击 → 收掉并回文档视图
+  await cdp.eval(`window.__bnApp.openPluginTab("testpluginhome", "首页")`);
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('#tabs .tab[data-plugin-tab="testpluginhome"]'))`), 10000);
+  const dblPluginFired = await cdp.eval(`(() => {
+    const el = document.querySelector('#tabs .tab[data-plugin-tab="testpluginhome"]');
+    if (!el) return false;
+    el.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    return true;
+  })()`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.view === "doc" && !(window.__bnApp.pluginTabs || []).some((t) => t.key === "testpluginhome")`), 10000);
+  s95 = await snap();
+  check("S9.5 双击插件页签关闭并回文档视图", dblPluginFired && s95.pluginTab === null && s95.view === "doc", JSON.stringify(s95));
+  // 设置页签：双击 → 收掉并回文档视图
+  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("#settings-overlay .settings-maximize"))`), 5000);
+  await cdp.eval(`document.querySelector("#settings-overlay .settings-maximize").click()`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.view === "settings" && Boolean(document.querySelector("#tabs .tab[data-settings-tab]"))`), 5000);
+  const dblSettingsFired = await cdp.eval(`(() => {
+    const el = document.querySelector("#tabs .tab[data-settings-tab]");
+    if (!el) return false;
+    el.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    return true;
+  })()`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.view === "doc" && !document.querySelector("#tabs .tab[data-settings-tab]")`), 5000);
+  s95 = await snap();
+  check("S9.5 双击设置页签关闭并回文档视图", dblSettingsFired && s95.view === "doc", JSON.stringify(s95));
 
   drainErrors();
   check("S10 全程零页面异常", errors.length === 0, JSON.stringify([...new Set(errors)]).slice(0, 300));

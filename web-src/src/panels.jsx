@@ -777,6 +777,7 @@ export function TabsBar({ app }) {
         data-preview={tab.preview ? "true" : undefined}
         title={tab.preview ? t("预览页签（双击笔记可固定）") : undefined}
         onClick={() => app.openDoc(tab.docId)}
+        onDoubleClick={() => app.closeTab(tab.docId, { navigate: true })}
         onContextMenu={onContextMenu}
       >
         {tab.icon && <span className="tab-icon"><IconGlyph icon={tab.icon} /></span>}
@@ -794,6 +795,7 @@ export function TabsBar({ app }) {
       data-plugin-tab={tab.key}
       title={tab.title}
       onClick={() => app.openPluginTab(tab.key, tab.title, tab.icon)}
+      onDoubleClick={() => app.closePluginTab(tab.key)}
       onContextMenu={(e) => {
         e.preventDefault();
         app.staticMenu(pointerAnchor(e), [{ label: t("关闭"), action: () => app.closePluginTab(tab.key) }]);
@@ -813,6 +815,7 @@ export function TabsBar({ app }) {
       data-settings-tab
       title={t("设置")}
       onClick={() => app.focusSettingsTab()}
+      onDoubleClick={() => app.closeSettingsTab()}
       onContextMenu={(e) => {
         e.preventDefault();
         app.staticMenu(pointerAnchor(e), [{ label: t("关闭"), action: () => app.closeSettingsTab() }]);

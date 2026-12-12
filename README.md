@@ -715,8 +715,8 @@ node smoke/smoke_db_import.mjs     # 42 项：多维表格导入逻辑——xlsx
 node smoke/smoke_db_import_ui.mjs  # 13 项：多维表格导入 UI——导入弹层、xlsx 解析与预览、新表默认清空导入、
                                    #        网格渲染与防抖保存落盘（无头 Edge）
 node smoke/smoke_daily_note.mjs    # 14 项：每日笔记——存储笔记本配置与落点解析顺序
-node smoke/smoke_tab_menu.mjs      # 16 项：页签右键菜单——关闭左/右/其他、固定与 preview 转正、插件页签不渲染面包屑行、
-                                    #        设置页签几何（无头 Edge）
+node smoke/smoke_tab_menu.mjs      # 26 项：页签右键菜单——关闭左/右/其他、固定与 preview 转正、插件页签不渲染面包屑行、
+                                    #        双击页签关闭（文档/预览/插件/设置）、设置页签几何（无头 Edge）
 node --test plugin/bundled-plugins/feishu-collector/service/*.test.mjs  # 24 项：飞书采集伴生服务协议与 MCP 工具面、
                                     #        summary 配置合并、llm→网关一次性迁移（幂等/旧内核不迁移）、摘要编排单测
 node smoke/smoke_plugin_service.mjs # 114 项：M3/M4 伴生服务端到端——内置 feishu-collector 拉起与反代配置读写、
