@@ -57,7 +57,7 @@ pnpm build        # vite 库模式；react / react-dom / blocknotes 保持 exter
 | `ctx.ui` | registerDock / registerTopbar / registerSettingsPage / toast / confirm / showMenu |
 | `ctx.commands` | register（无热键进命令面板 Ctrl+Shift+P）/ execute |
 | `ctx.i18n` | language / t / messages / onChange |
-| `ctx.events` | on / off（app:ready、space:changed、doc:open、doc:close、doc:changed、doc:saved、selection:changed、plugins:changed；只带标识不带内容） |
+| `ctx.events` | on / off（app:ready、space:changed、doc:open、doc:close、doc:changed、doc:saved、selection:changed、plugins:changed、vault:changed；只带标识不带内容） |
 | `ctx.docKinds` | register / unregister —— 文档类型（kind 合规格式 `^[a-z][a-z0-9-]{1,31}$`，不得与内核类型重名）；component 收 `{doc, data, readonly, onChange(data)}`，数据走 `plugin-docs/` sidecar |
 | `ctx.blocks` | register / unregister —— 信封块渲染器（id 必须以 `插件名/` 开头）；登记即进斜杠菜单，块存储为 `lang=blocknotes-widget` 的代码块，载荷 JSON 携带类型 |
 | `ctx.editor`（experimental） | registerBlockMenu / getSelection / getBlocks / insertBlocks / updateBlock |

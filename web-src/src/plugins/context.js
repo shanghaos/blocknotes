@@ -21,6 +21,7 @@ const KERNEL_KINDS = new Set(["doc", "folder", "whiteboard", "database"]);
 const EVENT_NAMES = new Set([
   "app:ready", "space:changed", "doc:open", "doc:close",
   "doc:changed", "doc:saved", "selection:changed", "plugins:changed",
+  "vault:changed",
 ]);
 
 /// ctx 一级命名空间（M6 §3.10）：与下方 createPluginContext 构造的 ctx 同文件

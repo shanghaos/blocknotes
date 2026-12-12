@@ -25,10 +25,11 @@ pub const CONTRIBUTIONS: &[(&str, &str, &str)] = &[
     ("agentContext", "ctx.agent.registerContext", "上下文贡献（M5 §3.8）：{ id, label, order, budgetChars, collect({ app, docId }) }"),
 ];
 
-/// 页面内应用事件名（ctx.events）——与 context.js 的 EVENT_NAMES 闭集一致（8 个）。
+/// 页面内应用事件名（ctx.events）——与 context.js 的 EVENT_NAMES 闭集一致（9 个）。
 pub const APP_EVENTS: &[&str] = &[
     "app:ready", "space:changed", "doc:open", "doc:close",
     "doc:changed", "doc:saved", "selection:changed", "plugins:changed",
+    "vault:changed",
 ];
 
 /// 能力词表（原生插件设计 §3.3；声明式展示，不强制）。
