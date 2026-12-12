@@ -1858,51 +1858,60 @@ try {
   })()`);
   check("S12.6 再次点击恢复完整笔记本栏", dockReopened === true, String(dockReopened));
 
-  // ---------- S12.7 思源插件配置页在设置中展示 ----------
-  // 注：夹具与内置 notehelper 的 dock 标题同为「笔记同步助手」，导航项按
-  // data-tab-id（plugin:<dockKey>）精确选择，避免点到 notehelper 的面板
-  const FIXTURE_TAB = '[data-tab-id="plugin:siyuan-ui-fixturesyncFixture"]';
-  const fixtureTabQ = JSON.stringify(FIXTURE_TAB);
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
-  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(${fixtureTabQ}))`), 5000);
-  await cdp.eval(`(() => {
-    const tab = document.querySelector(${fixtureTabQ});
-    tab?.click();
-    return Boolean(tab);
-  })()`);
-  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("#settings-overlay #fixture-api-key"))`), 5000);
-  const pluginSettings = await cdp.eval(`(() => {
-    const overlay = document.getElementById("settings-overlay");
+  // ---------- S12.7 思源插件配置页以主区页签展示 ----------
+  // 注：夹具与内置 notehelper 的 dock 标题同为「笔记同步助手」，面板按
+  // data-key（dock key）精确选择，避免读到 notehelper 的面板
+  const FIXTURE_KEY = "siyuan-ui-fixturesyncFixture";
+  const FIXTURE_PANEL = `.plugin-tab-view > .sy-dock-content[data-key="${FIXTURE_KEY}"]`;
+  const FIXTURE_CHIP = `#tabs .tab[data-plugin-tab="${FIXTURE_KEY}"]`;
+  const inFixtureTab = () => cdp.eval(`window.__bnApp.view === "plugin" && window.__bnApp.pluginTabKey === ${JSON.stringify(FIXTURE_KEY)}`);
+  await cdp.eval(`document.querySelector('.sy-dock-rail .dock__item[data-type="${FIXTURE_KEY}"]')?.click()`);
+  const tabOpened = await waitFor(inFixtureTab, 5000);
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(${JSON.stringify(`${FIXTURE_PANEL} #fixture-api-key`)}))`), 5000);
+  const pluginTab = await cdp.eval(`(() => {
+    const panel = document.querySelector(${JSON.stringify(FIXTURE_PANEL)});
     const input = document.getElementById("fixture-api-key");
-    const activeTab = document.querySelector(".settings-nav-item.active");
     return {
-      insideSettings: Boolean(overlay && input && overlay.contains(input)),
-      activeTab: activeTab?.getAttribute("data-tab-id") || "",
+      insideTab: Boolean(input && panel?.contains(input)),
+      inSettings: Boolean(input?.closest("#settings-overlay")),
       sidePanel: Boolean(document.querySelector(".sy-dock-panel")),
-      dockShortcut: Boolean(document.querySelector('.dock__item[data-type="siyuan-ui-fixturesyncFixture"]')),
+      overlay: Boolean(document.getElementById("settings-overlay")),
+      chip: (document.querySelector(${JSON.stringify(FIXTURE_CHIP)})?.textContent || "").includes("笔记同步助手"),
+      dockShortcut: Boolean(document.querySelector('.dock__item[data-type="${FIXTURE_KEY}"]')),
+      width: Math.round(panel?.getBoundingClientRect().width || 0),
     };
   })()`);
-  check("S12.7 同步助手配置页挂载到设置且无左侧独立面板", pluginSettings.insideSettings && pluginSettings.activeTab === "plugin:siyuan-ui-fixturesyncFixture" && !pluginSettings.sidePanel && pluginSettings.dockShortcut, JSON.stringify(pluginSettings));
+  check("S12.7 同步助手配置页开在主区页签，不弹设置、无左侧独立面板", tabOpened && pluginTab.insideTab && !pluginTab.inSettings && !pluginTab.sidePanel && !pluginTab.overlay && pluginTab.chip && pluginTab.dockShortcut, JSON.stringify(pluginTab));
+  check("S12.7 页签里面板收成一栏", pluginTab.width > 300 && pluginTab.width <= 680, String(pluginTab.width));
   await cdp.eval(`(() => {
-    const input = document.getElementById("fixture-api-key");
+    const panel = document.querySelector(${JSON.stringify(FIXTURE_PANEL)});
+    const input = panel.querySelector("#fixture-api-key");
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
     setter.call(input, "fixture-secret");
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    document.getElementById("fixture-save").click();
+    panel.querySelector("#fixture-save").click();
     return true;
   })()`);
-  await sleep(150);
-  await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("外观"))?.click()`);
-  await sleep(150);
-  await cdp.eval(`document.querySelector(${fixtureTabQ})?.click()`);
-  await waitFor(async () => await cdp.eval(`document.getElementById("fixture-state")?.textContent === "已保存"`), 3000);
-  check("S12.7 切换设置页后插件配置状态保留", await cdp.eval(`document.getElementById("fixture-api-key")?.value === "fixture-secret" && document.getElementById("fixture-state")?.textContent === "已保存"`));
+  // 切到文档再切回：页签留在页签栏，面板与已填内容原样
+  const docBeforePlugin = await cdp.eval(`window.__bnApp.currentDocId`);
+  await cdp.eval(`window.__bnApp.openDoc(${JSON.stringify(docBeforePlugin)})`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.view === "doc"`), 5000);
+  const tabKept = await cdp.eval(`(() => ({
+    view: window.__bnApp.view,
+    listed: Boolean(document.querySelector(${JSON.stringify(FIXTURE_CHIP)})),
+    active: document.querySelector(${JSON.stringify(FIXTURE_CHIP)})?.classList.contains("active") || false,
+  }))()`);
+  check("S12.7 切到文档后插件页签留在页签栏且不再激活", tabKept.view === "doc" && tabKept.listed && !tabKept.active, JSON.stringify(tabKept));
+  await cdp.eval(`document.querySelector(${JSON.stringify(FIXTURE_CHIP)}).click()`);
+  check("S12.7 切回页签后插件配置状态保留", await waitFor(inFixtureTab, 5000) && await cdp.eval(`document.querySelector(${JSON.stringify(`${FIXTURE_PANEL} #fixture-api-key`)})?.value === "fixture-secret" && document.querySelector(${JSON.stringify(`${FIXTURE_PANEL} #fixture-state`)})?.textContent === "已保存"`));
   await shot("08c-plugin-settings.png");
-  await cdp.eval(`document.querySelector(".settings-close")?.click()`);
-  await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 3000);
-  await cdp.eval(`document.querySelector('.dock__item[data-type="siyuan-ui-fixturesyncFixture"]')?.click()`);
-  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("#settings-overlay #fixture-api-key"))`), 5000);
-  check("S12.7 点击插件 Dock 图标直接打开设置中的配置页", await cdp.eval(`document.querySelector(".settings-nav-item.active")?.getAttribute("data-tab-id") === "plugin:siyuan-ui-fixturesyncFixture"`));
+  // 设置导航不再列页签形态的插件面板；打开设置也不把面板从页签里搬走
+  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".settings-nav-item"))`), 5000);
+  const navKept = await cdp.eval(`(() => ({
+    listed: Boolean(document.querySelector(${JSON.stringify(`.settings-nav-item[data-tab-id="plugin:${FIXTURE_KEY}"]`)})),
+    inTab: Boolean(document.querySelector(${JSON.stringify(FIXTURE_PANEL)})),
+  }))()`);
+  check("S12.7 设置导航不再列该面板，面板仍留在页签里", !navKept.listed && navKept.inTab, JSON.stringify(navKept));
   await cdp.eval(`document.querySelector(".settings-close")?.click()`);
   await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 3000);
 
@@ -1930,9 +1939,10 @@ try {
     const row = document.querySelector('[data-plugin-name="siyuan-ui-fixture"]');
     return row?.getAttribute("data-plugin-enabled") === "false"
       && !document.querySelector('.dock__item[data-type="siyuan-ui-fixturesyncFixture"]')
+      && !document.querySelector(${JSON.stringify(FIXTURE_CHIP)})
       && !row.querySelector('[role="switch"]')?.disabled;
   })()`), 5000);
-  check("S12.9 停用插件后移除 Dock 与配置页签", await cdp.eval(`document.querySelector('[data-plugin-name="siyuan-ui-fixture"]')?.getAttribute("data-plugin-enabled") === "false" && !document.querySelector('[data-tab-id="plugin:siyuan-ui-fixturesyncFixture"]')`));
+  check("S12.9 停用插件后移除 Dock 与配置页签", await cdp.eval(`document.querySelector('[data-plugin-name="siyuan-ui-fixture"]')?.getAttribute("data-plugin-enabled") === "false" && !document.querySelector(${JSON.stringify(FIXTURE_CHIP)}) && !(window.__bnApp.pluginTabs || []).some((tab) => tab.key === ${JSON.stringify(FIXTURE_KEY)})`));
   await cdp.eval(`document.querySelector('[data-plugin-name="siyuan-ui-fixture"] [role="switch"]')?.click()`);
   await waitFor(async () => await cdp.eval(`(() => {
     const row = document.querySelector('[data-plugin-name="siyuan-ui-fixture"]');
@@ -1942,9 +1952,18 @@ try {
   })()`), 5000);
   check("S12.9 重新启用插件后恢复 Dock", await cdp.eval(`document.querySelector('[data-plugin-name="siyuan-ui-fixture"]')?.getAttribute("data-plugin-enabled") === "true" && Boolean(document.querySelector('.dock__item[data-type="siyuan-ui-fixturesyncFixture"]'))`));
   await cdp.eval(`[...document.querySelector('[data-plugin-name="siyuan-ui-fixture"]').querySelectorAll("button")].find((el) => el.textContent.trim() === "配置")?.click()`);
-  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("#settings-overlay #fixture-api-key"))`), 5000);
-  check("S12.9 插件管理可直接打开插件配置", await cdp.eval(`document.querySelector(".settings-nav-item.active")?.getAttribute("data-tab-id") === "plugin:siyuan-ui-fixturesyncFixture"`));
-  await cdp.eval(`document.querySelector(".settings-close")?.click()`);
+  const configOpened = await waitFor(inFixtureTab, 5000);
+  // 设置浮层有退场动画：等它从 DOM 摘掉再判
+  const overlayClosed = await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 5000);
+  const configState = await cdp.eval(`(() => ({
+    overlay: Boolean(document.getElementById("settings-overlay")),
+    chip: (document.querySelector(${JSON.stringify(FIXTURE_CHIP)})?.textContent || "").includes("笔记同步助手"),
+    inTab: Boolean(document.querySelector(${JSON.stringify(`${FIXTURE_PANEL} #fixture-api-key`)})),
+  }))()`);
+  check("S12.9 插件管理可直接打开插件配置（收起设置、激活主区页签）", configOpened && overlayClosed && !configState.overlay && configState.chip && configState.inTab, JSON.stringify(configState));
+  // 收掉夹具页签，后续小节回到文档视图
+  await cdp.eval(`document.querySelector(${JSON.stringify(`${FIXTURE_CHIP} .tab-close`)})?.click()`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.view === "doc" && !document.querySelector(${JSON.stringify(FIXTURE_CHIP)})`), 3000);
 
   // ---------- S12.8 面包屑栏不显示底边框 ----------
   const crumbDocId = await cdp.eval(`window.__bnApp.currentDocId`);

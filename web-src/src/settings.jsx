@@ -100,7 +100,8 @@ export function SettingsSurface({ app, leading = null }) {
   const tab = app.settingsTab || "appearance";
   const tabs = [
     ...BASE_TABS,
-    // open:"tab" 的插件 dock 走主区插件页签（如「首页」），不在设置对话框出配置页
+    // 页签形态的插件 dock（思源方言的 addDock 面板、原生方言声明 open:"tab" 的）走主区
+    // 插件页签（如「首页」），不在设置对话框出配置页
     ...siyuanHost.docks.filter((dock) => dock.open !== "tab").map((dock) => ({
       id: pluginTabId(dock.key),
       label: dock.title,
@@ -116,6 +117,9 @@ export function SettingsSurface({ app, leading = null }) {
   ];
   const activeTab = tabs.find((item) => item.id === tab) || BASE_TABS[0];
   const pluginKey = tab.startsWith("plugin:") ? tab.slice("plugin:".length) : null;
+  // 页签形态的 dock 归主区，设置里不接管它的面板（挂进来会把它从页签里搬走）
+  const pluginDock = pluginKey
+    ? siyuanHost.docks.find((dock) => dock.key === pluginKey && dock.open !== "tab") : null;
   const settingsPageId = tab.startsWith(settingsPagePrefix) ? tab.slice(settingsPagePrefix.length) : null;
   const settingsPage = settingsPageId
     ? pluginRegistry.settingsPages.all().find((page) => page.id === settingsPageId) : null;
@@ -160,7 +164,7 @@ export function SettingsSurface({ app, leading = null }) {
           {tab === "vault" && <VaultTab app={app} />}
           {tab === "sync" && <SyncTab />}
           {tab === "about" && <AboutTab app={app} />}
-          {pluginKey && <PluginDockPanel dockKey={pluginKey} />}
+          {pluginDock && <PluginDockPanel dockKey={pluginDock.key} />}
           {settingsPage && <SettingsPagePanel page={settingsPage} />}
         </div>
       </div>

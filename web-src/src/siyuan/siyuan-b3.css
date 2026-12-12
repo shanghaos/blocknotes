@@ -136,6 +136,8 @@
 }
 .b3-button--outline:hover { background: var(--accent-soft); color: var(--accent-deep); }
 .b3-button.sy-danger { background: var(--danger); border-color: var(--danger); }
+/* 按钮里的小图标（同步助手 dock 面板的「立即同步」）：不定尺寸的话 svg 会撑满按钮 */
+.b3-button__icon { width: 14px; height: 14px; fill: currentColor; vertical-align: -2px; }
 
 .b3-text-field,
 .b3-select {

@@ -1,7 +1,8 @@
 // 页签右键菜单 UI 冒烟：无头 Edge（CDP）驱动真实浏览器。
 // 临时数据目录预置文档，断言文档页签右键菜单（关闭/关闭左侧/关闭右侧/
 // 关闭其他/固定页签）的出现、禁用态与生效，preview 页签按 UI 顺序参与
-// 左/右计算且可固定转正，插件页签右键仅「关闭」，全程零页面异常。
+// 左/右计算且可固定转正，插件页签右键仅「关闭」；设置页签转入主区后不渲染
+// 面包屑行、固定态右栏随纸面顶缘落位、右键仅「关闭」，全程零页面异常。
 // 断言全部走 DOM 与 __bnApp 状态不量像素（规避动效/无头几何坑）。
 // 用法：node smoke/smoke_tab_menu.mjs
 
@@ -323,8 +324,78 @@ try {
   s = await snap();
   check("S8 关闭插件页签回文档视图且文档页签保留", s.pluginTab === null && s.view === "doc" && s.tabs.length === 2, JSON.stringify(s));
 
+  // ---------- S9 设置页签：主区不渲染面包屑行，设置面板顶到页签条下 ----------
+  // 面包屑行（文档路径 + 右栏工具）只属于文档视图；固定态右栏在文档视图靠负 top
+  // 上移一个面包屑高度去对齐侧栏顶，没有面包屑行时改留 4px 缝
+  const layoutState = () => cdp.eval(`(() => {
+    const docArea = document.querySelector(".doc-area");
+    const docAreaStyle = docArea ? getComputedStyle(docArea) : null;
+    const pane = document.getElementById("rightpane");
+    return {
+      view: window.__bnApp.view,
+      settingsOpen: window.__bnApp.settingsOpen,
+      settingsTab: Boolean(document.querySelector("#tabs .tab[data-settings-tab]")),
+      settingsTabActive: document.querySelector("#tabs .tab[data-settings-tab]")?.classList.contains("active") || false,
+      settingsSurface: Boolean(document.querySelector(".doc-area.is-settings-view > .settings-surface")),
+      dataView: document.querySelector(".workarea")?.dataset.view ?? null,
+      crumbs: Boolean(document.getElementById("crumbs")),
+      rpToolbar: Boolean(document.querySelector(".rp-toolbar")),
+      marginTop: docAreaStyle?.marginTop ?? null,
+      topRadius: docAreaStyle?.borderTopLeftRadius ?? null,
+      pinned: pane?.classList.contains("rp-pinned") || false,
+      paneTop: pane ? getComputedStyle(pane).top : null,
+    };
+  })()`);
+
+  // 前置：停在甲的文档视图，大纲面板固定
+  await openDoc(docA.id);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.currentDocId === "${docA.id}" && window.__bnApp.view === "doc"`), 15000);
+  await cdp.eval(`document.getElementById("btn-right-outline").click()`);
+  await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("rightpane"))`), 8000);
+  await cdp.eval(`document.getElementById("rp-pin").click()`);
+  await waitFor(async () => await cdp.eval(`document.getElementById("rightpane")?.classList.contains("rp-pinned")`), 8000);
+  const docView = await layoutState();
+  check("S9 前置：文档视图有面包屑行、固定态右栏上移对齐侧栏",
+    docView.view === "doc" && !docView.settingsTab && docView.crumbs && docView.rpToolbar && docView.dataView === "doc"
+      && docView.pinned && docView.paneTop === "-45px", JSON.stringify(docView));
+
+  // 设置浮层 →「在页签中打开」转入主区页签
+  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("#settings-overlay .settings-maximize"))`), 5000);
+  await cdp.eval(`document.querySelector("#settings-overlay .settings-maximize").click()`);
+  // 上边距带过渡：等计算值落定再采样
+  const settingsReady = await waitFor(async () => await cdp.eval(
+    `window.__bnApp.view === "settings" && getComputedStyle(document.querySelector(".doc-area")).marginTop === "4px"`), 5000);
+  const settingsView = await layoutState();
+  check("S9 设置转入主区页签并激活",
+    settingsReady && settingsView.view === "settings" && !settingsView.settingsOpen && settingsView.settingsTab
+      && settingsView.settingsTabActive && settingsView.settingsSurface, JSON.stringify(settingsView));
+  check("S9 设置视图不渲染面包屑行，面板自留 4px 缝并收顶角",
+    !settingsView.crumbs && !settingsView.rpToolbar && settingsView.dataView === "settings"
+      && settingsView.marginTop === "4px" && settingsView.topRadius === "12px", JSON.stringify(settingsView));
+  check("S9 固定态右栏随纸面顶缘落位（不再上移一个面包屑高度）",
+    settingsView.pinned && settingsView.paneTop === "4px", JSON.stringify({ pinned: settingsView.pinned, paneTop: settingsView.paneTop }));
+
+  // 设置页签右键仅「关闭」；关闭后回文档视图，面包屑行与右栏几何复原
+  await cdp.eval(`(() => {
+    const el = document.querySelector("#tabs .tab[data-settings-tab]");
+    el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 40 }));
+  })()`);
+  const settingsMenu = await cdp.eval(`(() => {
+    const menu = document.querySelector(".bn-static-menu");
+    return menu ? [...menu.querySelectorAll(".bn-float-item")].map((b) => b.textContent.trim()) : [];
+  })()`);
+  check("S9 设置页签菜单仅关闭", settingsMenu.length === 1 && settingsMenu[0] === "关闭", JSON.stringify(settingsMenu));
+  await clickMenuItem("关闭");
+  const backReady = await waitFor(async () => await cdp.eval(
+    `window.__bnApp.view === "doc" && !document.querySelector("#tabs .tab[data-settings-tab]") && getComputedStyle(document.querySelector(".doc-area")).marginTop === "0px"`), 5000);
+  const backDoc = await layoutState();
+  check("S9 关闭设置页签回文档视图：面包屑行与右栏几何复原",
+    backReady && backDoc.view === "doc" && !backDoc.settingsTab && backDoc.crumbs && backDoc.rpToolbar && backDoc.dataView === "doc"
+      && backDoc.marginTop === "0px" && backDoc.paneTop === "-45px", JSON.stringify(backDoc));
+
   drainErrors();
-  check("S9 全程零页面异常", errors.length === 0, JSON.stringify([...new Set(errors)]).slice(0, 300));
+  check("S10 全程零页面异常", errors.length === 0, JSON.stringify([...new Set(errors)]).slice(0, 300));
 } finally {
   try { browser.kill(); } catch {}
   try { server.kill(); } catch {}

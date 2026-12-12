@@ -396,9 +396,17 @@ export function PluginsTab({ app }) {
     }
   };
 
+  // 「配置」跟着该插件 dock 的形态走：页签形态开主区插件页签（先收起设置浮层，免得
+  // 页签被盖在下面）；settings 形态切到设置里对应的配置页
   const openConfig = (plugin) => {
     const dock = siyuanHost.docks.find((item) => item.pluginName === plugin.name);
-    if (dock) app.openSettings(`plugin:${dock.key}`);
+    if (!dock) return;
+    if (dock.open !== "tab") {
+      app.openSettings(`plugin:${dock.key}`);
+      return;
+    }
+    app.closeSettings();
+    app.openPluginTab(dock.key, dock.title, dock.icon);
   };
 
   // ---------- 集市动作 ----------
