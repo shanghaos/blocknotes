@@ -126,6 +126,7 @@ export function createPluginContext({ host, entry }) {
       // 顶栏按钮：{ id, title, icon, onClick }
       registerTopbar: (options) => host.registerTopBarButton(name, options),
       // 设置页：{ id, label, icon, mount(el), unmount(el) }
+      // icon 若取界面图标槽位的内置默认 Emoji（如模型中心的 🧠），设置导航会让它跟随用户的图标包
       registerSettingsPage: (page) => {
         const undo = settingsPagesRegistry.register({
           id: page?.id || `${name}-page`,

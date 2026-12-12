@@ -1247,6 +1247,18 @@ textarea:focus-visible, [tabindex]:focus-visible {
 }
 /* 图标包（icon 值为 svg:<pack>/<name> 引用）：<img> 字形，各处尺寸对齐相邻 Emoji 字号 */
 .icon-svg { width: 1.05em; height: 1.05em; object-fit: contain; display: inline-block; }
+/* 界面图标包槽位（ui:<pack>/<name>）：CSS mask + currentColor 上色，随主题/按钮状态变化。
+   <img> 加载的 SVG 是独立文档，内部 path 默认黑色且 color 无法从页面继承——深色模式会发黑；
+   mask 只取字形轮廓、颜色交给 background(currentColor)，亮暗主题与 active 朱砂态自动适配。 */
+.icon-svg-ui {
+  background-color: currentColor;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+}
 .doc-icon-glyph .icon-svg { width: 24px; height: 24px; } /* 标题栏按钮（Emoji 27px，SVG 视觉等重略缩） */
 .icon-picker-item .icon-svg { width: 24px; height: 24px; }
 .cfg-pack-row .icon-svg { width: 16px; height: 16px; flex-shrink: 0; }
