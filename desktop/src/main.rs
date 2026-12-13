@@ -11,6 +11,7 @@ mod http;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Mutex;
 use std::sync::RwLock;
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -40,6 +41,13 @@ static ADDRESS: RwLock<Option<String>> = RwLock::new(None);
 /// 数据目录：退出钩子的归属判定要用。
 static DATA_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 static POPUP_SEQ: AtomicU32 = AtomicU32::new(0);
+/// 主窗页面最近一次「融入式就绪」心跳（前端每 5s 发 bn:shell-page-ready）。
+/// None = 从未就绪（页面还是旧构建，没有这段代码）。
+static LAST_PAGE_READY: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// 主窗建成时刻：页面加载与首个心跳之间的宽限期基准。
+static MAIN_WINDOW_BUILT_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// 陈旧页面对账已触发的重载次数：连续 3 次后收手（内核连页面都伺服不好时别兜圈）。
+static PAGE_RELOADS: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -361,12 +369,31 @@ fn apply_prefs(address: &str, app: Option<&tauri::AppHandle>) {
     let Some(settings) = http::get_json(&format!("http://{address}"), "/api/desktop/settings")
         .and_then(|value| value.get("settings").cloned())
     else {
-        return; // 旧内核无该端点：保持缺省（融入式/进托盘/退出停内核）
+        // 旧内核无该端点：页面侧同样拿不到设置、窗口按钮与拖拽面渲染不出来——
+        // 标题栏 fail closed 回原生（无框窗一旦没有页内控件就什么都做不了）。
+        // 前端 useDesktopSettings 对 null 同口径回落原生形态。
+        if SHOW_TITLE_BAR.swap(true, Ordering::SeqCst) != true {
+            if let Some(window) = app.and_then(|a| a.get_webview_window("main")) {
+                let _ = window.set_decorations(true);
+            }
+        }
+        return;
     };
     let flag = |key: &str, default: bool| settings.get(key).and_then(|v| v.as_bool()).unwrap_or(default);
     CLOSE_TO_TRAY.store(flag("closeToTray", true), Ordering::SeqCst);
     EXIT_STOPS_KERNEL.store(flag("exitStopsKernel", true), Ordering::SeqCst);
     NOTIFICATIONS_ENABLED.store(flag("notificationsEnabled", true), Ordering::SeqCst);
+    // 融入式标题栏：静态量先落（boot 路径 app=None 也必须拿到——建窗用它定形态），
+    // 翻转副作用（set_decorations）只在窗口已存在时做
+    let show_title_bar = flag("showTitleBar", false);
+    if SHOW_TITLE_BAR.swap(show_title_bar, Ordering::SeqCst) != show_title_bar {
+        if let Some(window) = app.and_then(|a| a.get_webview_window("main")) {
+            let _ = window.set_decorations(show_title_bar);
+            // 形态刚翻转：给页面一个心跳周期的宽限（前端 5s 内会开始/停止发就绪事件），
+            // 避免对账在「设置页刚切形态」的瞬间误判陈旧
+            *LAST_PAGE_READY.lock().unwrap() = Some(std::time::Instant::now());
+        }
+    }
     let Some(app) = app else { return };
     // 开机自启（P3）：轮询镜像，设置页改键 → 壳同步系统注册状态
     let autostart_wanted = flag("launchAtLogin", false);
@@ -378,12 +405,34 @@ fn apply_prefs(address: &str, app: Option<&tauri::AppHandle>) {
             eprintln!("blocknotes desktop: 自启注册失败：{e}");
         }
     }
-    // 融入式标题栏：轮询到变更就 set_decorations（buddy 同款；前端 5s 轮询同一
-    // 偏好渲染窗口按钮，两侧收敛在秒级）
-    let show_title_bar = flag("showTitleBar", false);
-    if SHOW_TITLE_BAR.swap(show_title_bar, Ordering::SeqCst) != show_title_bar {
+}
+
+/// 融入式形态下页面陈旧的对账：壳期望无框 + 页内窗口按钮，但页面 20s 没报过
+/// bn:shell-page-ready → 页面是旧构建（内核/前端在壳窗开着期间换新过，壳已无框而
+/// 页面没有控件与拖拽面——实测踩过的坑）→ 重载一次拉齐，页面恢复后心跳续上。
+/// 建窗 30s 宽限内不动作；连续重载 3 次后收手（内核连页面都伺服不好时别兜圈）。
+fn reconcile_stale_page(app: &tauri::AppHandle) {
+    if SHOW_TITLE_BAR.load(Ordering::SeqCst) {
+        return; // 原生形态不依赖页内控件，页面旧就旧了
+    }
+    let Some(built_at) = *MAIN_WINDOW_BUILT_AT.lock().unwrap() else { return };
+    if built_at.elapsed() < std::time::Duration::from_secs(30) {
+        return;
+    }
+    if PAGE_RELOADS.load(Ordering::SeqCst) >= 3 {
+        return;
+    }
+    let stale = match *LAST_PAGE_READY.lock().unwrap() {
+        Some(ready) => ready.elapsed() > std::time::Duration::from_secs(20),
+        None => true,
+    };
+    if stale {
         if let Some(window) = app.get_webview_window("main") {
-            let _ = window.set_decorations(show_title_bar);
+            let reloads = PAGE_RELOADS.fetch_add(1, Ordering::SeqCst);
+            eprintln!("blocknotes desktop: 融入式页面未报就绪（疑似旧构建），重载对齐（第 {} 次）", reloads + 1);
+            // 重载落地前先压住心跳判定，别在下一拍又触发一次
+            *LAST_PAGE_READY.lock().unwrap() = Some(std::time::Instant::now());
+            let _ = window.eval("location.reload()");
         }
     }
 }
@@ -426,6 +475,7 @@ fn spawn_background_services(app: &tauri::AppHandle) {
             std::thread::sleep(std::time::Duration::from_secs(5));
             if let Some(address) = address_string() {
                 apply_prefs(&address, Some(&app));
+                reconcile_stale_page(&app);
             }
         });
     }
@@ -581,8 +631,12 @@ fn supervise(app: tauri::AppHandle, data_dir: PathBuf) {
                     let url = format!("http://{new_address}");
                     if let Some(window) = app.get_webview_window("main") {
                         let _ = window.eval(&format!("location.replace('{url}')"));
+                        // 页面跳转到新地址后要重新加载、重新发心跳，宽限基准也顺延
+                        *LAST_PAGE_READY.lock().unwrap() = Some(std::time::Instant::now());
                     } else if let Err(e) = build_main_window(&app, &new_address) {
                         eprintln!("blocknotes desktop: 主窗口重建失败：{e}");
+                    } else {
+                        *MAIN_WINDOW_BUILT_AT.lock().unwrap() = Some(std::time::Instant::now());
                     }
                 }
             }
@@ -669,11 +723,21 @@ fn main() {
                     set_address(&address);
                     // 首窗按内核偏好建（标题栏形态等）：同步读一次再建窗，不闪换
                     apply_prefs(&address, None);
+                    // 页面就绪心跳（前端 useShellPageReady 每 5s 发）：融入式形态下
+                    // 借它判定页面是不是旧构建（reconcile_stale_page）
+                    {
+                        use tauri::Listener;
+                        let _ = handle.listen("bn:shell-page-ready", |_| {
+                            *LAST_PAGE_READY.lock().unwrap() = Some(std::time::Instant::now());
+                            PAGE_RELOADS.store(0, Ordering::SeqCst); // 页面健康证明，清掉对账计数
+                        });
+                    }
                     if let Err(e) = build_main_window(&handle, &address) {
                         fatal_error(&format!("主窗口创建失败：{e}"));
                         handle.exit(1);
                         return Ok(());
                     }
+                    *MAIN_WINDOW_BUILT_AT.lock().unwrap() = Some(std::time::Instant::now());
                     build_tray(&handle);
                     spawn_background_services(&handle);
                     register_deep_link(&handle);
@@ -711,6 +775,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    // ---- apply_prefs 偏好读取（mock 内核） ----
+
+    /// 壳内 statics 是全局的，动它们的测试串行执行
+    static PREFS_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// 最小 mock 内核：只应答 GET /api/desktop/settings（apply_prefs 的唯一依赖）。
+    fn mock_kernel(settings_status: u16, settings_body: &str) -> String {
+        use std::io::Read as _;
+        use std::io::Write as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let body = settings_body.to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                // 客户端发完请求头就等响应，read_to_end 会互相等死——读到 \r\n\r\n 即止
+                let mut buf: Vec<u8> = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).to_string();
+                let (status, payload) = if req.starts_with("GET /api/desktop/settings") && settings_status == 200 {
+                    ("200 OK".to_string(), body.clone())
+                } else {
+                    ("404 Not Found".to_string(), "{}".to_string())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn prefs_fail_closed_to_native_when_endpoint_missing() {
+        let _guard = PREFS_TEST_LOCK.lock().unwrap();
+        SHOW_TITLE_BAR.store(false, Ordering::SeqCst);
+        let addr = mock_kernel(404, "{}");
+        apply_prefs(&addr, None);
+        assert!(
+            SHOW_TITLE_BAR.load(Ordering::SeqCst),
+            "旧内核无桌面设置端点 → 标题栏回原生（fail closed），不留无框无控件的死窗"
+        );
+    }
+
+    #[test]
+    fn prefs_follow_kernel_show_title_bar() {
+        let _guard = PREFS_TEST_LOCK.lock().unwrap();
+        SHOW_TITLE_BAR.store(true, Ordering::SeqCst);
+        let addr = mock_kernel(200, r#"{"settings":{"showTitleBar":false}}"#);
+        apply_prefs(&addr, None);
+        assert!(!SHOW_TITLE_BAR.load(Ordering::SeqCst), "内核确认融入式 → 无框");
     }
 
     #[test]

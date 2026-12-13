@@ -186,3 +186,17 @@ P3: 深链、开机自启（自启依赖 P1）
 - **`bin/blocknotes.exe` 被 dev 服务锁定，仍是旧内核**：安装包 resources 源在 bin/，装机前需把 bin/ 换新（或如本次实测那样装后覆盖安装位内核），否则桌面特性全部降级（偏好轮询落缺省、停机走 taskkill 兜底、无通知）。
 - **勿把内核副本放进壳 exe 旁**：find_kernel 是「exe 旁 > bin/」优先级，exe 旁的旧副本会压过更新过的 bin/（D1 曾在 desktop/target/debug/ 留过一份，已清理）。
 - **`blocknotes-desktop.exe --quit` 在无实例时会成为新主实例**（单实例模式固有语义，buddy 同款）：脚本化退出前要先确认实例在跑。
+
+### 8.5 后续修复：无框窗失去页内控件与拖拽面（用户实测报障）
+
+用户遇到的真实组合缺陷：内核/前端在壳窗开着期间更新后，壳从偏好轮询拿到 `showTitleBar=false` 实时切无框，而窗口里的页面还是旧构建（没有窗口按钮与拖拽面代码）→ 无框窗既没有页内控件也没有原生标题栏，什么都做不了。修三处：
+
+1. **boot 形态读偏好**（壳单测逮到的存量缺陷）：`apply_prefs` 里 `showTitleBar` 原本排在 `app=None` 早退之后，首窗永远按静态缺省（无框）建、无视内核偏好——挪到 app 检查之前，静态量先落、`set_decorations` 副作用仅对已有窗口。
+2. **fail closed**：内核无 `/api/desktop/settings` 端点（旧内核）时标题栏回原生，不停留在融入式（前端 `useDesktopSettings` 对 null 同口径回落）；`prefs_fail_closed_to_native_when_endpoint_missing` 单测守着（壳单测 7→9）。
+3. **陈旧页面对账**：前端 `useShellPageReady` 融入式激活期间每 5s 向壳发 `bn:shell-page-ready` 心跳；壳 `reconcile_stale_page`（并入 5s 偏好轮询拍）发现「期望融入式但 20s 无心跳」→ `location.reload()` 拉齐；建窗 30s 宽限、连续重载 3 次封顶（页面始终伺服不出心跳时别兜圈）、页面一报就绪即清零。
+
+验证（CDP + 真实降级产物）：健康页面 45s 零误重载；注释心跳调用重建出真「旧构建」页面 → 重载恰好 3 次后封顶；恢复后心跳回归、win-controls 正常渲染。**调试教训**：CDP 猴补丁替换 `__TAURI__.event.emit` 拦不到真实调用路径（页面侧计数恒 0、壳侧心跳照收）——「模拟旧构建」必须构建真实降级产物，别靠运行时打补丁。
+
+### 8.6 后续修复：点页签变成拖窗口（用户实测报障）
+
+拖拽面挂在**整个 topbar** 上，而页签栏（`TabsBar`）就在其中；页签与 dock 图标都是 `div` 形交互簇，不在让位清单（`button, a, input, …`）里 → 按下页签直接触发 `startDragging()` 模态循环吞掉 mouseup，click 不落地（切不了页签），双击关页签被自计时双击识别成最大化，dock 指针排序拖拽同受干扰。修法：`useShellDrag` 让位清单补 `.tab` 与 `.sy-dock-item`（空间切换器/笔记本切换器本就是 `<button>`，天然让位）。验证（CDP `Input.dispatchMouseEvent` 真实输入路径）：点非激活页签 → active 翻转 + `view` 切换；切回文档页签 ✓；dock 图标点击照常开页签；窗口未被最大化。教训：**拖拽面的让位判定要按「交互簇」划，不能只按元素标签划**——顶栏里 div 形的交互组件（页签、dock 项）是最容易漏的两类。

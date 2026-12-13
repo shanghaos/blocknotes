@@ -24,7 +24,7 @@ import { CommandPalette } from "./command-palette.jsx";
 import "./kernel-contribs.js"; // docKinds/commands 内置条目
 import "./agent/kernel-contribs.js"; // 聊天面板入口与上下文贡献（M5 §3.8）
 import { useI18n } from "./i18n.js";
-import { WindowControls, isTauriShell, useDesktopSettings, useShellDrag, useShellMaximized } from "./shell-window.jsx";
+import { WindowControls, isTauriShell, useDesktopSettings, useShellDrag, useShellMaximized, useShellPageReady } from "./shell-window.jsx";
 
 // 右面板状态持久化（bn.rightPane）：记住打开的页签、开合、固定与左右侧，刷新/重启后恢复。
 // 与 bn.docSort 同款独立键；恢复时校验页签形态，非法值回落大纲。
@@ -512,6 +512,7 @@ export function App() {
   const titleBarHidden = isTauriShell() && desktopSettings?.showTitleBar === false;
   const shellMaximized = useShellMaximized(titleBarHidden);
   const onTopbarMouseDown = useShellDrag(titleBarHidden);
+  useShellPageReady(titleBarHidden);
   useEffect(() => {
     // 镜像到 :root：CSS 按壳形态微调（同 rail/shell-band 的镜像口径）
     if (titleBarHidden) document.documentElement.dataset.shellIntegrated = "1";

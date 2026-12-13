@@ -50,6 +50,22 @@ export function useShellMaximized(enabled) {
   return maximized;
 }
 
+// 页面就绪心跳（壳侧陈旧页面检测的版本标记）：融入式激活期间向壳周期性发
+// bn:shell-page-ready。壳对账逻辑：期望融入式但 20s 没收到心跳 → 页面是旧构建
+//（内核/前端在壳窗开着期间换新过，壳已无框而页面没有窗口按钮与拖拽面）→ 自动重载
+// 对齐。旧构建没有这段代码、发不出事件——「收不到」本身就是信号。
+export function useShellPageReady(enabled) {
+  useEffect(() => {
+    if (!enabled) return;
+    const ping = () => {
+      try { globalThis.window?.__TAURI__?.event?.emit?.("bn:shell-page-ready"); } catch { /* 无壳环境静默 */ }
+    };
+    ping();
+    const timer = setInterval(ping, 5000);
+    return () => clearInterval(timer);
+  }, [enabled]);
+}
+
 // 顶栏空白拖拽 + 双击最大化（buddy App.tsx 同款）：startDragging 是模态循环会吞掉
 // 后续 mouse 事件，原生 dblclick 不可靠，双击只能自计时识别（500ms 内两次按下、
 // 位移 <6px，对齐系统 GetDoubleClickTime 缺省）。
@@ -58,8 +74,11 @@ export function useShellDrag(enabled) {
   if (!enabled) return null;
   return (e) => {
     if (e.button !== 0) return;
-    // 拖拽面对按钮/链接/输入必须让位：模态拖拽循环吞 mouseup，点击会失效
-    if (e.target?.closest?.("button, a, input, textarea, select, label, [role='button'], [data-no-drag]")) return;
+    // 拖拽面对交互元素必须让位：模态拖拽循环吞 mouseup，click 就不落地——
+    // 除元素级清单外，页签（div.tab，含文档/插件/设置页签）与 dock 图标
+    //（div.sy-dock-item，自带指针排序拖拽）也是 div 形交互簇，整簇让位；
+    // 否则点页签变成拖窗口、双击关页签被识别成最大化（实测踩过）。
+    if (e.target?.closest?.("button, a, input, textarea, select, label, [role='button'], [data-no-drag], .tab, .sy-dock-item")) return;
     const now = performance.now();
     const prev = pressRef.current;
     if (now - prev.t < 500 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 6) {
