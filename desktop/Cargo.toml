@@ -1,0 +1,24 @@
+[package]
+name = "blocknotes-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "BlockNotes desktop shell (Tauri 2): window + kernel process supervisor"
+
+[workspace]
+# 独立于 rust/ 工作区：壳与内核分别构建、分别发布（对齐 buddy src-tauri 的做法）。
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+tauri-plugin-notification = "2"
+tauri-plugin-deep-link = "2"
+tauri-plugin-autostart = "2"
+serde_json = "1"
+
+[profile.release]
+codegen-units = 1
+strip = true

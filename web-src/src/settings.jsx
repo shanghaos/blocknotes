@@ -19,6 +19,7 @@ import { PluginsTab } from "./plugin-manager.jsx";
 import { SnapshotsTab } from "./snapshots.jsx";
 import { backdropVariants, surfaceVariants } from "./ui-motion.js";
 import { getLocale, LANGUAGES, t, useI18n } from "./i18n.js";
+import { isTauriShell } from "./shell-window.jsx";
 import {
   Select,
   SelectContent,
@@ -27,7 +28,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
-// 左导航页签：slot 为界面图标库槽位名（随所选图标包解析），插件页可另带 icon（svg 引用或 Emoji）
+// 左导航页签：slot 为界面图标库槽位名（随所选图标包解析），插件页可另带 icon（svg 引用或 Emoji）。
+// 「关于」不进 BASE_TABS：插件 dock 页签与插件设置页插在「同步」之后，「关于」恒居末位。
 const BASE_TABS = [
   { id: "appearance", label: "外观", slot: "appearance" },
   { id: "spaces", label: "空间", slot: "space" },
@@ -35,8 +37,9 @@ const BASE_TABS = [
   { id: "snapshots", label: "数据快照", slot: "snapshots" },
   { id: "vault", label: "加密", slot: "vaultTab" },
   { id: "sync", label: "同步", slot: "syncTab" },
-  { id: "about", label: "关于", slot: "about" },
+  { id: "desktop", label: "桌面", slot: "desktop" },
 ];
+const ABOUT_TAB = { id: "about", label: "关于", slot: "about" };
 
 const pluginTabId = (key) => `plugin:${key}`;
 const settingsPagePrefix = "plugin-page:";
@@ -121,6 +124,7 @@ export function SettingsSurface({ app, leading = null }) {
       slot: "plugins",
       icon: settingsPageIcon(page, uiSnap), // 插件自带图标优先；取自可借用槽位默认 Emoji 的随图标包
     })),
+    ABOUT_TAB, // 「关于」固定在最后一个（插件条目之后）
   ];
   const activeTab = tabs.find((item) => item.id === tab) || BASE_TABS[0];
   const pluginKey = tab.startsWith("plugin:") ? tab.slice("plugin:".length) : null;
@@ -170,6 +174,7 @@ export function SettingsSurface({ app, leading = null }) {
           {tab === "snapshots" && <SnapshotsTab app={app} />}
           {tab === "vault" && <VaultTab app={app} />}
           {tab === "sync" && <SyncTab />}
+          {tab === "desktop" && <DesktopTab />}
           {tab === "about" && <AboutTab app={app} />}
           {pluginDock && <PluginDockPanel dockKey={pluginDock.key} />}
           {settingsPage && <SettingsPagePanel page={settingsPage} />}
@@ -1224,6 +1229,94 @@ function AboutTab({ app }) {
         <div className="cfg-item">
           <div className="cfg-meta"><div className="cfg-label">{t("常用快捷键")}</div></div>
           <div className="cfg-desc">{t("Ctrl+K 全库搜索 · Ctrl+S 立即保存 · / 斜杠菜单 · (( 块引用 · Alt+Shift+↑/↓ 块上下移")}</div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+// ---------- 桌面：壳偏好（二期 §6.1，docs/2026-12-13-blocknotes-desktop-shell §6） ----------
+// 壳读不到页面 localStorage，壳关心的偏好存内核：GET/PUT /api/desktop/settings
+//（白名单键、未知键拒绝、缺省内建）。设置项与端点键一一对应；桌面壳 5s 轮询镜像
+// 消费（切 decorations / 自启注册），前端窗口按钮同键驱动。showTitleBar 的语义是
+// 「系统标题栏」开关，UI 以「融入式标题栏」反着呈现（开 = showTitleBar false）。
+
+const DESKTOP_TOGGLES = [
+  { key: "showTitleBar", label: "融入式标题栏", desc: "隐藏系统标题栏，改用应用内窗口按钮与顶栏拖拽面（顶栏空白双击最大化）；关闭则显示系统标题栏", invert: true },
+  { key: "closeToTray", label: "关闭窗口进托盘", desc: "主窗关闭后驻留系统托盘，真正退出走托盘菜单；关闭则关窗即退出" },
+  { key: "exitStopsKernel", label: "退出时结束内核", desc: "退出印记时优雅停机本壳拉起的内核（复用的驻留实例一律不受影响）；关闭则内核保持运行" },
+  { key: "notificationsEnabled", label: "系统通知", desc: "回合完成/失败、等待审批时弹系统通知；关闭则不再打扰（队列照常记录）" },
+  { key: "launchAtLogin", label: "开机自启", desc: "登录系统后自动启动印记（托盘驻留）" },
+];
+
+export function DesktopTab() {
+  const { t } = useI18n();
+  const [settings, setSettings] = useState(null); // null = 加载中；false = 端点不可用（旧内核）
+  const inShell = isTauriShell();
+  useEffect(() => {
+    let alive = true;
+    api("GET", "/api/desktop/settings")
+      .then((data) => { if (alive) setSettings(data.settings || {}); })
+      .catch(() => { if (alive) setSettings(false); });
+    return () => { alive = false; };
+  }, []);
+  const set = (item, value) => {
+    const stored = item.invert ? !value : value;
+    const prev = settings;
+    setSettings({ ...settings, [item.key]: stored }); // 乐观更新，失败回滚
+    api("PUT", "/api/desktop/settings", { [item.key]: stored })
+      .then((data) => { if (data?.settings) setSettings(data.settings); })
+      .catch(() => { setSettings(prev); toast(t("桌面设置保存失败"), "error"); });
+  };
+  return (
+    <>
+      <div className="cfg-panel">
+        <div className="cfg-panel-title">{t("桌面壳")}</div>
+        {!inShell && (
+          <div className="cfg-item">
+            <div className="cfg-desc">{t("当前在浏览器中直接运行；以下设置由桌面壳读取，仅对安装的桌面应用生效")}</div>
+          </div>
+        )}
+        {settings === false && (
+          <div className="cfg-item">
+            <div className="cfg-desc">{t("后端进程不支持桌面设置接口（旧版本）。重启内核后可用。")}</div>
+          </div>
+        )}
+        {settings && DESKTOP_TOGGLES.map((item) => {
+          const on = item.invert ? settings[item.key] === false : settings[item.key] === true;
+          return (
+            <div className="cfg-item" key={item.key}>
+              <div className="cfg-meta">
+                <div className="cfg-label">{t(item.label)}</div>
+                <div className="cfg-desc">{t(item.desc)}</div>
+              </div>
+              <button
+                className={`cfg-switch${on ? " on" : ""}`}
+                role="switch"
+                aria-checked={on}
+                aria-label={t(item.label)}
+                onClick={() => set(item, !on)}
+              />
+            </div>
+          );
+        })}
+        <div className="cfg-item">
+          <div className="cfg-meta">
+            <div className="cfg-label">{t("发送测试通知")}</div>
+            <div className="cfg-desc">{t("向桌面壳通知链路投一条测试通知，验证系统 toast 与轮询取件")}</div>
+          </div>
+          <button
+            className="bn-btn"
+            disabled={!settings}
+            onClick={async () => {
+              try {
+                await api("POST", "/api/desktop/notifications/test", {});
+                toast(t("测试通知已入队，桌面壳轮询后弹出"));
+              } catch {
+                toast(t("测试通知发送失败（需要桌面壳在运行）"), "error");
+              }
+            }}
+          >{t("发送测试")}</button>
         </div>
       </div>
     </>

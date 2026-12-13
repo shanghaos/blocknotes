@@ -74,6 +74,23 @@ pub fn random_id(prefix: &str) -> String {
     format!("{prefix}-{}", crate::util::random_hex(8))
 }
 
+/// 桌面通知入队（二期 §6.4）：回合完成/失败/审批等待时直调内核
+/// `POST /api/desktop/notifications`，壳轮询取件弹系统 toast。best-effort——
+/// 旧内核没有该端点时静默失败，回合本身不受影响；不等待完成（不挡收尾）。
+pub fn enqueue_desktop_notification(config: &AgentConfig, kind: &str, title: String, body: String, target: Value) {
+    let payload = json!({ "kind": kind, "title": title, "body": body, "target": target });
+    let base = config.kernel_base();
+    tokio::spawn(async move {
+        let _ = reqwest::Client::new()
+            .post(format!("{base}/api/desktop/notifications"))
+            .header("X-Blocknotes-Desktop", "1")
+            .timeout(std::time::Duration::from_secs(5))
+            .json(&payload)
+            .send()
+            .await;
+    });
+}
+
 /// 协议事件 → SSE 帧（event 类型 + id: seq + data JSON）。
 pub fn sse_frame(event: &Value) -> String {
     let kind = event.get("type").and_then(Value::as_str).unwrap_or("message");

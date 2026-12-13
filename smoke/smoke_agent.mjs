@@ -396,10 +396,10 @@ try {
       const created = await api(appPort, "POST", `${base}/agent/sessions`, { title: "UI 会话" });
       const uiSessionId = created.data.id;
 
-      // 右栏面板按钮出现且可点（docScoped:false）
-      const buttonVisible = await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("btn-right-pane-kernel/agent"))`), 10000);
-      check("右栏「助手」面板按钮出现", buttonVisible);
-      await cdp.eval(`document.getElementById("btn-right-pane-kernel/agent").click()`);
+      // 顶栏切换键出现且可点（docScoped:false；已移出面包屑行的面板槽位）
+      const buttonVisible = await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("btn-topbar-pane-kernel/agent") && !document.getElementById("btn-right-pane-kernel/agent"))`), 10000);
+      check("顶栏「助手」按钮出现（面板槽位不再有）", buttonVisible);
+      await cdp.eval(`document.getElementById("btn-topbar-pane-kernel/agent").click()`);
       const paneOpen = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".agent-pane"))`), 10000);
       check("面板打开并渲染", paneOpen);
       // 面板发现夹具 agent（info 正常、协议兼容）
@@ -491,16 +491,16 @@ try {
       await cdp.eval(`document.getElementById("rp-close").click()`);
       const closedUnpinned = await waitFor(async () => await cdp.eval(`!document.getElementById("rightpane")`), 5000);
       check("助手面板头部有关闭键，点击收起", closeButton.exists && closeButton.last && closeButton.label === "关闭" && closedUnpinned
-        && await cdp.eval(`document.getElementById("btn-right-pane-kernel/agent").getAttribute("aria-pressed") === "false"`), JSON.stringify(closeButton));
+        && await cdp.eval(`document.getElementById("btn-topbar-pane-kernel/agent").getAttribute("aria-pressed") === "false"`), JSON.stringify(closeButton));
       // 固定形态（此时 Esc 与点击外部都不收）：关闭键照样收起，让出正文宽度，且保留固定偏好——再开仍是固定态
-      await cdp.eval(`document.getElementById("btn-right-pane-kernel/agent").click()`);
+      await cdp.eval(`document.getElementById("btn-topbar-pane-kernel/agent").click()`);
       const pinnedReady = await waitFor(async () => await cdp.eval(`document.getElementById("rp-pin")?.getAttribute("aria-pressed") === "false"`), 5000);
       await cdp.eval(`document.getElementById("rp-pin").click()`);
       const pinned = await waitFor(async () => await cdp.eval(`document.getElementById("rightpane")?.classList.contains("rp-pinned") && Boolean(document.getElementById("rp-close"))`), 5000);
       await cdp.eval(`document.getElementById("rp-close").click()`);
       const closedPinned = await waitFor(async () => await cdp.eval(`!document.getElementById("rightpane") && getComputedStyle(document.querySelector(".workarea")).getPropertyValue("--rp-reserve").trim() === "0px" && !document.querySelector(".workarea").hasAttribute("data-rp-side")`), 5000);
       const pinPrefKept = await cdp.eval(`JSON.parse(localStorage.getItem("bn.rightPane") || "{}").pinned === true`);
-      await cdp.eval(`document.getElementById("btn-right-pane-kernel/agent").click()`);
+      await cdp.eval(`document.getElementById("btn-topbar-pane-kernel/agent").click()`);
       const reopenedPinned = await waitFor(async () => await cdp.eval(`document.getElementById("rightpane")?.classList.contains("rp-pinned") === true`), 5000);
       check("固定态关闭键收起面板并让出宽度，保留固定偏好", pinnedReady && pinned && closedPinned && pinPrefKept && reopenedPinned,
         JSON.stringify({ pinnedReady, pinned, closedPinned, pinPrefKept, reopenedPinned }));

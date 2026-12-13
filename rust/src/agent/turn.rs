@@ -372,6 +372,25 @@ pub async fn run_turn(
         "error": if turn_error.is_empty() { Value::Null } else { json!(turn_error) },
     }));
     let _ = ctx.sessions.persist_session(&session);
+    // 桌面通知（二期 §6.4）：完成/失败才打扰（cancelled 不发）；best-effort 入队，
+    // 壳轮询取件弹系统 toast。回合内改动过文档时附条数（与 docs.changed 事件一致）。
+    if finish_reason == "stop" || finish_reason == "error" {
+        let body = if finish_reason == "error" {
+            format!("回合执行失败：{turn_error}")
+        } else if changed.is_empty() {
+            "Agent 回合完成，点击查看".to_string()
+        } else {
+            format!("Agent 回合完成，{} 篇文档有更新", changed.len())
+        };
+        let kind = if finish_reason == "error" { "turn.failed" } else { "turn.completed" };
+        super::enqueue_desktop_notification(
+            &ctx.config,
+            kind,
+            session.meta["title"].as_str().unwrap_or("会话").to_string(),
+            body,
+            json!({ "kind": "session", "id": session.meta["id"].as_str().unwrap_or("") }),
+        );
+    }
     Ok(())
 }
 
@@ -426,6 +445,12 @@ async fn execute_one(
             session.emit(event.clone());
             session.register_pending(&approval_id, "approval", event)
         };
+        // 桌面通知（二期 §6.4）：审批等待可能很久，窗口不在前台时用户感知不到
+        let (title, sid) = {
+            let session = session_arc.lock().await;
+            (session.meta["title"].as_str().unwrap_or("会话").to_string(), session.meta["id"].as_str().unwrap_or("").to_string())
+        };
+        super::enqueue_desktop_notification(&ctx.config, "approval.required", title, format!("等待审批：{name}"), json!({ "kind": "session", "id": sid }));
     }
 
     let mut decided_by = if hook.is_some() { "hook" } else { "mode" };

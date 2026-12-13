@@ -89,6 +89,29 @@ export function initI18n() {
 }
 
 const EN_MESSAGES = {
+  // 桌面壳（二期）：融入式标题栏窗口按钮 + 设置页「桌面」分组
+  "最小化": "Minimize",
+  "最大化": "Maximize",
+  "还原": "Restore",
+  "桌面壳": "Desktop shell",
+  "融入式标题栏": "Integrated title bar",
+  "隐藏系统标题栏，改用应用内窗口按钮与顶栏拖拽面（顶栏空白双击最大化）；关闭则显示系统标题栏": "Hide the system title bar and use in-app window buttons with a draggable top bar (double-click the blank area to maximize); turn off to show the system title bar",
+  "关闭窗口进托盘": "Close to tray",
+  "主窗关闭后驻留系统托盘，真正退出走托盘菜单；关闭则关窗即退出": "Keep the app resident in the system tray when the main window is closed; quit from the tray menu. Turn off to exit on close",
+  "退出时结束内核": "Stop kernel on exit",
+  "退出印记时优雅停机本壳拉起的内核（复用的驻留实例一律不受影响）；关闭则内核保持运行": "Gracefully stop the kernel spawned by this shell on exit (reused/external instances are never touched). Turn off to keep the kernel running",
+  "系统通知": "System notifications",
+  "回合完成/失败、等待审批时弹系统通知；关闭则不再打扰（队列照常记录）": "Show system notifications when a turn completes/fails or awaits approval. Turn off to stay quiet (the queue still records events)",
+  "开机自启": "Launch at login",
+  "登录系统后自动启动印记（托盘驻留）": "Start BlockNotes automatically after you sign in (resides in the tray)",
+  "发送测试通知": "Send test notification",
+  "向桌面壳通知链路投一条测试通知，验证系统 toast 与轮询取件": "Push a test notification through the desktop shell pipeline to verify system toast delivery",
+  "发送测试": "Send test",
+  "测试通知已入队，桌面壳轮询后弹出": "Test notification queued — the desktop shell will show it on its next poll",
+  "测试通知发送失败（需要桌面壳在运行）": "Failed to send test notification (the desktop shell must be running)",
+  "桌面设置保存失败": "Failed to save desktop setting",
+  "当前在浏览器中直接运行；以下设置由桌面壳读取，仅对安装的桌面应用生效": "You are running in a plain browser; these settings are read by the desktop shell and only apply to the installed desktop app",
+  "后端进程不支持桌面设置接口（旧版本）。重启内核后可用。": "The backend does not support desktop settings (old version). Restart the kernel to enable them.",
   // 加密文档（保险库）
   "解锁": "Unlock",
   "解锁加密文档": "Unlock encrypted note",

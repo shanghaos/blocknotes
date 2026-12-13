@@ -4,6 +4,7 @@ mod bazaar;
 mod block;
 mod services;
 mod database;
+mod desktop;
 mod error;
 mod extcatalog;
 mod graph;

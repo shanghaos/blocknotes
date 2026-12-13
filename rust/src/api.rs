@@ -50,6 +50,8 @@ pub(crate) struct AppState {
     workspace_lock: WorkspaceLock,
     /// 插件市场：目录、任务与缓存都和空间无关，切空间不换。
     pub(crate) bazaar: Arc<Bazaar>,
+    /// 桌面壳平台服务（二期 desktop.rs）：偏好 kv + 通知队列 + 停机通道。
+    pub(crate) desktop: crate::desktop::Desktop,
 }
 
 fn json_response(status: StatusCode, value: Value) -> Response {
@@ -61,6 +63,7 @@ fn json_response(status: StatusCode, value: Value) -> Response {
 fn error_response(error: AppError) -> Response {
     let status = match error.code.as_str() {
         "NOT_FOUND" => StatusCode::NOT_FOUND,
+        "FORBIDDEN" => StatusCode::FORBIDDEN,
         "INVALID_INPUT" | "INVALID_PATH" | "PATH_UNWRITABLE" | "VAULT_WRONG_PASSWORD" => StatusCode::BAD_REQUEST,
         "VERSION_CONFLICT" | "HAS_DOCS" | "SYNC_BUSY" | "SPACE_BUSY" | "SNAPSHOT_BUSY" | "WORKSPACE_BUSY" | "TARGET_NOT_EMPTY" | "PATH_NOT_EMPTY" | "PATH_IN_USE" | "BAZAAR_BUSY" | "BAZAAR_LATEST" | "BAZAAR_FINISHED" | "FINGERPRINT_CHANGED" | "ALREADY_ENCRYPTED" | "NOT_ENCRYPTED" | "VAULT_NOT_CONFIGURED" | "VAULT_ALREADY_CONFIGURED" => StatusCode::CONFLICT,
         "VAULT_LOCKED" => StatusCode::LOCKED,
@@ -206,6 +209,7 @@ pub async fn serve(args: Args, data_dir: PathBuf) -> crate::Result<()> {
         trust: crate::service_trust::TrustStore::new(&data_dir),
         models: Arc::new(crate::llm::ModelStore::new(&data_dir)),
         hooks: crate::hooks::Registry::new(),
+        desktop: crate::desktop::Desktop::new(&data_dir),
         http_port: 0,
     }));
     let host = args.host.unwrap_or_else(|| "127.0.0.1".into());
@@ -249,7 +253,22 @@ pub async fn serve(args: Args, data_dir: PathBuf) -> crate::Result<()> {
             }
         }
     });
-    axum::serve(listener, app).await.map_err(|error| AppError::new("OPERATION_FAILED", error.to_string()))?;
+    // 优雅停机（二期 /api/shutdown + Ctrl+C）：通道收到信号后在途请求跑完才退出；
+    // 写入侧本有 workspace_lock 互斥，SQLite 崩溃安全只是兜底。
+    let shutdown = crate::desktop::shutdown_signal();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            let signal = shutdown.notified();
+            let ctrl_c = async {
+                let _ = tokio::signal::ctrl_c().await;
+            };
+            tokio::select! {
+                _ = signal => eprintln!("[blocknotes] 收到停机请求，优雅退出"),
+                _ = ctrl_c => eprintln!("[blocknotes] 收到 Ctrl+C，优雅退出"),
+            }
+        })
+        .await
+        .map_err(|error| AppError::new("OPERATION_FAILED", error.to_string()))?;
     Ok(())
 }
 
@@ -789,6 +808,28 @@ async fn handle(State(state): State<SharedState>, req: axum::extract::Request) -
             Err(error) => error_response(error),
         };
     }
+    // —— 桌面壳平台服务（二期 desktop.rs）：workspace_lock 之外处理。通知入队常与
+    // 该回合自己的文档写并发（agent-serve 回合收尾），进 workspace_lock 会互等。 ——
+    if let Some(response) = handle_desktop_api(&state, &method, &path, &headers, &bytes).await {
+        return response;
+    }
+    // 优雅停机（二期）：自定义头门禁（无鉴权回环上，无门禁的停机端点等于给任意
+    // 本地网页一个 drive-by 杀进程的口子）；忙（写入在途）→ 409 保留，语义同 buddy。
+    // 空闲 → 触发通道；serve 的 graceful shutdown 等在途请求（含本响应）跑完再退。
+    if path == "/api/shutdown" && method == Method::POST {
+        if !headers.get("X-Blocknotes-Shutdown").is_some_and(|value| value == "1") {
+            return error_response(AppError::new("FORBIDDEN", "停机请求须带 X-Blocknotes-Shutdown: 1 头"));
+        }
+        let state_guard = state.lock().await;
+        let guard = match state_guard.workspace_lock.acquire() {
+            Ok(guard) => guard,
+            Err(_) => return error_response(AppError::new("WORKSPACE_BUSY", "内核忙（有写入进行中），本次不停机")),
+        };
+        crate::desktop::request_shutdown();
+        let response = json_response(StatusCode::OK, json!({ "ok": true }));
+        drop(guard);
+        return response;
+    }
     let previous_data_dir = state.lock().await.store.data_dir.clone();
     let mut guarded = state.lock().await;
     let mutation = !is_health && method != Method::GET && method != Method::HEAD;
@@ -841,6 +882,87 @@ async fn handle_service_trust_revoke(state: &AppState, name: &str) -> Result<(),
     state.trust.revoke(&space_id, name)?;
     state.services.reconcile(state).await;
     Ok(())
+}
+
+/// 桌面壳平台服务端点（二期 desktop.rs）：偏好 kv 与通知队列。写操作（PUT/POST）
+/// 要求 `X-Blocknotes-Desktop: 1` 头——回环无鉴权（一期决策 5），跨源 fetch 带
+/// 自定义头触发预检而内核不回 CORS，浏览器层天然拦住 drive-by（同 /api/shutdown）。
+/// 读操作（壳轮询 GET）不设门。
+async fn handle_desktop_api(
+    state: &SharedState,
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+    bytes: &Bytes,
+) -> Option<Response> {
+    let desktop_path = path.strip_prefix("/api/desktop/")?;
+    let authorized = headers.get("X-Blocknotes-Desktop").is_some_and(|value| value == "1");
+    let forbidden = || AppError::new("FORBIDDEN", "桌面接口写入须带 X-Blocknotes-Desktop: 1 头");
+
+    if desktop_path == "settings" {
+        let mut state_guard = state.lock().await;
+        return Some(if method == Method::GET {
+            json_response(StatusCode::OK, json!({ "settings": state_guard.desktop.get_settings() }))
+        } else if method == Method::PUT {
+            if !authorized { return Some(error_response(forbidden())); }
+            match json_body(bytes) {
+                Ok(patch) => match state_guard.desktop.set_settings(&patch) {
+                    Ok(settings) => json_response(StatusCode::OK, json!({ "settings": settings })),
+                    Err(error) => error_response(error),
+                },
+                Err(error) => error_response(error),
+            }
+        } else {
+            error_response(AppError::not_found("接口不存在"))
+        });
+    }
+    if desktop_path == "notifications" {
+        let mut state_guard = state.lock().await;
+        return Some(if method == Method::GET {
+            let items: Vec<Value> = state_guard
+                .desktop
+                .undelivered()
+                .iter()
+                .map(|n| json!({ "id": n.id, "kind": n.kind, "title": n.title, "body": n.body, "target": n.target, "createdAt": n.created_at }))
+                .collect();
+            json_response(StatusCode::OK, json!({ "notifications": items }))
+        } else if method == Method::POST {
+            // 入队通道：agent-serve 回合收尾/审批等待时直调（§6.4），target 留给深链消费
+            if !authorized { return Some(error_response(forbidden())); }
+            let body = match json_body(bytes) {
+                Ok(body) => body,
+                Err(error) => return Some(error_response(error)),
+            };
+            let n = state_guard.desktop.notify(
+                body.get("kind").and_then(Value::as_str).unwrap_or("notice"),
+                body.get("title").and_then(Value::as_str).unwrap_or("印记"),
+                body.get("body").and_then(Value::as_str).unwrap_or(""),
+                body.get("target").cloned().unwrap_or(Value::Null),
+            );
+            json_response(StatusCode::CREATED, json!({ "notification": { "id": n.id, "kind": n.kind, "title": n.title, "body": n.body, "target": n.target, "createdAt": n.created_at } }))
+        } else {
+            error_response(AppError::not_found("接口不存在"))
+        });
+    }
+    if desktop_path == "notifications/delivered" && method == Method::POST {
+        if !authorized { return Some(error_response(forbidden())); }
+        let ids: Vec<u64> = json_body(bytes)
+            .ok()
+            .and_then(|body| body.get("ids").and_then(Value::as_array).cloned())
+            .map(|list| list.iter().filter_map(Value::as_u64).collect())
+            .unwrap_or_default();
+        let mut state_guard = state.lock().await;
+        state_guard.desktop.mark_delivered(&ids);
+        return Some(json_response(StatusCode::OK, json!({ "ok": true, "delivered": ids.len() })));
+    }
+    if desktop_path == "notifications/test" && method == Method::POST {
+        // 设置页「发送测试通知」：壳 toast 链路的确定性验证入口
+        if !authorized { return Some(error_response(forbidden())); }
+        let mut state_guard = state.lock().await;
+        let n = state_guard.desktop.notify("test", "印记", "这是一条测试通知（桌面壳通知链路验证）", Value::Null);
+        return Some(json_response(StatusCode::CREATED, json!({ "notification": { "id": n.id } })));
+    }
+    None
 }
 
 /// 反代是否为伴生服务代理路径：`/api/plugins/<名>/api/<rest>`（M4 §3.4 门禁豁免判定）。

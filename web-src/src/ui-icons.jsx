@@ -36,6 +36,8 @@ export const UI_ICON_SLOTS = {
   syncTab:  { emoji: "🔄", names: ["sync", "syncpack", "refresh", "cloud-sync", "sync-circle", "autorenew", "update", "cloud"] },
   // 设置页的「加密」页签：锁/盾/钥匙类图标
   vaultTab: { emoji: "🔒", names: ["lock", "lock-outline", "shield-lock", "shield", "key-variant", "security"] },
+  // 设置页的「桌面」页签：显示器/桌面/电脑类字形
+  desktop:  { emoji: "🖥️", names: ["monitor", "desktop", "display", "computer", "laptop", "screen"] },
   about:    { emoji: "ℹ️", names: ["information", "information-outline", "info", "help-circle", "about", "help"] },
   // 模型中心（原生插件的设置页导航）：脑 / 芯片 / 机器人类字形。思源系图标包多半没有这类字形，
   // 故带内核自带的同风格字形（glyph）兜底

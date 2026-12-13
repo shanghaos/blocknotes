@@ -9,7 +9,7 @@ import { t } from "../i18n.js";
 import { agentContextRegistry, blockMenuRegistry, commandsRegistry, paneUi, panesRegistry } from "../plugins/registry.js";
 import { ChatPane } from "./ChatPane.jsx";
 
-// ---- 入口 1：右栏面板（无文档也可用）----
+// ---- 入口 1：右栏面板（无文档也可用）；切换键在顶部工具栏（topbar 标记）----
 panesRegistry.register({
   id: "kernel/agent",
   title: t("助手"),
@@ -17,6 +17,7 @@ panesRegistry.register({
   order: 5,
   docScoped: false,
   keepOpen: true, // 未固定时也不随点击面板外部收起：打开后保持显示（Esc 仍可关）
+  topbar: true, // 面板本体仍在右栏，切换键放顶栏：设置/插件视图没有面包屑行，顶栏键全局可用
   component: ChatPane,
 });
 

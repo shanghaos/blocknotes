@@ -1,0 +1,188 @@
+# 印记桌面壳（D1）实施设计：Tauri 2 窗口 + 内核进程托管
+
+> 状态：**D1 已随本篇落地**（§7）；**二期（P1–P3）已于 2026-12-13 实施并验证**（§8，含与 §6 的偏差）；三期不进二期（§6.6 维持）。
+> 参照系：buddy 的桌面壳（`buddy-blocknotes/src-tauri`，Tauri 2，`main.rs` 784 行 + 手写回环 HTTP 客户端 79 行）——进程模型与能力面照它的形态移植，移植时修掉三个已确认缺陷（§1）。
+
+## 0. 决策记录（2026-12-13）
+
+| # | 决策 | 内容 |
+| --- | --- | --- |
+| 1 | 技术栈 | Tauri 2（WebView2）。壳工程放 `desktop/`，**独立 Cargo workspace**（空 `[workspace]` 表），不进 `rust/`——壳与内核发布节奏分离，buddy 同款决策（其 `src-tauri` 注释「Detached from the daemon workspace on purpose」） |
+| 2 | 进程模型 | 壳按路径找内核（`BLOCKNOTES_KERNEL_PATH` > 壳 exe 旁 > `bin/`），spawn `serve --port <固定端口> --data <目录>`；**复用先于拉起**：数据目录 `.blocknotes-kernel.json` 指向的健康内核直接复用（驻留 dev:all 的 24391、手工 `serve` 的都能共享窗口） |
+| 3 | 固定端口 | 默认 **4399**（`BLOCKNOTES_SHELL_PORT` 覆盖）。理由：印记前端偏好全部按 origin 存 localStorage（`bn.theme`、`bn.lang`、工作区布局、dock 顺序等 39 处），随机端口每次启动丢全部设置；buddy 没有这层约束（偏好全在守护进程侧），印记必须有固定 origin。端口被别的程序占了才回落一次 `--port random`（罕见，代价是丢偏好） |
+| 4 | 首期范围 | 原生窗口、托盘（打开印记/退出）+ 关闭到托盘、单实例、监督探活（`/api/health`，3 拍失联→退避重启 500ms→30s×5 次）、退出时结束**自己拉起的**内核（复用实例一律不动）、外链开系统浏览器、同源新窗开子 webview 窗口、导出下载落「下载」目录 |
+| 5 | 内核零改动 | 不做 `/api/shutdown`：回环无鉴权，无门禁的停机端点等于给任何本地网页一个 drive-by 杀进程的口子；带自定义头门禁的优雅停机列二期。退出对拉起的内核用进程终止——SQLite 崩溃安全（rollback journal / WAL），伴生服务走内核的 Job Object（`KILL_ON_JOB_CLOSE`）连带回收，`agent-serve` 还有内核 pid 轮询自退 |
+| 6 | 标题栏 | 原生（`decorations: true`），**前端零改动**。融入式（buddy 的 showTitleBar=0 + 顶栏窗口按钮 + 拖拽面）列二期——要动顶栏结构与全部相关冒烟 |
+| 7 | 页面 IPC | capability `remote.urls` 放行 `http://127.0.0.1:*` / `http://localhost:*`，权限只给窗口控制最小面（为二期融入式预留）；`withGlobalTauri: true`（二期前端要用 `__TAURI__`）；CSP null（沿用现状）。首期前端不调任何 IPC，纯同源页面 |
+| 8 | 应用图标 | 现画：苔绿圆角方 + 白「印」（System.Drawing），`cargo tauri icon` 生成全套 ico/png |
+| 9 | 托盘语言 | 固定中文（壳读不到 localStorage 的 `bn.lang`），`BLOCKNOTES_SHELL_LANG=en` 可切英文 |
+
+**我的取舍（用户未逐项确认）**：首期四项范围（含托盘、不含通知/自启/深链）、交付到「开发态可用 + NSIS 配置就绪」、原生标题栏、固定端口 4399、退出默认结束拉起的内核。均可在后续按需调整，改固定端口要连动 `docs` 与脚本默认值。
+
+## 1. 与 buddy 壳的差异：移植修正清单
+
+buddy 壳源读发现的三个缺陷，移植时修掉：
+
+1. **静态地址永不刷新**：buddy 用 `OnceLock` 存内核地址，监督线程重启拿到新端口后 `set` 二次失败静默——探活继续打旧端口、通知/更新轮询继续用旧基址。印记壳改用 `RwLock<Option<String>>`，监督线程换址后全量刷新。
+2. **内核拉起晚于单实例注册**：buddy 在 `main()` 先 `ensure_daemon` 再建 Builder，壳 A 驻留托盘且内核已死时，壳 B 会多拉一个孤儿内核（A 退出杀不到它）。印记壳把内核拉起挪进 `setup()`——single-instance 是第一个注册的插件，第二实例在 `setup` 之前就被转发退出。
+3. **新窗口与下载静默丢弃**：buddy 没注册 `on_new_window`/`on_download`，wry 对未处理的 new-window 直接 `SetHandled(true)`——`window.open` / `target="_blank"` 在壳里全部无效。印记有两处依赖：文档导出（`window.open('/api/docs/<id>/export.md')`，`Content-Disposition: attachment`）、编辑器 Ctrl+点链接与设置页 GitHub 链接、白板弹出预览。印记壳：同源/blob 请求 → `Create` 子 webview 窗口；跨源 http(s) → `Deny` + 系统浏览器；下载统一改写到「下载」目录。
+
+照 buddy 保留的：`disable_drag_drop_handler()`（印记有页内 HTML5 拖拽——数据库导入拖文件、块拖拽、白板）、`CREATE_NO_WINDOW` 拉起控制台子系统的内核、致命错误弹原生 `MessageBoxW`（GUI 子系统下 stderr 不可见）。
+
+不带的（印记无对应内核端点，二期）：agent 子窗口、深链路由、通知轮询、自动更新、全局热键、Windows 透明 + Acrylic（印记是全幅不透明 UI，没有毛玻璃条带）。
+
+## 2. 壳内职责
+
+| 职责 | 行为 |
+| --- | --- |
+| 主窗口 | label `main`，标题「印记」，1280×820（min 720×560），原生标题栏，URL `http://127.0.0.1:<port>/` |
+| 托盘 | 菜单「打开印记 / 退出」；左键单击激活主窗；主窗关闭 = 隐藏到托盘（真正退出走托盘菜单） |
+| 单实例 | 第二次启动转发到已运行实例并聚焦主窗；参数带 `--quit` 则让已运行实例优雅退出（脚本化退出通道，同 buddy 壳处理 `--agent` 参数的路数，也是退出钩子的确定性验证入口） |
+| 内核发现/拉起 | 先复用（`.blocknotes-kernel.json` 的 pid 健康可达）→ 不健康才 spawn，等文件 pid 等于子进程 pid 且 `/api/health` 200（20s 上限）；绑定失败（内核 exit 1）回落 `--port random` 再试一次 |
+| 监督 | 3s 一拍探活；3 拍失联 → 退避重启（500ms×2ⁿ 封顶 30s，5 次），耗尽后睡 1 小时保持托盘可手动再启；重启拿到新地址 → 刷新壳内静态地址 + 主窗 `location.replace` |
+| 退出 | `RunEvent::ExitRequested` → 环境变量未关停（`BLOCKNOTES_SHELL_KEEP_KERNEL=1` 跳过）且 `.blocknotes-kernel.json` 的 pid 仍是本壳拉起的 pid → `taskkill /F /PID`（unix `kill -TERM`）；复用实例、pid 已易主的实例一律不动 |
+| 外链/新窗 | 见 §1.3 |
+| 下载 | `DownloadEvent::Requested` 把落盘路径改写到系统「下载」目录（文件名取 URL 路径末段），`Finished` 只记日志 |
+
+数据目录：`BLOCKNOTES_DATA` > Tauri `app_data_dir()`（`%APPDATA%\app.blocknotes.desktop`），壳保证目录存在后传给内核 `--data`。开发脚本固定指向 `.dev-data`。
+
+## 3. 目录与文件
+
+```
+desktop/                      独立 workspace（壳 = blocknotes-desktop）
+  Cargo.toml                  tauri 2（tray-icon + image-png）+ single-instance 插件
+  build.rs                    tauri_build::build()
+  tauri.conf.json             productName BlockNotes / identifier app.blocknotes.desktop / frontendDist ../web / targets [nsis]
+  tauri.windows.conf.json     bundle.resources：bin/blocknotes.exe、web/、core.mjs、plugin.json、bazaar/、plugin/ 全塞安装目录
+  capabilities/main.json      remote.urls 回环通配端口 + 窗口控制最小面
+  icons/                      cargo tauri icon 产物
+  src/main.rs                 壳主体（拉起/复用/监督/托盘/单实例/新窗/下载/退出）
+  src/http.rs                 手写回环 HTTP 客户端（照 buddy，去 token——印记内核无鉴权）
+scripts/start-desktop.sh      开发启动脚本
+```
+
+安装形态运行时布局（与内核 release 的根目录自举对齐：从 exe 向上找含 `plugin.json` 与 `web/` 的目录）：壳 exe 旁即 `blocknotes.exe`、`web\`、`core.mjs`、`plugin.json`、`bazaar\`、`plugin\`——内核根目录解析第一步命中，无需环境变量。
+
+## 4. 开发与构建
+
+```bash
+bash scripts/start-desktop.sh        # 开发：复用 .dev-data 里驻留的 dev:all 内核（24391），不另拉进程
+BLOCKNOTES_SHELL_PORT=4399 bash scripts/start-desktop.sh   # 内核没在跑时壳自己拉起
+cd desktop && cargo tauri build      # NSIS 安装包 → desktop/target/release/bundle/nsis/
+```
+
+- 壳窗口加载的是**内核伺服的 `web/` 构建产物**（与 buddy 一致，壳内无 vite HMR）；改前端后 `pnpm build` 再重开窗口即可。
+- 本机前置已备：cargo-tauri CLI 2.11.4、NSIS/WiX 在 `%LOCALAPPDATA%\tauri` 缓存、WebView2 Runtime 158、VS18 + MSVC 14.50。
+- dev 与 release 的内核二进制都走 `bin/blocknotes.exe`（壳按 `BLOCKNOTES_KERNEL_PATH` / exe 旁 / `../../../bin` 三级找）。
+
+## 5. 验收
+
+1. `cargo test`（desktop/）：内核发现文件解析、按 exe 目录定位内核、导出文件名提取——纯函数单测。
+2. `cargo build`（desktop/）零警告通过；`rust/` 与 `web-src/` 不动（内核零改动、web/ 不重建——工作区里有其他在途改动）。
+3. 运行验证（对驻留 dev 内核）：复用 24391 不另拉进程 → 关窗进托盘、内核仍在 → 托盘「打开印记」唤回 → 托盘「退出」壳退、复用的内核仍活着 → 二次启动聚焦既有窗口 → 壳内 Ctrl+点外链开系统浏览器 → 文档导出落到「下载」目录。
+4. 既有冒烟零改动（全部直拉内核，不经壳）。
+
+## 6. 二期实施方案（2026-12-13 落定，未实施）
+
+### 6.0 分期与依赖
+
+```
+P1（一次交付，按序）: 桌面设置端点 → 融入式标题栏 → 优雅停机 + 装机自举实测
+P2: 系统通知（依赖 P1 的设置端点做通知开关）
+P3: 深链、开机自启（自启依赖 P1）
+三期（建议不进二期）: 自动更新、macOS/Linux
+```
+
+### 6.1 P1-1 桌面设置端点 + 设置页「桌面」分组
+
+**公共底座**：壳读不到页面的 localStorage，二期所有偏好项（标题栏形态、关闭是否进托盘、退出是否停内核、通知开关、自启）都要存内核。
+
+- **内核**：`GET/PUT /api/desktop/settings`——kv、白名单键（非白名单拒绝，照 buddy `desktop.rs` 的校验）、缺省值内建；无鉴权但键值无破坏性，CSRF 面可接受。
+- **壳**：后台线程 5s 轮询镜像偏好到原子量（照 buddy `spawn_background_services` 的 `read_shell_prefs`）。
+- **前端**：设置页新增「桌面」分组（设置项与端点键一一对应）。
+
+量级：内核 ~80 行、壳 ~60 行、前端一个分组。冒烟：API 级（settings 往返 + 白名单拒绝）。
+
+### 6.2 P1-2 融入式标题栏（buddy 同款，可切换）
+
+- **壳**：`decorations` 随设置项 `showTitleBar` 切换（轮询到变更就 `set_decorations`，buddy 同款）；窗口控制权限已在 D1 capability 里预留（minimize / toggle-maximize / close / start-dragging / is-maximized）。
+- **前端**：顶栏并入三个窗口按钮（`__TAURI__.window.getCurrentWindow()` 最小面，`withGlobalTauri` D1 已开）；顶栏空白处按下调 `startDragging`，双击切最大化——**`startDragging` 是模态循环会吞后续 mouse 事件，原生 dblclick 不可靠，必须自计时识别**（500ms 内两次按下、位移 <6px，buddy `App.tsx:2073-2108` 的实现是底本）；落点必须让位于按钮/链接/输入（`closest("button, a, input, …")` 判定）。
+- **验证成本是二期最大的**：顶栏按钮、双击、拖拽与既有顶栏交互（同步菜单、主题切换、页签栏）逐个过，顶栏相关冒烟同步改写。
+
+### 6.3 P1-3 优雅停机 + NSIS 装机自举实测
+
+- **内核**：`POST /api/shutdown`，**必须带自定义头门禁**（如 `X-Blocknotes-Shutdown: 1`）——无鉴权回环上，无门禁的停机端点等于给任意本地网页一个 drive-by 杀进程的口子；跨源 fetch 带自定义头会触发预检、内核不回 CORS，浏览器层天然拦住。触发 axum 优雅停机（graceful shutdown 通道）。
+- **壳**：退出钩子先调该端点，失败（未升级的旧内核）再 `taskkill /F` 兜底；409 语义同 buddy（忙则保留，可带提示）。
+- **装机实测清单**：安装 NSIS 包 → 根目录自举（内核从 exe 旁定位 `web/`、`core.mjs`、`plugin.json`、`bazaar/`、`plugin/`）→ 数据目录落 `%APPDATA%\app.blocknotes.desktop` → 关窗/托盘/退出语义 → 卸载残留检查（数据目录是否保留）。
+
+### 6.4 P2 系统通知
+
+- **内核**：通知队列端点（环形 100 条 + `POST /delivered` 确认 + test，照 buddy `/v1/desktop/notifications` 形态）。**入队通道是关键设计点**：`turn.completed`/失败/`approval.required` 产生在 agent-serve 子进程——agent-serve 已有 `--kernel-port`，完成回合/需要审批时直调内核入队端点；内核侧不用另建事件总线。
+- **壳**：4s 轮询 → toast → ack（buddy `notify_undelivered` 原样）。**平台限制**：Windows toast 无点击回调，点击激活靠托盘左键（buddy 同款取舍，`target` 字段留给后续深链消费）。
+- 开关进 P1 设置分组；冒烟 API 级（入队→查询→确认）。
+
+### 6.5 P3 小件
+
+- **深链 `blocknotes://doc/<id>?f=<block>`**：deep-link 插件 + single-instance 的 deep-link feature + `plugins.deep-link.desktop.schemes` 配置；路由 = 主窗 `location.replace` 到对应 hash（前端 hash 路由现成，零改动）。Windows 只对安装版生效（NSIS 自动注册），dev 用 `register_all`；冒烟难自动化，人工验证。
+- **开机自启**：`tauri-plugin-autostart` 插件 + P1 设置项一个开关。
+
+### 6.6 三期（建议不进二期）
+
+- **自动更新**：发布通道（LAN Gitea `192.168.3.66:3000` / GitHub Pages）、更新清单 + SHA-256 校验、最低版本门禁页、安装器交接（壳退出前 spawn 安装包）。buddy 仅 updates.rs 就 37.5KB；当前无发布节奏，做了没东西可发。
+- **macOS/Linux**：壳代码已留 cfg 分支（`kill -TERM`、`open`/`xdg-open`），但内核 bin 只有 Windows（`plugin.json` 写死 `bin/blocknotes.exe`）——跨平台是内核构建的前置，不是壳的事。
+
+## 7. 落地记录（2026-12-13）
+
+**已实施，与设计的偏差**：① 单实例转发加了 `--quit`（§2，实施中为验证退出钩子补的脚本化退出通道）；② 图标目录只保留桌面用的 `icon.ico/png`、`32/64/128(.2x).png`、`icon.icns` 与生成源 `icon-src.png`（`cargo tauri icon` 顺带产出的 Appx/iOS/Android 变体已删）。
+
+**交付清单**：`desktop/`（Cargo.toml、build.rs、tauri.conf.json、tauri.windows.conf.json、capabilities/main.json、icons/、src/main.rs 530 行含 4 组单测、src/http.rs）、`scripts/start-desktop.sh`、README「桌面壳」小节、`.gitignore` 两行（desktop/target、desktop/gen）、截图 `docs/2026-12-13-blocknotes-desktop-shell-light.png`。内核零改动，`web/` 与 `bin/` 未动（工作区另有一条会话的在途改动，未受影响）。
+
+**验证结果**（本机 Windows 11，dev 内核驻留 24391）：
+
+- `cargo test`：4/4 通过（内核发现文件解析、按 exe 目录定位内核、同源判定端口防前缀混淆、下载文件名取舍）；`cargo build` 零告警。
+- **复用**：壳对 `.dev-data` 启动 → 直接复用驻留 dev 内核（pid 37620 未变，`.blocknotes-kernel.json` 未改写）。
+- **窗口**：截图确认原生标题栏 + 完整 UI 渲染（截图见 `docs/2026-12-13-blocknotes-desktop-shell-light.png`）。
+- **关闭到托盘**：WM_CLOSE → 主窗隐藏、进程与托盘存活。（插曲：.NET 的 `MainWindowHandle` 返回的是壳的辅助窗 `app.blocknotes.desktop-siw` 而非主窗，首个可见性探测看错了窗口——枚举全部顶层窗口后确认主窗确已隐藏。）
+- **单实例**：第二进程秒退；已运行实例的主窗被唤回（`show_main` 生效）。
+- **退出语义**：壳退出（硬杀与 `--quit` 优雅退出两路都验过）后，复用的 dev 内核始终存活。
+- **拉起路径**：干净数据目录 → 壳拉起内核于固定端口 4399（内置插件自动播种、agent-serve 与 feishu-collector 伴生服务随内核拉起）。
+- **退出回收**：`--quit` 优雅退出 → 拉起的内核与其伴生服务被回收（Job Object 连带）、4399 失联；复用的 dev 内核不受影响。
+
+**未验**：托盘菜单的点击路径（UIA 自动化没有找到托盘按钮，`--quit` 走的是同一 `app.exit(0)` 汇聚点，行为等价；托盘左键单击与菜单交互留人工确认）；NSIS 安装包见下。
+
+**NSIS 构建**：`cargo tauri build` 已跑通（产物在 `desktop/target/release/bundle/nsis/`），resources 映射（bin/blocknotes.exe、web/、core.mjs、plugin.json、bazaar/、plugin/ 落安装目录）随打包生效；安装后的根目录自举（内核从 exe 旁定位 web/ 等）未装机实测，列二期首项。
+
+## 8. 二期落地记录（2026-12-13）
+
+**P1–P3 全部实施并验证**。交付：内核 `rust/src/desktop.rs`（偏好 kv + 通知队列 + 停机通道，4 组单测）+ `api.rs` 端点与优雅停机接线 + `agent/turn.rs` 入队点与 `agent/mod.rs` 入队助手；壳 `http.rs` 重写（响应体/chunked 解析 + get_json/post_json/shutdown_kernel，3 组单测）+ `main.rs`（偏好轮询、通知轮询、set_decorations、优雅停机退出钩子、深链、自启）+ 三个插件依赖（notification / deep-link / autostart，single-instance 加 deep-link feature）；前端 `shell-window.jsx`（窗口按钮/拖拽/双击 + `__TAURI__` 门控）+ App.jsx 顶栏接线 + settings.jsx「桌面」分组 + ui-icons `desktop` 槽位 + style.css 窗口控制样式；冒烟 `smoke/smoke_desktop.mjs`。
+
+### 8.1 与 §6 的偏差
+
+1. **偏好值用 JSON 布尔**，不照 buddy 的字符串 kv（"1"/"0"）：GET 返回含缺省的全量对象，PUT 部分键更新、未知键整批拒绝（不留半截状态）。
+2. **写操作统一自定义头门禁**（§6 只给 shutdown 定了）：`PUT /api/desktop/settings` 与全部通知 POST 要求 `X-Blocknotes-Desktop: 1`——回环无鉴权，跨源 fetch 带自定义头触发预检而内核不回 CORS，浏览器层天然拦住 drive-by 篡改偏好/塞假通知。GET（壳轮询）不设门。
+3. **设置页「桌面」分组带「发送测试通知」按钮**（走 `/api/desktop/notifications/test`），是壳 toast 链路的确定性验证入口。
+4. **融入式标题栏缺省开**（`showTitleBar` 缺省 false = 融入式；§0 决策 6 首期是原生标题栏）：对齐 buddy 壳的实际使用形态（showTitleBar=0），设置页可切回。前端窗口按钮/拖拽面全部 `__TAURI__` 门控——**浏览器与冒烟环境整块不渲染，§6.2 预期的「顶栏相关冒烟同步改写」实际为零改动**。
+5. **前端 hash 路由确认现成**（`controller.js handleHash`，格式 `#/d/<docId>?f=<blockId>`）：深链路由零前端改动，壳把 `blocknotes://doc/<id>?f=<block>` 转成 `#/d/...` 哈希跳转（§6.5 的判断成立；review 中一度误判不存在，系 grep 前缀写错）。
+6. **内核顺带接管 Ctrl+C**（graceful shutdown 与停机通道 select，照 buddyd）。
+7. **通知队列内存态**（重启即清，对齐 buddy）；`notificationsEnabled=false` 时壳仍轮询并 ack（只不弹），队列不积压。
+8. **装机实测前把安装位内核替换为本期 release 内核**（模拟应用更新）：安装包 resources 源是 `bin/blocknotes.exe`（被用户驻留 dev 服务锁定，无法换新），不替换则装出来的壳只有旧内核、桌面特性全部降级。
+
+### 8.2 验证结果（本机 Windows 11）
+
+- **单测**：内核 `cargo test` 153 通过（新增 desktop.rs 3 组）；壳 `cargo test` 7 通过（新增 http.rs 3 组）；`cargo check` 零新告警。
+- **冒烟**：`smoke_desktop.mjs` 23/23 全绿（缺省形状、白名单/类型/缺头拒绝、往返落盘、通知入队/查询/确认/test、shutdown 门禁与优雅退出）；主冒烟 216/216、agent 冒烟 56/56 回归全绿（turn.rs 入队点在该链路被实际执行）。
+- **壳运行验证**（隔离数据目录 + CDP 断言）：初始融入式（win-controls 渲染、client=1280×820 无非客户区）；`showTitleBar` 两向切换即时生效（native 相位 win-controls 消失、融入式恢复）；`launchAtLogin` 两向切换与注册表 `Run` 键同步增删；通知开关关=只 ack 不弹、开=toast+ack（toast 曾实际弹出一次）；深链第二实例转发 → 主窗 hash 命中 `#/d/<docId>`、第二实例秒退；`exitStopsKernel=false` 时 `--quit` 保留内核、重启复用（pid 不变）、`true` 时优雅停机。
+- **装机实测**：NSIS 静默安装 → 根目录自举布局齐（bazaar/ web/ core.mjs plugin.json plugin/ 与壳 exe 同层）→ 数据目录落 `%APPDATA%\app.blocknotes.desktop` → 装机态桌面端点可用 → `--quit` 优雅停机 → 卸载后安装目录/开始菜单/深链注册全部移除、**数据目录按设计保留**。
+- **教训一条**：tao 0.38 在 Windows 用 WM_NCCALCSIZE 抑制非客户区，`WS_CAPTION` 样式位残留——判无框要用 client rect 对 window rect 的差，不能看样式位。
+
+### 8.3 未验（留人工）
+
+- 顶栏拖拽/双击最大化的实际手感（`startDragging` 是模态循环，指针行为难自动化；逻辑照 buddy App.tsx 逐行移植，落点让位判定用 `closest("button, a, input, …")`）。
+- 托盘菜单点击路径（D1 遗留，`--quit` 与菜单走同一汇聚点，行为等价）。
+- Windows toast 的点击回调（平台无此能力，§6.4 已记录；`target` 字段留给三期深链消费）。
+
+### 8.4 遗留陷阱与运维提示
+
+- **`bin/blocknotes.exe` 被 dev 服务锁定，仍是旧内核**：安装包 resources 源在 bin/，装机前需把 bin/ 换新（或如本次实测那样装后覆盖安装位内核），否则桌面特性全部降级（偏好轮询落缺省、停机走 taskkill 兜底、无通知）。
+- **勿把内核副本放进壳 exe 旁**：find_kernel 是「exe 旁 > bin/」优先级，exe 旁的旧副本会压过更新过的 bin/（D1 曾在 desktop/target/debug/ 留过一份，已清理）。
+- **`blocknotes-desktop.exe --quit` 在无实例时会成为新主实例**（单实例模式固有语义，buddy 同款）：脚本化退出前要先确认实例在跑。

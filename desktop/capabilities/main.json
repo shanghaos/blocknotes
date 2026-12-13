@@ -1,0 +1,24 @@
+{
+  "identifier": "main-window-controls",
+  "description": "回环内核页面在壳内的窗口控制最小面（二期融入式标题栏用；首期前端不调 IPC）",
+  "windows": ["main", "popup-*"],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:*",
+      "http://localhost:*",
+      "http://127.0.0.1",
+      "http://localhost"
+    ]
+  },
+  "permissions": [
+    "core:default",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "core:window:allow-is-maximized",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-set-focus"
+  ]
+}

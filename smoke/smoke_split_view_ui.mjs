@@ -133,13 +133,13 @@ try {
   };
   drainErrors();
 
-  // S1 初始单栏，顶栏有拆分按钮
+  // S1 初始单栏，面包屑栏有拆分按钮（已从顶栏移入）
   const s1 = await cdp.eval(`(() => ({
     single: Boolean(document.querySelector('.split-workspace.split-single')),
-    toggle: Boolean(document.getElementById('btn-split-view')),
+    toggle: Boolean(document.querySelector('.rp-toolbar #btn-split-view')) && !document.querySelector('.topbar #btn-split-view'),
     splitView: window.__bnApp.splitView,
   }))()`);
-  check("S1 初始单栏且顶栏提供拆分按钮", s1.single && s1.toggle && s1.splitView === false, JSON.stringify(s1));
+  check("S1 初始单栏且面包屑栏提供拆分按钮（顶栏不再有）", s1.single && s1.toggle && s1.splitView === false, JSON.stringify(s1));
 
   // S2 点击拆分 → 双栏出现、镜像只读、两栏都渲染同一文档的块
   await cdp.eval(`document.getElementById('btn-split-view').click()`);

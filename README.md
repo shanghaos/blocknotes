@@ -766,6 +766,28 @@ bin/blocknotes.exe serve --port 4391 --data D:/notes --open   # 固定端口 + �
 - MCP 工具面属于 buddy 集成能力，独立运行时没有；其余功能（编辑/反链/
   嵌入/检索/历史/导入导出）完全一致。
 
+### 桌面壳（Tauri 2）
+
+`desktop/` 是独立的壳工程（不进 rust/ 工作区）：原生窗口 + 内核进程托管——
+壳按 `BLOCKNOTES_KERNEL_PATH` > 壳 exe 旁 > `bin/` 找到内核，复用数据目录里
+健康可达的实例，没有才 spawn（固定端口 4399 保 localStorage 偏好，被占回落
+随机端口）；每 3s 探活 `/api/health`，失联退避重启；退出只结束自己拉起的内核。
+带托盘（关闭进托盘）、单实例（二次启动聚焦既有窗口，`--quit` 让已运行实例
+优雅退出）、外链开系统浏览器、文档导出落「下载」目录。
+
+壳的形态偏好（融入式标题栏、关闭进托盘、退出停内核、系统通知、开机自启）
+存内核 `GET/PUT /api/desktop/settings`（设置页「桌面」分组），壳每 5s 轮询镜像；
+融入式标题栏隐藏系统标题栏、顶栏出窗口按钮与拖拽面（仅壳内生效，浏览器/冒烟
+不受影响）。`POST /api/shutdown`（带 `X-Blocknotes-Shutdown` 头门禁）做优雅停机。
+深链 `blocknotes://doc/<id>?f=<block>`（安装版自动注册，路由到 `#/d/<id>`）。
+Agent 回合完成/失败、等待审批经内核通知队列出系统 toast（agent-serve 直调入队）。
+设计文档与落地记录：`docs/2026-12-13-blocknotes-desktop-shell.zh-CN.md`。
+
+```bash
+bash scripts/start-desktop.sh        # 开发：复用 .dev-data 里 dev:all 的内核；壳窗口伺服 web/ 构建产物（无 HMR）
+cd desktop && cargo tauri build      # NSIS 安装包 → desktop/target/release/bundle/nsis/（resources 自动带 bin/blocknotes.exe、web/ 等）
+```
+
 安装进 buddy：插件市场 → 本地目录安装，源填
 `local-dir:E:\workspace\Project\buddy\plugins\blocknotes`。安装后
 「小程序」页签出现印记卡片，「打开应用」启动窗口；MCP 服务器

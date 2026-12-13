@@ -1,0 +1,27 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "BlockNotes",
+  "version": "0.1.0",
+  "identifier": "app.blocknotes.desktop",
+  "build": {
+    "frontendDist": "../web"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "resources": {}
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": { "schemes": ["blocknotes"] }
+    }
+  }
+}

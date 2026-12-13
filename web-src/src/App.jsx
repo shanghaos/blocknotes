@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { animate } from "motion";
 import { AnimatePresence, motion } from "motion/react";
 import { backdropVariants, paneClipTransition, sidePaneContentVariants, SIDE_PANE_EXIT_MS, usePresence } from "./ui-motion.js";
-import { Columns2, MoreHorizontal, PanelRight } from "lucide-react";
+import { MoreHorizontal, PanelRight } from "lucide-react";
 import { AppController } from "./controller.js";
 import { SiyuanDockLayer } from "./siyuan/SiyuanDockLayer.jsx";
 import { IconGlyph } from "./doc-icon.jsx";
@@ -24,6 +24,7 @@ import { CommandPalette } from "./command-palette.jsx";
 import "./kernel-contribs.js"; // docKinds/commands 内置条目
 import "./agent/kernel-contribs.js"; // 聊天面板入口与上下文贡献（M5 §3.8）
 import { useI18n } from "./i18n.js";
+import { WindowControls, isTauriShell, useDesktopSettings, useShellDrag, useShellMaximized } from "./shell-window.jsx";
 
 // 右面板状态持久化（bn.rightPane）：记住打开的页签、开合、固定与左右侧，刷新/重启后恢复。
 // 与 bn.docSort 同款独立键；恢复时校验页签形态，非法值回落大纲。
@@ -505,6 +506,17 @@ export function App() {
   // 面板槽位（M4 §3.5）：条目增删驱动工具栏按钮与「卸载即回滚」；paneUi 驱动 ctx.ui.openPane
   useSyncExternalStore(panesRegistry.subscribe, () => panesRegistry.version);
   const paneNonce = useSyncExternalStore(paneUi.subscribe, paneUi.getSnapshot);
+  // 桌面壳融入式标题栏（二期 §6.2）：__TAURI__ 门控——浏览器与冒烟环境整块休眠，
+  // 偏好 showTitleBar=false（融入式）才渲染窗口按钮并接管顶栏拖拽
+  const desktopSettings = useDesktopSettings();
+  const titleBarHidden = isTauriShell() && desktopSettings?.showTitleBar === false;
+  const shellMaximized = useShellMaximized(titleBarHidden);
+  const onTopbarMouseDown = useShellDrag(titleBarHidden);
+  useEffect(() => {
+    // 镜像到 :root：CSS 按壳形态微调（同 rail/shell-band 的镜像口径）
+    if (titleBarHidden) document.documentElement.dataset.shellIntegrated = "1";
+    else delete document.documentElement.dataset.shellIntegrated;
+  }, [titleBarHidden]);
   const kindEntry = (app.currentDoc ? kindEntryFor(app.currentDoc.kind) : null)
     || (app.currentDoc ? pluginRegistry.docKinds.get("doc") : null);
   // 插件登记的文档类型：新建入口与内核白板/多维表格并列（设计 §3.5「新建入口遍历注册表」）
@@ -658,7 +670,12 @@ export function App() {
 
   return (
     <>
-      <header className={`topbar has-dock${app.notebookPaneOpen ? "" : " notebook-collapsed"}`} aria-label={t("笔记工具栏")} style={dlWidthStyle}>
+      <header
+        className={`topbar has-dock${app.notebookPaneOpen ? "" : " notebook-collapsed"}`}
+        aria-label={t("笔记工具栏")}
+        style={dlWidthStyle}
+        onMouseDown={onTopbarMouseDown || undefined}
+      >
         <div className="topbar-rail-spacer" aria-hidden="true" />
         <div className="topbar-left">
           <SpaceSwitcher app={app} variant="bar" />
@@ -679,6 +696,22 @@ export function App() {
               {item.icon && <SlotIcon slot={item.icon} />}
               {!item.icon && (item.title || item.id)}
             </button>
+          ))}
+          {/* 面板顶栏切换键（panesRegistry 带 topbar 标记的条目，如内核助手）：
+              面板本体仍在右栏，这里只放开关——顶栏全视图常驻，设置/插件视图下也能开 */}
+          {[...panesRegistry.all()].filter((entry) => entry.topbar).sort((a, b) => (a.order ?? 100) - (b.order ?? 100)).map((entry) => (
+            <button
+              key={entry.id}
+              type="button"
+              id={`btn-topbar-pane-${entry.id}`}
+              className={`tb-btn${rightPaneOpen && rightPaneTab === `pane:${entry.id}` ? " active" : ""}`}
+              title={t(entry.title || entry.id)}
+              aria-label={t(entry.title || entry.id)}
+              aria-pressed={rightPaneOpen && rightPaneTab === `pane:${entry.id}`}
+              aria-controls="rightpane"
+              disabled={Boolean(entry.docScoped) && !app.currentDocId}
+              onClick={() => selectRightPane(`pane:${entry.id}`)}
+            >{entry.icon}</button>
           ))}
           {siyuanHost.hasSyncCommand() && !isMobile && (
             <button id="btn-sync-notes" className="tb-btn" title={t("同步笔记 (Ctrl+Shift+S)")}
@@ -706,14 +739,14 @@ export function App() {
                 } })}
               ><SlotIcon slot="import" /></button>
               <button id="btn-save" className="tb-btn" title={t("立即保存 (Ctrl+S)")} onClick={() => app.saver?.flush()}><SlotIcon slot="save" /></button>
-              <button id="btn-split-view" className={`tb-btn${app.splitView ? " active" : ""}`} title={t(app.splitView ? "关闭拆分视图" : "拆分视图（同文档双窗）")}
-                aria-pressed={app.splitView} onClick={() => app.toggleSplitView()}><Columns2 size={16} strokeWidth={1.8} aria-hidden="true" /></button>
               <button id="btn-side-pane" className={`tb-btn${app.sideOpen ? " active" : ""}`} title={t(app.sideOpen ? "关闭右侧栏" : "打开右侧栏")}
                 aria-pressed={app.sideOpen} onClick={() => app.toggleSidePane()}><PanelRight size={16} strokeWidth={1.8} aria-hidden="true" /></button>
               <button id="btn-settings" className="tb-btn" title={t("设置")} onClick={() => app.openSettings()}><SlotIcon slot="settings" /></button>
               <button id="btn-theme" className="tb-btn" title={t("切换主题")} onClick={() => app.toggleTheme()}>
                 {app.theme === "dark" ? <SlotIcon slot="sun" /> : <SlotIcon slot="moon" />}
               </button>
+              {/* 融入式标题栏的窗口控制（仅壳内 + showTitleBar=false 渲染，见 shell-window.jsx） */}
+              {titleBarHidden && <WindowControls maximized={shellMaximized} />}
             </>
           )}
         </div>

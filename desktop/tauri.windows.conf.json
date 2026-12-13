@@ -1,0 +1,12 @@
+{
+  "bundle": {
+    "resources": {
+      "../bin/blocknotes.exe": "blocknotes.exe",
+      "../web": "web",
+      "../core.mjs": "core.mjs",
+      "../plugin.json": "plugin.json",
+      "../bazaar": "bazaar",
+      "../plugin": "plugin"
+    }
+  }
+}

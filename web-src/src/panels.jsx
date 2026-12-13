@@ -7,7 +7,7 @@ import { animate } from "motion";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import {
   ArrowDownToLine, ArrowLeftRight, ArrowUpToLine, Check, ChevronDown, ChevronLeft,
-  ChevronRight, Files, History, LayoutGrid, Link2, ListTree, Minus, Pin, PinOff, Plus, RefreshCw, X,
+  ChevronRight, Columns2, Files, History, LayoutGrid, Link2, ListTree, Minus, Pin, PinOff, Plus, RefreshCw, X,
 } from "lucide-react";
 import { api, fmtTime, toast } from "./api.js";
 import { confirmDialog } from "./confirm-dialog.jsx";
@@ -841,6 +841,7 @@ export function TabsBar({ app }) {
 
 function RightPaneToolbar({ app, tab, open, onSelect }) {
   const { t } = useI18n();
+  const isNarrow = useNarrow();
   const outlineLabel = t(app.currentDoc?.kind === "whiteboard" ? "元素" : "大纲");
   return (
     <div className="rp-toolbar" role="toolbar" aria-label={t("笔记视图与面板工具")}>
@@ -867,6 +868,19 @@ function RightPaneToolbar({ app, tab, open, onSelect }) {
         aria-pressed={app.editorWidthMode === "full"}
         onClick={() => app.toggleEditorWidth()}
       ><SlotIcon slot="width" /></button>
+      {/* 拆分视图（同文档双窗）：从顶栏移入面包屑栏。只在能真正生效的地方出键
+          （桌面 + 普通笔记 + doc 视图，与 SplitWorkspace/toggleSplitView 的门槛一致）；手机走顶栏「更多」菜单 */}
+      {!isNarrow && app.currentDoc?.kind === "doc" && app.view === "doc" && (
+        <button
+          id="btn-split-view"
+          type="button"
+          className={`tb-btn${app.splitView ? " active" : ""}`}
+          title={t(app.splitView ? "关闭拆分视图" : "拆分视图（同文档双窗）")}
+          aria-label={t(app.splitView ? "关闭拆分视图" : "拆分视图（同文档双窗）")}
+          aria-pressed={app.splitView}
+          onClick={() => app.toggleSplitView()}
+        ><Columns2 size={16} strokeWidth={1.8} aria-hidden="true" /></button>
+      )}
       <button
         id="btn-right-outline"
         type="button"
@@ -904,8 +918,9 @@ function RightPaneToolbar({ app, tab, open, onSelect }) {
         disabled={!app.currentDocId}
         onClick={() => onSelect("history")}
       ><History size={16} strokeWidth={1.8} aria-hidden="true" /></button>
-      {/* 插件面板槽位（M4 §3.5）：三个内置页签之后按 order 渲染；docScoped 面板无文档时禁用 */}
-      {[...panesRegistry.all()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100)).map((entry) => (
+      {/* 插件面板槽位（M4 §3.5）：三个内置页签之后按 order 渲染；docScoped 面板无文档时禁用。
+          带 topbar 标记的面板（如内核助手）切换键在顶部工具栏，不入此处 */}
+      {[...panesRegistry.all()].filter((entry) => !entry.topbar).sort((a, b) => (a.order ?? 100) - (b.order ?? 100)).map((entry) => (
         <button
           key={entry.id}
           type="button"
@@ -999,6 +1014,18 @@ const readRpWidthFor = (entry) => {
   } catch { return Math.min(max, Math.max(min, 260)); }
 };
 const rpScrollBehavior = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+// 与 App 壳 isMobile 同口径（≤640px）：窄屏下工具条里只留文档相关动作
+function useNarrow() {
+  const [isNarrow, setIsNarrow] = useState(() => matchMedia("(max-width: 640px)").matches);
+  useEffect(() => {
+    const query = matchMedia("(max-width: 640px)");
+    const onChange = () => setIsNarrow(query.matches);
+    onChange();
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
+  return isNarrow;
+}
 
 // 面板槽位（M4 §3.5）：React 组件形态（props: { app, docId, paneId }）或
 // mount(el, ctx) / unmount() 命令式形态。entry 以对象身份参与 effect 依赖：
@@ -1104,7 +1131,8 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
     if (pinned) return;
     const onPointerDown = (e) => {
       if (paneEntry?.keepOpen) return;
-      if (paneRef.current && !paneRef.current.contains(e.target) && !e.target.closest(".rp-toolbar")) onClose();
+      if (paneRef.current && !paneRef.current.contains(e.target)
+        && !e.target.closest(".rp-toolbar, [id^='btn-topbar-pane-']")) onClose();
     };
     const onKeyDown = (e) => {
       if (e.key !== "Escape") return;
