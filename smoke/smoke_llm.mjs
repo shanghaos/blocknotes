@@ -97,7 +97,7 @@ function fixtureUpstream() {
         const write = (frame) => res.write(`data: ${JSON.stringify(frame)}\n\n`);
         write({ choices: [{ delta: { role: "assistant" } }] });
         // R12 真实 agent 链路：按对话里 tool 消息数与输入标记（doc:/nb:）脚本化多步工具调用
-        if (parsed.tools?.length && /(?:doc|nb|R1[67]):[A-Za-z0-9:-]*/.test(JSON.stringify(parsed.messages || []))) {
+        if (parsed.tools?.length && /(?:doc|nb|R1[3-8]):[A-Za-z0-9:-]*/.test(JSON.stringify(parsed.messages || []))) {
           if (parsed.messages?.length) agentRequests.push({ at: Date.now(), messages: parsed.messages });
           const transcript = JSON.stringify(parsed.messages || []);
           const toolMessages = (parsed.messages || []).filter((m) => m.role === "tool");
@@ -698,6 +698,101 @@ server.listen(port, "127.0.0.1");
       .some((m) => (m.content || "").includes("VERSION_CONFLICT")), JSON.stringify((r17bRequest?.messages || []).filter((m) => m.role === "tool").map((m) => (m.content || "").slice(0, 120))));
     check("R17b 完成（模型改走收尾）", r17b.events.some((e) => e.type === "turn.completed" && e.finishReason === "stop"));
     r17b.controller.abort();
+
+    // ---------- R13 空间约定（M7 §3.4.1）：约定是一篇笔记，改完下一轮生效 ----------
+    console.log("[R13] 空间约定");
+    rr = await api(appPort, "POST", `${agentBase}/agent/space/conventions/ensure`);
+    check("R13 ensure 返回约定状态", rr.status === 200 && rr.data?.state === "ready" && Boolean(rr.data?.docId), JSON.stringify(rr.data));
+    const r13DocId = rr.data?.docId;
+    rr = await api(appPort, "GET", "/api/notebooks");
+    check("R13 出现「助手」笔记本", (rr.data?.notebooks || []).some((nb) => nb.name === "助手"));
+    rr = await api(appPort, "GET", `/api/docs/${r13DocId}`);
+    check("R13 约定笔记落库", rr.data?.title === "空间约定", JSON.stringify(rr.data?.title));
+
+    const r13Events = [];
+    const r13Controller = new AbortController();
+    rr = await api(appPort, "POST", `${agentBase}/agent/sessions`, { title: "R13" });
+    const r13Session = rr.data?.id;
+    fetch(`http://127.0.0.1:${appPort}${agentBase}/agent/sessions/${r13Session}/events`, {
+      signal: r13Controller.signal, headers: { accept: "text/event-stream" },
+    }).then(async (res) => {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let at;
+        while ((at = buffer.indexOf("\n\n")) >= 0) {
+          const frame = buffer.slice(0, at);
+          buffer = buffer.slice(at + 2);
+          const dataLine = frame.split("\n").find((l) => l.startsWith("data: "));
+          if (dataLine) r13Events.push(JSON.parse(dataLine.slice(6)));
+        }
+      }
+    }).catch(() => {});
+    await waitFor(() => r13Events.length >= 1, 5000, 50);
+    // 改约定正文 → 再发一轮 → 上游收到的 system 带新正文（每轮现读）
+    const r13Turn = async (marker) => {
+      const before = openaiUpstream.agentRequests.length;
+      await api(appPort, "POST", `${agentBase}/agent/sessions/${r13Session}/turns`, { input: `R13: ${marker}`, permissionMode: "acceptEdits" });
+      await waitFor(() => r13Events.filter((e) => e.type === "turn.completed").length >= (marker === "第一拍" ? 1 : (marker === "第二拍" ? 2 : 3)), 30000, 200);
+      return openaiUpstream.agentRequests.slice(before).map((req) => req.messages?.[0]?.content || "").join("\n");
+    };
+    const r13Doc = (await api(appPort, "GET", `/api/docs/${r13DocId}`)).data;
+    await api(appPort, "PUT", `/api/docs/${r13DocId}/tree`, { expectedVersion: r13Doc.version, blocks: [{ type: "paragraph", content: "R13 约定标记正文甲" }] });
+    const r13System1 = await r13Turn("第一拍");
+    check("R13 改完下一轮 system 带新正文", r13System1.includes("R13 约定标记正文甲"), r13System1.slice(0, 200));
+    await api(appPort, "PUT", `/api/docs/${r13DocId}/tree`, { expectedVersion: (await api(appPort, "GET", `/api/docs/${r13DocId}`)).data.version, blocks: [{ type: "paragraph", content: "长".repeat(9000) }] });
+    const r13System2 = await r13Turn("第二拍");
+    check("R13 超限时 system 带截断标记", r13System2.includes("约定超过上限，已截断"), r13System2.slice(0, 120));
+    await api(appPort, "DELETE", `${agentBase}/agent/space/conventions`);
+    const r13System3 = await r13Turn("第三拍");
+    check("R13 取消指定后 system 不含约定一节", !r13System3.includes("空间约定（用户为本空间写的长期要求"), r13System3.slice(0, 120));
+    r13Controller.abort();
+
+    // ---------- R18 上下文随轮保留（M7 §3.4.2）：第二次模型请求仍在，且不落盘 ----------
+    console.log("[R18] 上下文本轮每次调用都在");
+    const r18Events = [];
+    const r18Controller = new AbortController();
+    rr = await api(appPort, "POST", `${agentBase}/agent/sessions`, { title: "R18" });
+    const r18Session = rr.data?.id;
+    fetch(`http://127.0.0.1:${appPort}${agentBase}/agent/sessions/${r18Session}/events`, {
+      signal: r18Controller.signal, headers: { accept: "text/event-stream" },
+    }).then(async (res) => {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let at;
+        while ((at = buffer.indexOf("\n\n")) >= 0) {
+          const frame = buffer.slice(0, at);
+          buffer = buffer.slice(at + 2);
+          const dataLine = frame.split("\n").find((l) => l.startsWith("data: "));
+          if (dataLine) r18Events.push(JSON.parse(dataLine.slice(6)));
+        }
+      }
+    }).catch(() => {});
+    await waitFor(() => r18Events.length >= 1, 5000, 50);
+    const r18Before = openaiUpstream.agentRequests.length;
+    await api(appPort, "POST", `${agentBase}/agent/sessions/${r18Session}/turns`, {
+      input: `R18:doc:${r17Doc} 多步读一下，注意上下文标记Qw7`, permissionMode: "acceptEdits",
+      context: { docId: r17Doc, docTitle: "R18 文档", contributors: [{ label: "标记贡献", text: "上下文标记Qw7 的正文" }] },
+    });
+    await waitFor(() => r18Events.some((e) => e.type === "turn.completed" && e.finishReason === "stop"), 30000, 200);
+    const r18Requests = openaiUpstream.agentRequests.slice(r18Before);
+    check("R18 多步轮次产生两次模型调用", r18Requests.length >= 2, String(r18Requests.length));
+    const hasMarker = (req) => (req.messages || []).some((m) => JSON.stringify(m).includes("上下文标记Qw7"));
+    check("R18 第一次调用带上下文", r18Requests.length >= 1 && hasMarker(r18Requests[0]));
+    check("R18 第二次调用仍带上下文（工具往返后不消失）", r18Requests.length >= 2 && hasMarker(r18Requests[1]));
+    const r18Stored = (await api(appPort, "GET", `${agentBase}/agent/sessions/${r18Session}`)).data?.messages || [];
+    check("R18 落盘的用户消息不再写 context 字段", r18Stored.filter((m) => m.role === "user").every((m) => !("context" in m)),
+      JSON.stringify(r18Stored.find((m) => m.role === "user")));
+    r18Controller.abort();
     r12Controller.abort();
   }
 } finally {
