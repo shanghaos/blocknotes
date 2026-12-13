@@ -1525,6 +1525,18 @@ const EN_MESSAGES = {
   "含 {count} 个子块": "{count} child blocks",
   "改动预览已截断": "Preview truncated",
   "展开其余 {count} 行": "Show {count} more lines",
+  // 空间菜单（M7 §3.4.4）
+  "空间约定与记忆": "Space conventions & memory",
+  "约定": "Conventions",
+  "记忆": "Memory",
+  "已生效 · {count} 字": "Active · {count} chars",
+  "超出部分未生效": "excess ignored",
+  "笔记不存在": "Note missing",
+  "已加密不可读": "Encrypted, unreadable",
+  "读取出错": "Read error",
+  "创建并打开": "Create & open",
+  "打开笔记": "Open note",
+  "取消指定": "Unassign",
   // 定向改写（M7 §3.3.4）
   "请改写这个块：保持原意、表达更清晰，不改变块类型与子块。": "Rewrite this block: keep the meaning, express it more clearly, and do not change the block type or its children.",
   "目标块": "Target block",

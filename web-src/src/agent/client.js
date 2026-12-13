@@ -33,6 +33,10 @@ export function agentClient(base) {
     approvals: (id) => request(base, "GET", `/agent/sessions/${encodeURIComponent(id)}/approvals`),
     resolveApproval: (approvalId, decision) => request(base, "POST", `/agent/approvals/${encodeURIComponent(approvalId)}`, { decision }),
     answerRequest: (requestId, answer) => request(base, "POST", `/agent/requests/${encodeURIComponent(requestId)}`, answer),
+    // 空间约定与记忆（M7 §3.4/§3.5）
+    spaceStatus: () => request(base, "GET", "/agent/space"),
+    ensureConventions: () => request(base, "POST", "/agent/space/conventions/ensure"),
+    unsetConventions: () => request(base, "DELETE", "/agent/space/conventions"),
   };
 }
 

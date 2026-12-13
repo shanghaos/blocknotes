@@ -27,6 +27,7 @@ import { JsonRenderCard } from "./JsonRenderCard.jsx";
 import { splitChatFences } from "./jsonRender.js";
 import { ToolRow, reduceToolEvent } from "./ToolRows.jsx";
 import { ApprovalCard } from "./ApprovalCards.jsx";
+import { SpaceMenu } from "./SpaceMenu.jsx";
 import { commandsVersion, subscribeCommands, takeCommand } from "./commands.js";
 import { agentContextRegistry, settingsPagesRegistry } from "../plugins/registry.js";
 import { agentClient, subscribeEvents } from "./client.js";
@@ -493,7 +494,7 @@ export function ChatPane({ app, docId }) {
 
   return (
     <div className="agent-pane" data-agent-session={sessionId}>
-      {/* 品牌行：朱文方印 + 标题 + 运行状态。status 有 title，窄栏省字。 */}
+      {/* 品牌行：朱文方印 + 标题 + 运行状态 + 空间菜单。status 有 title，窄栏省字。 */}
       <header className="agent-head">
         <Seal small />
         <div className="agent-head-titles">
@@ -501,6 +502,7 @@ export function ChatPane({ app, docId }) {
           <span className="agent-head-provider">{info?.name || t("笔记助手")}</span>
         </div>
         <StatusDot running={running} t={t} />
+        <SpaceMenu client={client} app={app} t={t} features={info?.features || []} />
       </header>
 
       {/* 会话行:控件已 shadcn 化,冒烟按 data-slot 驱动(首个 [data-slot="select-trigger"] 是会话选择) */}
