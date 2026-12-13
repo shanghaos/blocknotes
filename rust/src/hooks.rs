@@ -14,9 +14,9 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-/// 事件是闭集（M6 扩展目录接手单一出处）；M5 只实现 tool:before，
-/// 声明未实现的事件名拒收——免得用户以为钩子已经生效。
-pub const HOOK_EVENTS: &[&str] = &["tool:before"];
+/// 事件是闭集（M6 扩展目录接手单一出处）；M5 实现 tool:before，M7 加 turn:before
+/// （M7 §3.6.4），声明未实现的事件名拒收——免得用户以为钩子已经生效。
+pub const HOOK_EVENTS: &[&str] = &["tool:before", "turn:before"];
 
 pub const DEFAULT_TIMEOUT_MS: i64 = 5000;
 const TIMEOUT_MIN: i64 = 500;

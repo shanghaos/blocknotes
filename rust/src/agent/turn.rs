@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::Mutex as AsyncMutex;
 
-use super::perm::{decide, evaluate_hook, Decision, Mode};
+use super::perm::{decide, evaluate_hook, Decision, HookVerdict, Mode};
 use super::prompt;
 use super::sessions::{RunningTurn, Session, SessionStore};
 use super::tools::{self, ASK_USER, OPEN_DOC};
@@ -296,6 +296,35 @@ pub async fn run_turn(
     let mut turn_error = String::new();
     let mut continuations = 0usize;
 
+    // —— turn:before 钩子（M7 §3.6.4）：首次调用模型之前问一次，deny 即取消，
+    // 不调模型。ask 对用户轮次视为未表态；触发轮次（M7.4.2 起 origin:"trigger"）按拒绝。
+    {
+        let origin = body.get("origin").and_then(Value::as_str).unwrap_or("user").to_string();
+        let hook = {
+            let session = session_arc.lock().await;
+            let payload = json!({
+                "sessionId": session.meta["id"], "turnId": turn_id,
+                "origin": origin, "trigger": body.get("trigger").cloned().unwrap_or(Value::Null),
+                "input": input,
+            });
+            evaluate_hook(&ctx.config.kernel_base(), "turn:before", &payload).await
+        };
+        if turn_before_denies(hook.as_ref(), &origin) {
+            let reason = hook.and_then(|(_, message)| message)
+                .filter(|message| !message.is_empty())
+                .unwrap_or_else(|| "未说明理由".to_string());
+            let mut session = session_arc.lock().await;
+            session.meta["status"] = json!("idle");
+            session.running = None;
+            session.emit(json!({
+                "type": "turn.completed", "turnId": turn_id, "finishReason": "cancelled",
+                "error": format!("被决断钩子拒绝：{reason}"),
+            }));
+            let _ = ctx.sessions.persist_session(&session);
+            return Ok(());
+        }
+    }
+
     for _iteration in 0..MAX_TOOL_ITERATIONS {
         if cancel.is_cancelled() { finish_reason = "cancelled".to_string(); break; }
         // 每轮重新渲染（§3.8）：压缩可能已改写历史。上下文本轮每次调用都在
@@ -460,6 +489,16 @@ pub async fn run_turn(
     Ok(())
 }
 
+/// turn:before 的裁决映射（M7 §3.6.4）：deny 一票否决；ask 对用户轮次视为未表态、
+/// 对触发轮次按拒绝；allow / abstain（None）放行。
+fn turn_before_denies(hook: Option<&(HookVerdict, Option<String>)>, origin: &str) -> bool {
+    match hook {
+        Some((HookVerdict::Deny, _)) => true,
+        Some((HookVerdict::Ask, _)) => origin != "user",
+        _ => false,
+    }
+}
+
 /// 版本必然冲突的写调用（M7 §3.3.3 决策 5）：expectedVersion 与当前版本不符时不出卡，
 /// 直接把与正常执行路径同形的 VERSION_CONFLICT 错误回给模型。
 async fn stale_write_outcome(ctx: &TurnContext, args: &Value) -> Option<ToolOutcome> {
@@ -519,7 +558,7 @@ async fn execute_one(
             "tool": { "name": name, "source": tools::tool_source(name), "input": args, "readOnly": read_only },
             "context": { "docId": if doc_id.is_empty() { Value::Null } else { json!(doc_id) } },
         });
-        evaluate_hook(&ctx.config.kernel_base(), &payload).await
+        evaluate_hook(&ctx.config.kernel_base(), "tool:before", &payload).await
     };
     let always_allowed = session_arc.lock().await.always_allow.iter().any(|item| item == name);
     let decision = decide(mode, read_only, external, always_allowed, hook.as_ref().map(|(verdict, _)| *verdict), hook.as_ref().and_then(|(_, message)| message.clone()));
@@ -803,6 +842,29 @@ async fn maybe_compact(ctx: &Arc<TurnContext>, session_arc: &Arc<AsyncMutex<Sess
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turn_before_denies_by_verdict_and_origin() {
+        // M7 §3.6.4：deny 一票否决；ask 对用户轮次视为未表态、对触发轮次按拒绝
+        let deny = Some((HookVerdict::Deny, Some("不许跑".to_string())));
+        let ask = Some((HookVerdict::Ask, None));
+        let allow = Some((HookVerdict::Allow, None));
+        assert!(turn_before_denies(deny.as_ref(), "user"));
+        assert!(turn_before_denies(deny.as_ref(), "trigger"));
+        assert!(!turn_before_denies(ask.as_ref(), "user"));
+        assert!(turn_before_denies(ask.as_ref(), "trigger"));
+        assert!(!turn_before_denies(allow.as_ref(), "user"));
+        assert!(!turn_before_denies(allow.as_ref(), "trigger"));
+        // abstain（无提供方）放行
+        assert!(!turn_before_denies(None, "user"));
+    }
+
+    #[test]
+    fn hook_events_closed_set_has_turn_before() {
+        // M7 §3.6.4：闭集含 turn:before（与扩展目录同源由 extcatalog 测试保证）
+        assert!(crate::hooks::HOOK_EVENTS.contains(&"tool:before"));
+        assert!(crate::hooks::HOOK_EVENTS.contains(&"turn:before"));
+    }
 
     #[test]
     fn tool_messages_keep_distinct_call_ids_for_same_name() {

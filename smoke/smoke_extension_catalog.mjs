@@ -114,7 +114,7 @@ try {
   const catalog = r.data;
   check("GET /api/extensions/catalog", r.status === 200 && Boolean(catalog?.catalogVersion));
   check("缝与 seams.rs 同源", JSON.stringify(catalog?.seams?.names) === JSON.stringify(["llm", "agent", "search"]));
-  check("钩子与 hooks.rs 同源", JSON.stringify(catalog?.hooks?.events) === JSON.stringify(["tool:before"]));
+  check("钩子与 hooks.rs 同源", JSON.stringify(catalog?.hooks?.events) === JSON.stringify(["tool:before", "turn:before"]));
   check("每个缝都有提供方契约", (catalog?.seams?.contracts || []).length === 3
     && ["llm", "agent", "search"].every((seam) => (catalog.seams.contracts || []).some((c) => c.seam === seam)));
   check("目录带 appVersion", typeof catalog?.appVersion === "string" && /^\d+\.\d+\.\d+$/.test(catalog.appVersion), catalog?.appVersion);
@@ -158,7 +158,7 @@ try {
   check("MCP 工具 notes_extension_catalog 在清单", toolNames.includes("notes_extension_catalog"));
   mcpResult = await rpc("tools/call", { name: "notes_extension_catalog", arguments: { section: "hooks" } });
   const hooksSection = JSON.parse(mcpResult.result?.content?.[0]?.text || "{}");
-  check("MCP section=hooks 与 REST 目录一致", hooksSection?.value?.events?.[0] === "tool:before" && hooksSection?.section === "hooks", JSON.stringify(hooksSection).slice(0, 120));
+  check("MCP section=hooks 与 REST 目录一致", hooksSection?.value?.events?.includes("tool:before") && hooksSection?.value?.events?.includes("turn:before") && hooksSection?.section === "hooks", JSON.stringify(hooksSection).slice(0, 120));
   try { mcp.kill(); } catch { /* 尽力而为 */ }
 
   // ---------- 运行时对照（无头 Edge） ----------

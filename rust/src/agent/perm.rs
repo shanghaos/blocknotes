@@ -89,11 +89,12 @@ pub fn decide(mode: Mode, read_only: bool, external: bool, always_allowed: bool,
 }
 
 /// 调内核的钩子代理（§3.6）：POST /api/hooks/evaluate。内核无提供方时返回
-/// abstain（behavior 缺省 "abstain"）——无钩子登记时零开销。
-pub async fn evaluate_hook(kernel_base: &str, payload: &Value) -> Option<(HookVerdict, Option<String>)> {
+/// abstain（behavior 缺省 "abstain"）——无钩子登记时零开销。事件名参数化
+/// （M7 §3.6.4）：tool:before 问工具、turn:before 问轮次。
+pub async fn evaluate_hook(kernel_base: &str, event: &str, payload: &Value) -> Option<(HookVerdict, Option<String>)> {
     let response = reqwest::Client::new()
         .post(format!("{kernel_base}/api/hooks/evaluate"))
-        .json(&json!({ "event": "tool:before", "payload": payload }))
+        .json(&json!({ "event": event, "payload": payload }))
         .timeout(std::time::Duration::from_secs(20))
         .send().await.ok()?;
     if !response.status().is_success() { return None; }
