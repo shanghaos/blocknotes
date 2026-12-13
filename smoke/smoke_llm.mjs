@@ -98,7 +98,7 @@ function fixtureUpstream() {
         write({ choices: [{ delta: { role: "assistant" } }] });
         // R12 真实 agent 链路：按对话里 tool 消息数与输入标记（doc:/nb:）脚本化多步工具调用
         if (parsed.tools?.length && /(?:doc|nb|R1[3-8]):[A-Za-z0-9:-]*/.test(JSON.stringify(parsed.messages || []))) {
-          if (parsed.messages?.length) agentRequests.push({ at: Date.now(), messages: parsed.messages });
+          if (parsed.messages?.length) agentRequests.push({ at: Date.now(), messages: parsed.messages, tools: (parsed.tools || []).map((tool) => tool.function?.name || tool.name || "") });
           const transcript = JSON.stringify(parsed.messages || []);
           const toolMessages = (parsed.messages || []).filter((m) => m.role === "tool");
           const toolCount = toolMessages.length;
@@ -135,6 +135,21 @@ function fixtureUpstream() {
             // 收尾：把两条结果的标题报回来（脚本据记录的请求断言对应关系）
             const titles = toolMessages.map((m) => { try { return JSON.parse(m.content || "{}").title || "?"; } catch { return "?"; } });
             write({ choices: [{ delta: { content: "R16 done " + titles.join("|") } }] });
+            write({ choices: [{ delta: {}, finish_reason: "stop" }] });
+            write({ usage: { prompt_tokens: 21, completion_tokens: 8 } });
+            res.write("data: [DONE]\n\n");
+            record.finished = true;
+            res.end();
+            return;
+          }
+          // R14 记忆（M7 §3.5）：有 R14remember: 标记就让模型调 remember（文本在用户消息里，免双重转义）
+          if (transcript.includes("R14:")) {
+            const r14text = (transcript.match(/R14remember:([^"\\]{1,60})/) || [])[1];
+            if (toolCount === 0 && r14text) {
+              emitTool("remember", { text: r14text });
+              return;
+            }
+            write({ choices: [{ delta: { content: "R14 done" } }] });
             write({ choices: [{ delta: {}, finish_reason: "stop" }] });
             write({ usage: { prompt_tokens: 21, completion_tokens: 8 } });
             res.write("data: [DONE]\n\n");
@@ -793,6 +808,115 @@ server.listen(port, "127.0.0.1");
     check("R18 落盘的用户消息不再写 context 字段", r18Stored.filter((m) => m.role === "user").every((m) => !("context" in m)),
       JSON.stringify(r18Stored.find((m) => m.role === "user")));
     r18Controller.abort();
+
+    // ---------- R14 记忆（M7 §3.5）：工具进目录、写笔记、进 system、ask 出卡 ----------
+    console.log("[R14] 记忆笔记与 remember 工具");
+    rr = await api(appPort, "POST", `${agentBase}/agent/space/memory/ensure`);
+    check("R14 ensure 打开记忆", rr.status === 200 && rr.data?.enabled === true && Boolean(rr.data?.docId), JSON.stringify(rr.data));
+    const r14MemoryDoc = rr.data?.docId;
+    const mkR14 = async (title, marker) => {
+      const events = [];
+      const controller = new AbortController();
+      const created = await api(appPort, "POST", `${agentBase}/agent/sessions`, { title });
+      const sessionId = created.data?.id;
+      fetch(`http://127.0.0.1:${appPort}${agentBase}/agent/sessions/${sessionId}/events`, {
+        signal: controller.signal, headers: { accept: "text/event-stream" },
+      }).then(async (res) => {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let at;
+          while ((at = buffer.indexOf("\n\n")) >= 0) {
+            const frame = buffer.slice(0, at);
+            buffer = buffer.slice(at + 2);
+            const dataLine = frame.split("\n").find((l) => l.startsWith("data: "));
+            if (dataLine) events.push(JSON.parse(dataLine.slice(6)));
+          }
+        }
+      }).catch(() => {});
+      await waitFor(() => events.length >= 1, 5000, 50);
+      const before = openaiUpstream.agentRequests.length;
+      await api(appPort, "POST", `${agentBase}/agent/sessions/${sessionId}/turns`, { input: marker, permissionMode: "acceptEdits" });
+      await waitFor(() => events.some((e) => e.type === "turn.completed" && e.finishReason === "stop"), 30000, 200);
+      return { events, controller, requests: openaiUpstream.agentRequests.slice(before) };
+    };
+    // a) acceptEdits：remember 直执，记忆笔记多出一个块，下一轮 system 含这一条
+    const r14a = await mkR14("R14a", "R14:记住它 R14remember:R14 用户的写作偏好是简洁");
+    const r14aFirst = r14a.requests[0];
+    check("R14a remember/forget 进目录", Boolean(r14aFirst?.tools?.includes("remember")) && Boolean(r14aFirst?.tools?.includes("forget")),
+      JSON.stringify(r14aFirst?.tools));
+    check("R14a 记忆笔记多出一个块", await waitFor(async () => {
+      const doc = (await api(appPort, "GET", `/api/docs/${r14MemoryDoc}`)).data;
+      return (doc?.blocks || []).some((block) => (block.content || "").includes("R14 用户的写作偏好是简洁"));
+    }, 15000, 200));
+    const r14b = await mkR14("R14b", "R14:下一轮 R14remember:R14 第二条记忆条目");
+    const r14bSystem = r14b.requests.map((req) => req.messages?.[0]?.content || "").join("\n");
+    check("R14b 下一轮 system 含记忆条目", r14bSystem.includes("R14 用户的写作偏好是简洁"), r14bSystem.slice(0, 200));
+    r14a.controller.abort();
+    r14b.controller.abort();
+    // c) ask：remember 出卡（卡上是那条的全文），批准后落盘
+    rr = await api(appPort, "POST", `${agentBase}/agent/sessions`, { title: "R14c" });
+    const r14cSession = rr.data?.id;
+    const r14cEvents = [];
+    const r14cController = new AbortController();
+    fetch(`http://127.0.0.1:${appPort}${agentBase}/agent/sessions/${r14cSession}/events`, {
+      signal: r14cController.signal, headers: { accept: "text/event-stream" },
+    }).then(async (res) => {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let at;
+        while ((at = buffer.indexOf("\n\n")) >= 0) {
+          const frame = buffer.slice(0, at);
+          buffer = buffer.slice(at + 2);
+          const dataLine = frame.split("\n").find((l) => l.startsWith("data: "));
+          if (dataLine) r14cEvents.push(JSON.parse(dataLine.slice(6)));
+        }
+      }
+    }).catch(() => {});
+    await waitFor(() => r14cEvents.length >= 1, 5000, 50);
+    await api(appPort, "POST", `${agentBase}/agent/sessions/${r14cSession}/turns`, { input: "R14:ask 它 R14remember:R14 待批准的记忆条目", permissionMode: "ask" });
+    const r14Approval = await (async () => {
+      const deadline = Date.now() + 20000;
+      while (Date.now() < deadline) {
+        const found = r14cEvents.find((e) => e.type === "approval.required" && e.name === "remember");
+        if (found) return found;
+        await sleep(200);
+      }
+      return null;
+    })();
+    check("R14c ask 模式 remember 出卡且卡上是全文", Boolean(r14Approval)
+      && (r14Approval?.preview?.text || "").includes("R14 待批准的记忆条目"), JSON.stringify(r14Approval?.preview));
+    await api(appPort, "POST", `${agentBase}/agent/approvals/${r14Approval.approvalId}`, { decision: "allow" });
+    check("R14c 批准后落盘", await waitFor(async () => {
+      const doc = (await api(appPort, "GET", `/api/docs/${r14MemoryDoc}`)).data;
+      return (doc?.blocks || []).some((block) => (block.content || "").includes("R14 待批准的记忆条目"));
+    }, 15000, 200));
+    check("R14c 完成", await waitFor(() => r14cEvents.some((e) => e.type === "turn.completed" && e.finishReason === "stop"), 30000, 200));
+    r14cController.abort();
+    // d) 关掉记忆：目录与 system 里都没有
+    await api(appPort, "PATCH", `${agentBase}/agent/space/memory`, { enabled: false });
+    const r14d = await mkR14("R14d", "R14:关闭后 R14remember:R14 不该被调用");
+    const r14dFirst = r14d.requests[0];
+    check("R14d 关闭后目录没有 remember/forget", !(r14dFirst?.tools || []).includes("remember") && !(r14dFirst?.tools || []).includes("forget"),
+      JSON.stringify(r14dFirst?.tools));
+    check("R14d 关闭后 system 无记忆一节", !r14d.requests.map((req) => req.messages?.[0]?.content || "").join("\n").includes("关于用户的长期记忆"));
+    check("R14d 下架后 remember 被拒（工具结果 DISABLED，笔记不变）", await waitFor(async () => {
+      const toolMsg = (r14d.requests[1]?.messages || []).find((m) => m.role === "tool");
+      const refused = String(toolMsg?.content || "").includes("DISABLED");
+      const doc = (await api(appPort, "GET", `/api/docs/${r14MemoryDoc}`)).data;
+      return Boolean(refused) && !(doc?.blocks || []).some((block) => (block.content || "").includes("R14 不该被调用"));
+    }, 15000, 200));
+    r14d.controller.abort();
+    await api(appPort, "PATCH", `${agentBase}/agent/space/memory`, { enabled: true });
     r12Controller.abort();
   }
 } finally {
