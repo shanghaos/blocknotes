@@ -37,6 +37,9 @@ pub fn router(state: Arc<HttpState>) -> axum::Router {
         .route("/agent/sessions/{id}/approvals", get(list_approvals))
         .route("/agent/approvals/{id}", post(resolve_approval))
         .route("/agent/requests/{id}", post(resolve_request))
+        .route("/agent/space", get(space_status))
+        .route("/agent/space/conventions/ensure", post(ensure_conventions))
+        .route("/agent/space/conventions", delete(unset_conventions))
         .with_state(state)
 }
 
@@ -45,13 +48,63 @@ async fn health() -> Json<Value> {
 }
 
 async fn info(State(state): State<Arc<HttpState>>) -> Json<Value> {
+    // features 协商（M7 §3.3.2）：面板逐项判断，缺哪个退回今天的行为。
+    // memory / triggers 随 M7.3 / M7.4 落地补进闭集
     Json(json!({
         "protocol": AGENT_PROTOCOL,
         "name": state.config.plugin_name,
-        "features": ["thinking", "compaction", "approvals", "ui.request"],
+        "features": ["thinking", "compaction", "approvals", "ui.request", "toolEvents", "changePreview", "targetedEdit", "conventions"],
         "permissionModes": ["ask", "acceptEdits", "auto"],
         "maxToolIterations": MAX_TOOL_ITERATIONS,
     }))
+}
+
+/// GET /agent/space（M7 §3.4.4）：约定与记忆的现读状态，面板的空间菜单据此显示。
+async fn space_status(State(state): State<Arc<HttpState>>) -> Json<Value> {
+    let notes = state.ctx.notes.lock().await;
+    let cfg = state.ctx.space_config.lock().await;
+    Json(json!({
+        "conventions": super::space::conventions_status(&notes, &cfg),
+        "memory": { "enabled": cfg.memory_enabled, "state": "none" },
+    }))
+}
+
+/// POST /agent/space/conventions/ensure：未指定则创建「助手」笔记本与《空间约定》
+/// 并写入模板，返回约定状态；已指定（且可读）就原样返回。
+async fn ensure_conventions(State(state): State<Arc<HttpState>>) -> axum::response::Response {
+    let mut notes = state.ctx.notes.lock().await;
+    let mut cfg = state.ctx.space_config.lock().await;
+    match super::space::ensure_conventions(&mut notes, &mut cfg) {
+        Ok(_) => {
+            let status = super::space::conventions_status(&notes, &cfg);
+            Json(status).into_response()
+        }
+        Err(error) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": { "code": error.code, "message": error.message } })),
+        ).into_response(),
+    }
+}
+
+/// DELETE /agent/space/conventions：取消指定，笔记保留。
+async fn unset_conventions(State(state): State<Arc<HttpState>>) -> axum::response::Response {
+    let notes = state.ctx.notes.lock().await;
+    let mut cfg = state.ctx.space_config.lock().await;
+    cfg.conventions_doc_id = None;
+    let saved = cfg.save();
+    drop(cfg);
+    drop(notes);
+    match saved {
+        Ok(()) => {
+            let notes = state.ctx.notes.lock().await;
+            let cfg = state.ctx.space_config.lock().await;
+            Json(json!({ "conventions": super::space::conventions_status(&notes, &cfg) })).into_response()
+        }
+        Err(error) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": { "code": error.code, "message": error.message } })),
+        ).into_response(),
+    }
 }
 
 async fn list_sessions(State(state): State<Arc<HttpState>>) -> Json<Value> {

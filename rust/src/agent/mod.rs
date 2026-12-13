@@ -12,6 +12,7 @@ pub mod perm;
 pub mod preview;
 pub mod prompt;
 pub mod sessions;
+pub mod space;
 pub mod tools;
 pub mod turn;
 
@@ -126,17 +127,16 @@ pub async fn serve() -> crate::Result<()> {
     let target = space_path.clone();
     let notes = crate::lock::with_startup_lock(&space_path, move || crate::store::NotesStore::new(target, seed_welcome)).await?;
 
-    // persist 开关：插件私有存储 config.json 的 persist:false 关闭持久化（§3.7）
-    let persist = crate::util::read_json(config.data_dir.join("siyuan-storage").join("petal").join(&config.plugin_name).join("config.json"))
-        .and_then(|value| value.get("persist").and_then(Value::as_bool))
-        .unwrap_or(true);
-    let sessions = Arc::new(sessions::SessionStore::new(&config.data_dir.join("siyuan-storage"), &config.plugin_name, persist));
+    // 插件私有配置（M7 §3.4）：persist 与约定/记忆的指定同在 config.json
+    let space_config = Arc::new(tokio::sync::Mutex::new(space::SpaceConfig::load(space::SpaceConfig::path(&config.data_dir, &config.plugin_name))));
+    let sessions = Arc::new(sessions::SessionStore::new(&config.data_dir.join("siyuan-storage"), &config.plugin_name, space_config.lock().await.persist));
     let ctx = Arc::new(turn::TurnContext {
         config: Arc::new(config.clone()),
         sessions: sessions.clone(),
         spaces: Arc::new(tokio::sync::Mutex::new(spaces)),
         notes: Arc::new(tokio::sync::Mutex::new(notes)),
         external: Arc::new(mcp_client::Registry::new(format!("http://127.0.0.1:{}", config.kernel_port))),
+        space_config: space_config.clone(),
     });
     let state = Arc::new(http::HttpState { config: Arc::new(config.clone()), sessions, ctx });
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port)).await?;

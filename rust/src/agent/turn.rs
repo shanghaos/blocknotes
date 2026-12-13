@@ -25,6 +25,8 @@ pub struct TurnContext {
     pub notes: Arc<AsyncMutex<crate::store::NotesStore>>,
     /// 外部 MCP 服务器（§3.8 决策 4 后半）：按需连接，目录里合并其工具
     pub external: Arc<super::mcp_client::Registry>,
+    /// 约定/记忆的指定（M7 §3.4）：与 persist 同一个 config.json，端点也会改它
+    pub space_config: Arc<tokio::sync::Mutex<super::space::SpaceConfig>>,
 }
 
 /// 模型的一次工具调用（M7 §3.3.1）：id 从模型回复全程带到工具消息，
@@ -151,8 +153,8 @@ async fn complete_once(ctx: &TurnContext, model: &str, messages: &[Value]) -> Re
 /// 本轮每次模型调用都带（工具往返之后文档内容不再从提示里消失）；压缩把本轮用户
 /// 消息并进摘要时按 id 找不到位置，上下文随之丢弃。历史消息里遗留的 `context`
 /// 字段（旧版写进用户消息）读出来忽略。
-fn render_model_messages(session: &Session, turn_user_id: Option<&str>, context: Option<&Value>) -> Vec<Value> {
-    let mut out = vec![prompt::system_message()];
+fn render_model_messages(session: &Session, turn_user_id: Option<&str>, context: Option<&Value>, space: Option<&prompt::SpacePrompt>) -> Vec<Value> {
+    let mut out = vec![prompt::system_message(space)];
     for message in &session.messages {
         if let Some(user_id) = turn_user_id {
             if message.get("id").and_then(Value::as_str) == Some(user_id) {
@@ -262,6 +264,23 @@ pub async fn run_turn(
     };
     // 外部 MCP 工具（§3.8）：每轮开跑前刷新索引；未启用/不可达的服务器静默缺席
     catalog.extend(ctx.external.refresh().await);
+    // 空间约定每轮现读（M7 §3.4.1）：agent-serve 自己读空间笔记，用户改完下一轮就生效；
+    // 未设置/被删/被加密/读不出 → 不带这一节
+    let space_prompt = {
+        let notes = ctx.notes.lock().await;
+        let cfg = ctx.space_config.lock().await;
+        match super::space::load_conventions(&notes, &cfg) {
+            Ok(conventions) => Some(prompt::SpacePrompt {
+                conventions_text: Some(if conventions.truncated {
+                    format!("{}
+（约定超过上限，已截断——超出部分未生效）", conventions.text)
+                } else {
+                    conventions.text
+                }),
+            }),
+            Err(_) => None,
+        }
+    };
     let mut usage_total = (0u64, 0u64);
     let mut snapshot_done_docs: HashSet<String> = HashSet::new();
     let mut changed_docs: HashSet<String> = HashSet::new();
@@ -275,13 +294,13 @@ pub async fn run_turn(
         // （M7 §3.4.2），压缩把本轮用户消息并进摘要时按 id 找不到位置，随摘要丢弃
         let messages = {
             let session = session_arc.lock().await;
-            render_model_messages(&session, Some(&user_id), Some(&context))
+            render_model_messages(&session, Some(&user_id), Some(&context), space_prompt.as_ref())
         };
-        maybe_compact(&ctx, &session_arc, &model).await;
+        maybe_compact(&ctx, &session_arc, &model, space_prompt.as_ref()).await;
         let messages = {
             // 压缩后重渲染一次（压缩改写了历史）
             let session = session_arc.lock().await;
-            render_model_messages(&session, Some(&user_id), Some(&context))
+            render_model_messages(&session, Some(&user_id), Some(&context), space_prompt.as_ref())
         };
 
         // —— 模型调用（流式；增量转发 message.delta）——
@@ -306,7 +325,7 @@ pub async fn run_turn(
             retries += 1;
             let rendered = {
                 let session = session_arc.lock().await;
-                render_model_messages(&session, Some(&user_id), Some(&context))
+                render_model_messages(&session, Some(&user_id), Some(&context), space_prompt.as_ref())
             };
             reply = match call_model(&ctx, &model, &rendered, &catalog, |_, _| {}).await {
                 Ok(reply) => reply,
@@ -675,10 +694,10 @@ fn summarize_ok(name: &str, value: &Value) -> String {
 /// 上下文压缩（§3.8）：估算超过阈值时把较早的轮次压成一段摘要存进会话。
 /// 保留最后一段完整轮次（以 user 消息为界）不动；摘要经同一模型（非流式）生成。
 /// 估算只算历史消息（M7 §3.4.2）——本轮上下文消息不进来，长轮次不因此频繁压缩。
-async fn maybe_compact(ctx: &Arc<TurnContext>, session_arc: &Arc<AsyncMutex<Session>>, model: &str) {
+async fn maybe_compact(ctx: &Arc<TurnContext>, session_arc: &Arc<AsyncMutex<Session>>, model: &str, space: Option<&prompt::SpacePrompt>) {
     let messages = {
         let session = session_arc.lock().await;
-        render_model_messages(&session, None, None)
+        render_model_messages(&session, None, None, space)
     };
     // 模型带发现的上下文窗口时按窗口六成定（§3.3/§3.8）
     let overview = match reqwest::Client::new()
@@ -772,7 +791,7 @@ mod tests {
             let context = json!({ "docId": "d1", "docTitle": "当前文档" });
             for _ in 0..2 {
                 let session = session_arc.lock().await;
-                let rendered = render_model_messages(&session, Some("m-turn"), Some(&context));
+                let rendered = render_model_messages(&session, Some("m-turn"), Some(&context), None);
                 assert_eq!(rendered.len(), 5, "system + 上下文 + 旧user + 旧assistant + 本轮user");
                 let at = rendered.iter().position(|m| m["content"].as_str().map(|c| c.contains("当前文档")).unwrap_or(false)).unwrap();
                 assert_eq!(at, 3, "上下文在本轮用户消息（第 4 条）之前");
@@ -781,7 +800,7 @@ mod tests {
             }
             // 压缩估算口径（不带上下文）：没有上下文消息
             let session = session_arc.lock().await;
-            let rendered = render_model_messages(&session, None, None);
+            let rendered = render_model_messages(&session, None, None, None);
             assert_eq!(rendered.len(), 4, "无上下文消息");
         });
         let _ = std::fs::remove_dir_all(&dir);
