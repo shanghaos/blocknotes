@@ -190,7 +190,23 @@ struct ToolOutcome {
     summary: String,
     /// 本调用改写过的文档（写工具带 docId 时）
     docs: Vec<String>,
+    /// 本调用触及的块 id（M7 §3.3.2 展示字段；插入类取结果里的 inserted）
+    block_ids: Vec<String>,
     decided_by: &'static str, // mode | hook | user
+}
+
+/// 本调用触及的块 id（M7 §3.3.2）：块写工具取参数，插入类取结果。
+fn outcome_block_ids(name: &str, args: &Value, value: &Value) -> Vec<String> {
+    let from_args_id = || args.get("blockId").and_then(Value::as_str).map(|s| vec![s.to_string()]).unwrap_or_default();
+    let from_args_list = || args.get("blockIds").and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+    match name {
+        "notes_update_block" | "notes_set_block_attrs" | "notes_move_block" => from_args_id(),
+        "notes_delete_blocks" => from_args_list(),
+        "notes_insert_blocks" => value.get("inserted").and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
+        _ => vec![],
+    }
 }
 
 /// 一轮的入口（§3.7 POST /agent/sessions/:id/turns 的执行体）。返回 turnId。
@@ -411,7 +427,7 @@ async fn stale_write_outcome(ctx: &TurnContext, args: &Value) -> Option<ToolOutc
             "ok": false, "error": { "code": error.code, "message": error.message, "currentVersion": error.current_version }
         })).unwrap_or_default(),
         summary: format!("版本冲突：文档已是 v{version}，expectedVersion 过期"),
-        docs: vec![],
+        docs: vec![], block_ids: vec![],
         decided_by: "mode",
     })
 }
@@ -451,7 +467,7 @@ async fn execute_one(
     if let Decision::DeniedByHook { message } = &decision {
         return ToolOutcome {
             ok: false, content: format!("被决断钩子拒绝：{message}"),
-            summary: format!("钩子拒绝：{message}"), docs: vec![], decided_by: "hook",
+            summary: format!("钩子拒绝：{message}"), docs: vec![], block_ids: vec![], decided_by: "hook",
         };
     }
 
@@ -499,7 +515,7 @@ async fn execute_one(
                 }
             }
             _ => {
-                return ToolOutcome { ok: false, content: "用户拒绝执行该工具".to_string(), summary: "用户拒绝".to_string(), docs: vec![], decided_by: "user" };
+                return ToolOutcome { ok: false, content: "用户拒绝执行该工具".to_string(), summary: "用户拒绝".to_string(), docs: vec![], block_ids: vec![], decided_by: "user" };
             }
         }
     }
@@ -514,13 +530,13 @@ async fn execute_one(
                 ok,
                 content: serde_json::to_string(&result).unwrap_or_default(),
                 summary: if ok { format!("已打开文档 {doc_id}") } else { "打开失败：缺少 docId".to_string() },
-                docs: vec![],
+                docs: vec![], block_ids: vec![],
                 decided_by,
             }
         }
         ASK_USER => {
             let Some(input) = tools::parse_ask_user(args) else {
-                return ToolOutcome { ok: false, content: "ask_user 需要 question 字段".to_string(), summary: "提问格式错误".to_string(), docs: vec![], decided_by };
+                return ToolOutcome { ok: false, content: "ask_user 需要 question 字段".to_string(), summary: "提问格式错误".to_string(), docs: vec![], block_ids: vec![], decided_by };
             };
             let request_id = random_id("q");
             let event = json!({
@@ -542,11 +558,11 @@ async fn execute_one(
                     ok: true,
                     content: value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string()),
                     summary: "用户已回答".to_string(),
-                    docs: vec![], decided_by,
+                    docs: vec![], block_ids: vec![], decided_by,
                 }
             } else {
                 let error = answer.get("error").and_then(Value::as_str).unwrap_or("用户未回答").to_string();
-                ToolOutcome { ok: false, content: format!("用户未回答：{error}"), summary: "提问未回答".to_string(), docs: vec![], decided_by }
+                ToolOutcome { ok: false, content: format!("用户未回答：{error}"), summary: "提问未回答".to_string(), docs: vec![], block_ids: vec![], decided_by }
             }
         }
         other if ctx.external.is_external(other).await => {
@@ -555,9 +571,9 @@ async fn execute_one(
                 Ok(value) => {
                     let content = value.get("content").cloned().unwrap_or_else(|| value.clone());
                     let ok = value.get("isError").and_then(Value::as_bool) != Some(true);
-                    ToolOutcome { ok, content: tools::govern_output(&content), summary: if ok { "完成".to_string() } else { "外部工具报错".to_string() }, docs: vec![], decided_by }
+                    ToolOutcome { ok, content: tools::govern_output(&content), summary: if ok { "完成".to_string() } else { "外部工具报错".to_string() }, docs: vec![], block_ids: vec![], decided_by }
                 }
-                Err(error) => ToolOutcome { ok: false, content: error.clone(), summary: error, docs: vec![], decided_by },
+                Err(error) => ToolOutcome { ok: false, content: error.clone(), summary: error, docs: vec![], block_ids: vec![], decided_by },
             }
         }
         other => {
@@ -578,6 +594,7 @@ async fn execute_one(
                         content: tools::govern_output(&value),
                         summary: summarize_ok(other, &value),
                         docs,
+                        block_ids: outcome_block_ids(other, args, &value),
                         decided_by,
                     }
                 }
@@ -585,7 +602,7 @@ async fn execute_one(
                     ok: false,
                     content: serde_json::to_string(&json!({ "ok": false, "error": { "code": error.code, "message": error.message, "currentVersion": error.current_version } })).unwrap_or_default(),
                     summary: format!("失败：{}", error.message),
-                    docs: vec![], decided_by,
+                    docs: vec![], block_ids: vec![], decided_by,
                 },
             }
         }
@@ -596,9 +613,13 @@ async fn execute_one(
 /// 工具消息的构造（M7 §3.3.1 抽成纯函数供单测）：toolCallId 是模型的调用 id，
 /// 同名并行调用各得各的，不再按名字回查。
 fn tool_message(call: &ToolCall, outcome: &ToolOutcome) -> Value {
+    // 展示字段（M7 §3.3.2）：summary / decidedBy / docs / blockIds 给面板用；
+    // 不重复存参数——参数本就在助手消息的 toolCalls 里，面板按 toolCallId 回查。
     json!({
         "id": random_id("m"), "role": "tool", "toolCallId": call.id, "name": call.name,
         "ok": outcome.ok, "content": outcome.content, "at": now_millis(),
+        "summary": outcome.summary, "decidedBy": outcome.decided_by,
+        "docs": outcome.docs, "blockIds": outcome.block_ids,
     })
 }
 
@@ -620,7 +641,7 @@ async fn record_tool_result(
     }));
     session.emit(json!({
         "type": "tool.finished", "callId": call.id, "ok": outcome.ok,
-        "summary": outcome.summary, "docs": outcome.docs,
+        "summary": outcome.summary, "docs": outcome.docs, "blockIds": outcome.block_ids,
     }));
     let message = tool_message(call, &outcome);
     session.messages.push(message.clone());
@@ -702,7 +723,7 @@ mod tests {
         };
         let outcome = ToolOutcome {
             ok: true, content: "…".to_string(), summary: "已读《夹具》".to_string(),
-            docs: vec![], decided_by: "mode",
+            docs: vec![], block_ids: vec![], decided_by: "mode",
         };
         let first = tool_message(&call("call-a"), &outcome);
         let second = tool_message(&call("call-b"), &outcome);
@@ -710,5 +731,10 @@ mod tests {
         assert_eq!(first["toolCallId"], json!("call-a"));
         assert_eq!(second["toolCallId"], json!("call-b"));
         assert_ne!(first["toolCallId"], second["toolCallId"]);
+        // 展示字段（M7 §3.3.2）：定稿消息自带摘要、决断与触及面，重连后行上仍在
+        assert_eq!(first["summary"], json!("已读《夹具》"));
+        assert_eq!(first["decidedBy"], json!("mode"));
+        assert_eq!(first["docs"], json!([]));
+        assert_eq!(first["blockIds"], json!([]));
     }
 }
