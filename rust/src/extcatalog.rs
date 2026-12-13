@@ -8,7 +8,7 @@
 
 use serde_json::{json, Value};
 
-pub const CATALOG_VERSION: i64 = 2;
+pub const CATALOG_VERSION: i64 = 3;
 
 /// 贡献点（注册表）清单：id + ctx 路径 + 条目字段约定。与
 /// `web-src/src/plugins/registry.js` 的注册表逐一对应（运行时对照冒烟守边界）。
@@ -77,8 +77,9 @@ fn seams_section() -> Value {
         {
             "seam": "agent",
             "builtinDefault": "无（内置 agent-serve 是默认候选）",
-            "providerEndpoints": ["/agent/info", "/agent/sessions*", "/agent/turns/:id/cancel", "/agent/approvals/:id", "/agent/requests/:id"],
+            "providerEndpoints": ["/agent/info", "/agent/sessions*", "/agent/turns/:id/cancel", "/agent/approvals/:id", "/agent/requests/:id", "/agent/space*", "/agent/triggers*"],
             "protocol": "§3.7 事件协议（snapshot 优先；protocol 整数版本）",
+            "features": "/agent/info 的 features 逐项协商（M7 §3.3.2）：thinking/compaction/approvals/ui.request/toolEvents/changePreview/targetedEdit/conventions/memory/triggers——缺哪个退回旧行为",
         },
         {
             "seam": "search",
@@ -101,7 +102,7 @@ pub fn catalog_payload(app_version: &str) -> Value {
         },
         "hooks": {
             "events": crate::hooks::HOOK_EVENTS,
-            "manifestField": "hooks: [\"tool:before\"] 或 [{ event, timeoutMs }]（timeoutMs 钳制 500-15000，缺省 5000）",
+            "manifestField": "hooks: [\"tool:before\", \"turn:before\"] 或 [{ event, timeoutMs }]（timeoutMs 钳制 500-15000，缺省 5000）",
             "providerEndpoint": "POST /hooks/evaluate { event, payload } → { behavior: allow|deny|ask|null, message }",
             "merge": "deny > ask > allow；全部未表态即 abstain；超时/报错计熔断（连续 5 次跳过）",
         },
@@ -140,7 +141,10 @@ pub fn catalog_markdown(app_version: &str) -> String {
         ));
     }
 
-    out.push_str("\n## 决断钩子（hooks，闭集）\n\n事件：tool:before。提供方端点 POST /hooks/evaluate；合并 deny > ask > allow，全部未表态即 abstain。\n\n");
+    out.push_str(&format!(
+        "\n## 决断钩子（hooks，闭集）\n\n事件：{}。提供方端点 POST /hooks/evaluate；合并 deny > ask > allow，全部未表态即 abstain。\n\n",
+        crate::hooks::HOOK_EVENTS.join("、")
+    ));
 
     out.push_str("## 贡献点（注册表）\n\n| 注册表 | ctx | 条目 |\n| --- | --- | --- |\n");
     for (id, path, shape) in CONTRIBUTIONS {
@@ -195,6 +199,10 @@ mod tests {
         // markdown 渲染稿预算：8k token ≈ 24k 字符（CJK 1:1）
         let markdown = catalog_markdown("0.4.0");
         assert!(markdown.chars().count() < 24_000, "渲染稿超预算：{} 字符", markdown.chars().count());
-        assert!(markdown.contains("provides") && markdown.contains("tool:before"));
+        assert!(markdown.contains("provides") && markdown.contains("tool:before") && markdown.contains("turn:before"));
+        // M7.4：agent 契约登记 features 协商与触发端点
+        let agent = payload["seams"]["contracts"].as_array().unwrap().iter().find(|c| c["seam"] == json!("agent")).unwrap();
+        assert!(agent["features"].as_str().unwrap_or("").contains("triggers"));
+        assert!(agent["providerEndpoints"].as_array().unwrap().iter().any(|v| v.as_str().unwrap_or("").contains("/agent/triggers")));
     }
 }

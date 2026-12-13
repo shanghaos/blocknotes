@@ -175,6 +175,27 @@ function fixtureUpstream() {
             res.end();
             return;
           }
+          // R15 触发（M7 §3.6）：无人值守的轮次调一个写工具——ask 被拒、acceptEdits 直执。
+          // 绑定会话跨两次运行复用，「本轮」按最后一条用户消息之后有没有工具结果判断
+          if (transcript.includes("R15:")) {
+            const msgs = parsed.messages || [];
+            const lastUser = msgs.map((m) => m.role).lastIndexOf("user");
+            const toolThisTurn = msgs.slice(lastUser + 1).filter((m) => m.role === "tool").length;
+            if (toolThisTurn === 0) {
+              const target = (transcript.match(/R15doc:([A-Za-z0-9-]{8,40})/) || [])[1];
+              const version = Number((transcript.match(/R15ver:(\d+)/) || [])[1] || 1);
+              emitTool("notes_insert_blocks", { docId: target, expectedVersion: version, blocks: [{ type: "paragraph", content: "R15 无人值守的写入。" }] });
+              return;
+            }
+            const refused = toolMessages.some((m) => (m.content || "").includes("无人值守轮次不等待审批"));
+            write({ choices: [{ delta: { content: refused ? "R15 被拒收尾" : "R15 done" } }] });
+            write({ choices: [{ delta: {}, finish_reason: "stop" }] });
+            write({ usage: { prompt_tokens: 21, completion_tokens: 8 } });
+            res.write("data: [DONE]\n\n");
+            record.finished = true;
+            res.end();
+            return;
+          }
           if (toolCount === 0 && docId) { emitTool("notes_read_doc", { docId }); return; }
           // ask 标记的轮次（第二轮）：恰在第 3 条 tool 消息前出写工具一次，随后收尾
           const wantsCreate = notebookId && (transcript.includes("ask:") ? toolCount === 2 : toolCount === 1);
@@ -917,6 +938,109 @@ server.listen(port, "127.0.0.1");
     }, 15000, 200));
     r14d.controller.abort();
     await api(appPort, "PATCH", `${agentBase}/agent/space/memory`, { enabled: true });
+
+    // ---------- R15 触发（M7 §3.6）：无人值守语义、unattended 拒绝、unread、acceptEdits 放行 ----------
+    console.log("[R15] 定时触发与无人值守");
+    rr = await api(appPort, "POST", "/api/docs-import", { notebookId, title: "R15 文档", markdown: "R15 原文。" });
+    const r15Doc = rr.data?.doc?.id || rr.data?.id;
+    const r15Version = (await api(appPort, "GET", `/api/docs/${r15Doc}`)).data?.version;
+    // 建一条 ask 的触发（缺省绑定会话随创建而来）
+    const r15Create = await api(appPort, "POST", `${agentBase}/agent/triggers`, {
+      name: "R15 触发",
+      prompt: `R15:写入 R15doc:${r15Doc} R15ver:${r15Version} 一行。`,
+      schedule: { kind: "interval", minutes: 60 },
+      permissionMode: "ask",
+    });
+    check("R15 创建触发返回条目与绑定会话", r15Create.status === 201 && Boolean(r15Create.data?.id) && Boolean(r15Create.data?.sessionId),
+      JSON.stringify(r15Create.data).slice(0, 160));
+    const r15TriggerId = r15Create.data?.id;
+    const r15Session = r15Create.data?.sessionId;
+    check("R15 GET /agent/triggers 含会话标题与未读", await waitFor(async () => {
+      const list = (await api(appPort, "GET", `${agentBase}/agent/triggers`)).data;
+      const item = (list?.items || []).find((entry) => entry.id === r15TriggerId);
+      return Boolean(item) && typeof item.sessionTitle === "string" && item.unread === false;
+    }, 8000, 200));
+    // 立即运行：轮次以无人值守跑（ask → 写工具被拒）
+    const r15Events = [];
+    const r15Controller = new AbortController();
+    fetch(`http://127.0.0.1:${appPort}${agentBase}/agent/sessions/${r15Session}/events`, {
+      signal: r15Controller.signal, headers: { accept: "text/event-stream" },
+    }).then(async (res) => {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let at;
+        while ((at = buffer.indexOf("\n\n")) >= 0) {
+          const frame = buffer.slice(0, at);
+          buffer = buffer.slice(at + 2);
+          const dataLine = frame.split("\n").find((l) => l.startsWith("data: "));
+          if (dataLine) r15Events.push(JSON.parse(dataLine.slice(6)));
+        }
+      }
+    }).catch(() => {});
+    await waitFor(() => r15Events.length >= 1, 5000, 50);
+    const r15Run = await api(appPort, "POST", `${agentBase}/agent/triggers/${r15TriggerId}/run`);
+    check("R15 run 返回 turnId", r15Run.status === 200 && Boolean(r15Run.data?.turnId), JSON.stringify(r15Run.data).slice(0, 120));
+    check("R15a 轮次以无人值守跑完（unattended + stop）", await waitFor(() => {
+      const done = r15Events.find((e) => e.type === "turn.completed" && e.turnId === r15Run.data?.turnId);
+      return Boolean(done) && done.unattended === true && done.finishReason === "stop";
+    }, 30000, 200));
+    const r15Denied = r15Events.find((e) => e.type === "turn.completed" && e.turnId === r15Run.data?.turnId)?.deniedTools || [];
+    check("R15a deniedTools 含写工具", r15Denied.includes("notes_insert_blocks"), JSON.stringify(r15Denied));
+    check("R15a 工具结果 is_error 且 decidedBy unattended", await waitFor(() => {
+      const msg = r15Events.find((e) => e.type === "message.completed" && e.message?.role === "tool" && e.message?.name === "notes_insert_blocks");
+      return Boolean(msg) && msg.message.ok === false && msg.message.decidedBy === "unattended";
+    }, 8000, 200));
+    check("R15a 会话没有待决审批", ((await api(appPort, "GET", `${agentBase}/agent/sessions/${r15Session}/approvals`)).data?.approvals || []).length === 0);
+    check("R15a 文档没有被写入", !((await api(appPort, "GET", `/api/docs/${r15Doc}`)).data?.blocks || []).some((block) => (block.content || "").includes("R15 无人值守的写入")));
+    check("R15b 会话标 unread", await waitFor(async () => {
+      const session = (await api(appPort, "GET", `${agentBase}/agent/sessions/${r15Session}`)).data?.session;
+      return session?.unread === true;
+    }, 8000, 200));
+    check("R15b lastRun 记录完成与被拒工具", await waitFor(async () => {
+      const item = ((await api(appPort, "GET", `${agentBase}/agent/triggers`)).data?.items || []).find((entry) => entry.id === r15TriggerId);
+      return item?.lastRun?.finishReason === "stop" && (item?.lastRun?.deniedTools || []).includes("notes_insert_blocks");
+    }, 8000, 200));
+    await api(appPort, "PATCH", `${agentBase}/agent/sessions/${r15Session}`, { unread: false });
+    check("R15b PATCH 后 unread 清除", (await api(appPort, "GET", `${agentBase}/agent/sessions/${r15Session}`)).data?.session?.unread === false);
+    // 改 acceptEdits 再 run：写入成功（SSE 保持连着——完成事件还要用）
+    await api(appPort, "PATCH", `${agentBase}/agent/triggers/${r15TriggerId}`, { permissionMode: "acceptEdits" });
+    const freshVersion = (await api(appPort, "GET", `/api/docs/${r15Doc}`)).data?.version;
+    await api(appPort, "PATCH", `${agentBase}/agent/triggers/${r15TriggerId}`, { prompt: `R15:R15c 写入 R15doc:${r15Doc} R15ver:${freshVersion} 一行。` });
+    const r15Run2 = await api(appPort, "POST", `${agentBase}/agent/triggers/${r15TriggerId}/run`);
+    check("R15c acceptEdits 触发写入成功", await waitFor(async () => {
+      return ((await api(appPort, "GET", `/api/docs/${r15Doc}`)).data?.blocks || []).some((block) => (block.content || "").includes("R15 无人值守的写入"));
+    }, 30000, 200));
+    check("R15c 二次运行 lastRun 无被拒工具", await waitFor(async () => {
+      const item = ((await api(appPort, "GET", `${agentBase}/agent/triggers`)).data?.items || []).find((entry) => entry.id === r15TriggerId);
+      return item?.lastRun?.turnId === r15Run2.data?.turnId && (item?.lastRun?.deniedTools || []).length === 0;
+    }, 15000, 200));
+    check("R15c 完成事件不再带 deniedTools", await waitFor(async () => {
+      const done = r15Events.find((e) => e.type === "turn.completed" && e.turnId === r15Run2.data?.turnId);
+      return Boolean(done) && (done.deniedTools || []).length === 0;
+    }, 15000, 200));
+    // 改计划更新 scheduleChangedAt（锚点前移）；删除触发后清单里消失
+    const beforeChanged = ((await api(appPort, "GET", `${agentBase}/agent/triggers`)).data?.items || []).find((entry) => entry.id === r15TriggerId)?.scheduleChangedAt;
+    await sleep(1100);
+    await api(appPort, "PATCH", `${agentBase}/agent/triggers/${r15TriggerId}`, { schedule: { kind: "daily", time: "23:59" } });
+    const afterPatch = ((await api(appPort, "GET", `${agentBase}/agent/triggers`)).data?.items || []).find((entry) => entry.id === r15TriggerId);
+    check("R15d 改计划更新 scheduleChangedAt 与形态", afterPatch?.scheduleChangedAt > beforeChanged && afterPatch?.schedule?.kind === "daily",
+      JSON.stringify({ beforeChanged, after: afterPatch?.scheduleChangedAt }));
+    check("R15d 全局开关 PATCH 生效", await waitFor(async () => {
+      await api(appPort, "PATCH", `${agentBase}/agent/triggers`, { enabled: false });
+      const list = (await api(appPort, "GET", `${agentBase}/agent/triggers`)).data;
+      if (list?.enabled !== false) return false;
+      await api(appPort, "PATCH", `${agentBase}/agent/triggers`, { enabled: true });
+      return (await api(appPort, "GET", `${agentBase}/agent/triggers`)).data?.enabled === true;
+    }, 8000, 200));
+    await api(appPort, "DELETE", `${agentBase}/agent/triggers/${r15TriggerId}`);
+    check("R15d 删除后清单消失、会话保留", ((await api(appPort, "GET", `${agentBase}/agent/triggers`)).data?.items || []).length === 0
+      && Boolean((await api(appPort, "GET", `${agentBase}/agent/sessions/${r15Session}`)).data?.session));
+    r15Controller.abort();
     r12Controller.abort();
   }
 } finally {

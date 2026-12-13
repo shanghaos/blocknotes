@@ -112,7 +112,7 @@ try {
   console.log("[A] 目录与单一出处");
   let r = await api(appPort, "GET", "/api/extensions/catalog");
   const catalog = r.data;
-  check("GET /api/extensions/catalog", r.status === 200 && Boolean(catalog?.catalogVersion));
+  check("GET /api/extensions/catalog", r.status === 200 && catalog?.catalogVersion === 3);
   check("缝与 seams.rs 同源", JSON.stringify(catalog?.seams?.names) === JSON.stringify(["llm", "agent", "search"]));
   check("钩子与 hooks.rs 同源", JSON.stringify(catalog?.hooks?.events) === JSON.stringify(["tool:before", "turn:before"]));
   check("每个缝都有提供方契约", (catalog?.seams?.contracts || []).length === 3
