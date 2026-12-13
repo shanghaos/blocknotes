@@ -1784,7 +1784,7 @@ impl DbLookup for NotesStore {
     }
 }
 
-fn count_blocks(blocks: &[Value]) -> usize {
+pub(crate) fn count_blocks(blocks: &[Value]) -> usize {
     blocks.iter().map(|block| 1 + block.get("children").and_then(Value::as_array).map(|children| count_blocks(children)).unwrap_or(0)).sum()
 }
 
@@ -1813,7 +1813,7 @@ fn replace_at_path(blocks: &mut Vec<Value>, path: &[usize], items: Vec<Value>) -
 // 从 mutate_doc 闭包里抽出：真实写入与审批前的干跑（dry_run_doc）共用同一段变更函数，
 // 保证「批准前看到的」与「批准后写入的」一致。行为与抽出前逐字段相同。
 
-fn apply_insert_blocks(file: &mut Value, body: &Value) -> Result<Value, AppError> {
+pub(crate) fn apply_insert_blocks(file: &mut Value, body: &Value) -> Result<Value, AppError> {
     let items = sanitize_blocks(body.get("blocks").unwrap_or(&Value::Null), 0);
     let parent_id = body.get("parentId").and_then(Value::as_str).filter(|v| !v.is_empty());
     let index = body.get("index").and_then(Value::as_u64).map(|v| v as usize);
@@ -1822,7 +1822,7 @@ fn apply_insert_blocks(file: &mut Value, body: &Value) -> Result<Value, AppError
     Ok(json!({ "inserted": items.iter().filter_map(|block| block["id"].as_str()).collect::<Vec<_>>(), "index": at }))
 }
 
-fn apply_patch_block(file: &mut Value, block_id: &str, patch: &Value) -> Result<Value, AppError> {
+pub(crate) fn apply_patch_block(file: &mut Value, block_id: &str, patch: &Value) -> Result<Value, AppError> {
     let blocks = file.get_mut("blocks").and_then(Value::as_array_mut).unwrap();
     let path = find_block(blocks, block_id).ok_or_else(|| AppError::not_found(format!("块不存在：{block_id}")))?;
     let block = get_block(blocks, &path).unwrap();
@@ -1862,7 +1862,7 @@ fn apply_patch_block(file: &mut Value, block_id: &str, patch: &Value) -> Result<
     Ok(json!({ "updated": block_id }))
 }
 
-fn apply_delete_blocks(file: &mut Value, ids: &Value) -> Result<Value, AppError> {
+pub(crate) fn apply_delete_blocks(file: &mut Value, ids: &Value) -> Result<Value, AppError> {
     let set: HashSet<String> = ids.as_array().map(|v| v.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     let blocks = file.get_mut("blocks").and_then(Value::as_array_mut).unwrap();
     let before = count_blocks(blocks);
@@ -1870,7 +1870,7 @@ fn apply_delete_blocks(file: &mut Value, ids: &Value) -> Result<Value, AppError>
     Ok(json!({ "deleted": before - count_blocks(blocks) }))
 }
 
-fn apply_move_block(file: &mut Value, body: &Value) -> Result<Value, AppError> {
+pub(crate) fn apply_move_block(file: &mut Value, body: &Value) -> Result<Value, AppError> {
     let block_id = body.get("blockId").and_then(Value::as_str).unwrap_or("");
     let parent_id = body.get("parentId").and_then(Value::as_str).filter(|v| !v.is_empty());
     let index = body.get("index").and_then(Value::as_u64).map(|v| v as usize);

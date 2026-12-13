@@ -9,6 +9,7 @@
 pub mod http;
 pub mod mcp_client;
 pub mod perm;
+pub mod preview;
 pub mod prompt;
 pub mod sessions;
 pub mod tools;

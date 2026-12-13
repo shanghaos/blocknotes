@@ -399,6 +399,23 @@ pub async fn run_turn(
     Ok(())
 }
 
+/// 版本必然冲突的写调用（M7 §3.3.3 决策 5）：expectedVersion 与当前版本不符时不出卡，
+/// 直接把与正常执行路径同形的 VERSION_CONFLICT 错误回给模型。
+async fn stale_write_outcome(ctx: &TurnContext, args: &Value) -> Option<ToolOutcome> {
+    let notes = ctx.notes.lock().await;
+    let version = super::preview::stale_version(&notes, args)?;
+    let error = crate::error::AppError::version_conflict(version);
+    Some(ToolOutcome {
+        ok: false,
+        content: serde_json::to_string(&json!({
+            "ok": false, "error": { "code": error.code, "message": error.message, "currentVersion": error.current_version }
+        })).unwrap_or_default(),
+        summary: format!("版本冲突：文档已是 v{version}，expectedVersion 过期"),
+        docs: vec![],
+        decided_by: "mode",
+    })
+}
+
 /// 执行单个工具：钩子 → 模式门 → 审批 → 执行（§3.7 决断顺序）。
 /// 事件的 callId 用模型的调用 id（M7 §3.3.1），不再新生成。
 async fn execute_one(
@@ -442,10 +459,16 @@ async fn execute_one(
     let mut approval_rx = None;
     let mut approval_id = String::new();
     if let Decision::Approval { reason } = &decision {
+        // 版本必然冲突的写调用不出卡（M7 §3.3.3 决策 5）：批准后必定失败，直接回 VERSION_CONFLICT
+        if !read_only {
+            if let Some(outcome) = stale_write_outcome(ctx, args).await { return outcome; }
+        }
+        // 改动预览（M7 §3.3.3）：干跑同一段变更函数算前后对比；算不出就不带，卡退回参数视图
+        let preview = super::preview::build(ctx, name, args).await.unwrap_or(None);
         approval_id = random_id("ap");
         let event = json!({
             "type": "approval.required", "approvalId": approval_id, "callId": call_id,
-            "name": name, "input": args, "reason": reason,
+            "name": name, "input": args, "reason": reason, "preview": preview,
         });
         approval_rx = {
             let mut session = session_arc.lock().await;
