@@ -1513,6 +1513,10 @@ const EN_MESSAGES = {
   // 助手面板 json-render 图表卡（回复里的 ```json-render 围栏）
   "暂无数据": "No data",
   "图表规格不合法": "Invalid chart spec",
+  // Agent 工具行（M7 §3.3.2）：行上动作与展开视图
+  "定位到块": "Focus block",
+  "无参数": "No parameters",
+  "其余 {count} 条结果省略": "{count} more results omitted",
   // Agent 声明（M5 §3.7）
   "Agent 协议版本": "Agent protocol",
   "自定义界面": "Custom UI",

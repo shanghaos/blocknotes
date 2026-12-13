@@ -13,13 +13,11 @@ import {
   ArrowUp,
   BookOpen,
   Check,
-  ChevronDown,
   LoaderCircle,
   Plus,
   ShieldCheck,
   Sparkles,
   Square,
-  Wrench,
   X,
 } from "lucide-react";
 import { api } from "../api.js";
@@ -28,6 +26,7 @@ import { MarkdownPreview } from "../MarkdownPreview.jsx";
 import { markdownToBlocks } from "../../../core.mjs";
 import { JsonRenderCard } from "./JsonRenderCard.jsx";
 import { splitChatFences } from "./jsonRender.js";
+import { ToolRow, reduceToolEvent } from "./ToolRows.jsx";
 import { agentContextRegistry, settingsPagesRegistry } from "../plugins/registry.js";
 import { agentClient, subscribeEvents } from "./client.js";
 import { Button } from "../components/ui/button.jsx";
@@ -108,40 +107,6 @@ function MessageBody({ text, charts = false, t }) {
   });
 }
 
-function ToolRow({ event, t, app }) {
-  const [open, setOpen] = useState(false);
-  const failed = event.ok === false;
-  const decided = event.decidedBy === "hook" ? t("钩子放行") : event.decidedBy === "user" ? t("用户批准") : "";
-  const docId = (Array.isArray(event.docs) ? event.docs : [])[0];
-  return (
-    <div className="agent-tool" data-tool={event.name}>
-      <button type="button" className="agent-tool-head" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <span className="agent-tool-icon" aria-hidden="true">
-          {failed ? <X size={12} /> : decided ? <ShieldCheck size={12} /> : <Wrench size={12} />}
-        </span>
-        <span className="truncate agent-tool-name">{event.name}</span>
-        {event.summary ? <span className="agent-tool-summary truncate">{event.summary}</span> : null}
-        {decided ? <span className="agent-badge">{decided}</span> : null}
-        {docId ? (
-          <span
-            className="agent-doc-link"
-            role="button"
-            tabIndex={0}
-            onClick={(e) => { e.stopPropagation(); app?.openDoc?.(docId); }}
-            onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); app?.openDoc?.(docId); } }}
-          >
-            <BookOpen size={12} aria-hidden="true" />{t("打开")}
-          </span>
-        ) : null}
-        <ChevronDown size={13} className={`agent-tool-chevron${open ? " is-open" : ""}`} aria-hidden="true" />
-      </button>
-      {open && (
-        <pre className="agent-tool-io">{JSON.stringify(event.input ?? event, null, 2).slice(0, 4000)}</pre>
-      )}
-    </div>
-  );
-}
-
 function ApprovalCard({ approval, client, t }) {
   const [busy, setBusy] = useState(false);
   const decide = async (decision) => {
@@ -197,6 +162,8 @@ export function ChatPane({ app, docId }) {
   const [sessionId, setSessionId] = useState("");
   const [messages, setMessages] = useState([]);
   const [approvals, setApprovals] = useState([]);
+  // 进行中的工具行（M7 §3.3.2）：tool.started 进、tool.finished 更新、定稿消息到即移除
+  const [pendingTools, setPendingTools] = useState([]);
   const [streaming, setStreaming] = useState("");
   const [running, setRunning] = useState(false);
   const [turnId, setTurnId] = useState("");
@@ -293,6 +260,7 @@ export function ChatPane({ app, docId }) {
           setRunning(event.session?.status === "running");
           setStreaming("");
           streamRef.current = "";
+          setPendingTools([]); // 快照是唯一事实源：进行中的工具行清空，定稿的随消息回来
           break;
         case "message.delta":
           if (event.part === "text") {
@@ -302,11 +270,17 @@ export function ChatPane({ app, docId }) {
           break;
         case "message.completed":
           if (event.message?.role === "assistant") { setStreaming(""); streamRef.current = ""; }
+          if (event.message?.role === "tool") setPendingTools((prev) => reduceToolEvent(prev, event));
           if (event.message) setMessages((prev) => {
             const next = prev.filter((m) => m.id !== event.message.id);
             next.push(event.message);
             return next;
           });
+          break;
+        case "tool.started":
+        case "tool.finished":
+          // 工具执行全程可见（M7 §3.3.2）：进行中的行转圈，定稿后按消息渲染
+          setPendingTools((prev) => reduceToolEvent(prev, event));
           break;
         case "approval.required":
           setApprovals((prev) => [...prev.filter((a) => a.approvalId !== event.approvalId), event]);
@@ -567,7 +541,16 @@ export function ChatPane({ app, docId }) {
             );
           }
           if (message.role === "tool") {
-            return <ToolRow key={message.id} event={{ name: message.name, ok: message.ok, summary: message.ok ? "" : String(message.content || "").slice(0, 120), input: null }} t={t} app={app} />;
+            // 定稿消息自带展示字段（M7 §3.3.2）；旧会话没有 summary，行上退回失败摘要
+            return (
+              <ToolRow key={message.id} t={t} app={app}
+                event={{
+                  callId: message.toolCallId, name: message.name, ok: message.ok,
+                  summary: message.summary, decidedBy: message.decidedBy,
+                  docs: message.docs, blockIds: message.blockIds,
+                  content: message.content, input: null,
+                }} />
+            );
           }
           return null;
         })}
@@ -577,6 +560,7 @@ export function ChatPane({ app, docId }) {
             <div className="agent-bubble"><MessageBody text={streaming} charts t={t} /></div>
           </div>
         ) : null}
+        {pendingTools.map((tool) => <ToolRow key={tool.callId} event={tool} t={t} app={app} />)}
         {approvals.map((approval) => <ApprovalCard key={approval.approvalId} approval={approval} client={client} t={t} />)}
         {error ? <div className="agent-error" role="alert">{error}</div> : null}
       </div>

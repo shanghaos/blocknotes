@@ -145,6 +145,15 @@
 .agent-doc-link { display: inline-flex; align-items: center; gap: 3px; color: var(--accent); cursor: pointer; font-size: 12px; white-space: nowrap; }
 .agent-doc-link:hover { text-decoration: underline; }
 .agent-tool-io { margin: 0; padding: 7px 9px; border-top: 1px solid var(--border-faint); background: color-mix(in srgb, var(--fg) 3%, transparent); font-family: var(--font-mono); font-size: 11px; max-height: 200px; overflow: auto; white-space: pre-wrap; }
+/* 进行中的工具行（M7 §3.3.2）：行上转圈；名字退淡表示还没定稿 */
+.agent-tool.is-running .agent-tool-icon { color: var(--accent); }
+.agent-tool.is-running .agent-tool-name { color: var(--fg-mute); }
+/* 搜索工具的展开视图：结果列表逐条可点开（M7 §3.3.2） */
+.agent-tool-results { padding: 4px 6px; display: flex; flex-direction: column; gap: 2px; }
+.agent-tool-result { display: flex; flex-direction: column; gap: 1px; padding: 5px 7px; border: none; border-radius: 7px; background: none; cursor: pointer; font-size: 12px; color: var(--fg); text-align: left; }
+.agent-tool-result:hover { background: var(--accent-soft); }
+.agent-tool-result-hit { font-size: 11px; color: var(--fg-faint); }
+.agent-tool-result-more { padding: 4px 7px; font-size: 11px; color: var(--fg-faint); }
 
 /* ---------- 审批卡 ---------- */
 .agent-approval { border: 1px solid var(--warn); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; background: var(--warn-soft); }
