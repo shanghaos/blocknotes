@@ -37,6 +37,8 @@ export function agentClient(base) {
     spaceStatus: () => request(base, "GET", "/agent/space"),
     ensureConventions: () => request(base, "POST", "/agent/space/conventions/ensure"),
     unsetConventions: () => request(base, "DELETE", "/agent/space/conventions"),
+    ensureMemory: () => request(base, "POST", "/agent/space/memory/ensure"),
+    setMemoryEnabled: (enabled) => request(base, "PATCH", "/agent/space/memory", { enabled }),
   };
 }
 

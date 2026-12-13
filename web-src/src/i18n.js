@@ -1537,6 +1537,12 @@ const EN_MESSAGES = {
   "创建并打开": "Create & open",
   "打开笔记": "Open note",
   "取消指定": "Unassign",
+  // 记忆（M7 §3.5.2）
+  "{count} 条": "{count} entries",
+  "已关闭": "Off",
+  "启用": "Enable",
+  "将记住：{text}": "Will remember: {text}",
+  "改写这条记忆：{text}": "Will rewrite this memory: {text}",
   // 定向改写（M7 §3.3.4）
   "请改写这个块：保持原意、表达更清晰，不改变块类型与子块。": "Rewrite this block: keep the meaning, express it more clearly, and do not change the block type or its children.",
   "目标块": "Target block",

@@ -20,11 +20,39 @@ const CHANGES_MAX: usize = 20;
 /// 版本冲突不在这里判——execute_one 在出卡之前先对版本（M7 决策 5）。
 pub async fn build(ctx: &TurnContext, name: &str, args: &Value) -> Result<Option<Value>, AppError> {
     let notes = ctx.notes.lock().await;
-    Ok(build_for(&notes, name, args).unwrap_or(None))
+    let cfg = ctx.space_config.lock().await;
+    Ok(build_for(&notes, &cfg, name, args).unwrap_or(None))
 }
 
-fn build_for(notes: &NotesStore, name: &str, args: &Value) -> Result<Option<Value>, AppError> {
+fn build_for(notes: &NotesStore, cfg: &super::space::SpaceConfig, name: &str, args: &Value) -> Result<Option<Value>, AppError> {
     match name {
+        // 记忆工具（M7 §3.5.2）：卡上是那条的全文，不是参数 JSON
+        "remember" => {
+            let text = args.get("text").and_then(Value::as_str).unwrap_or("").trim();
+            if text.is_empty() { return Ok(None); }
+            let line = match args.get("insteadOf").and_then(Value::as_str).filter(|v| !v.is_empty()) {
+                Some(_) => format!("改写这条记忆：{text}"),
+                None => format!("将记住：{text}"),
+            };
+            Ok(Some(text_preview(line)))
+        }
+        "forget" => {
+            let block_id = args.get("blockId").and_then(Value::as_str).unwrap_or("");
+            if block_id.is_empty() { return Ok(None); }
+            let Some(doc_id) = cfg.memory_doc_id.clone().filter(|v| !v.is_empty()) else { return Ok(None); };
+            let doc = notes.get_doc(&doc_id)?;
+            let blocks = doc["blocks"].as_array().cloned().unwrap_or_default();
+            let excerpt = crate::block::find_block(&blocks, block_id)
+                .and_then(|path| crate::block::get_block(&blocks, &path))
+                .map(|block| {
+                    let mut text = crate::block::block_plain_text(block);
+                    if text.chars().count() > 60 { text = text.chars().take(60).collect(); text.push('…'); }
+                    text
+                })
+                .unwrap_or_default();
+            if excerpt.is_empty() { return Ok(None); }
+            Ok(Some(text_preview(format!("将忘记：{excerpt}"))))
+        }
         "notes_update_block" => block_patch_preview(notes, args, args.get("patch").unwrap_or(&json!({}))),
         "notes_set_block_attrs" => block_patch_preview(notes, args, &json!({ "attrs": args.get("attrs").cloned().unwrap_or(json!({})) })),
         "notes_insert_blocks" => insert_preview(notes, args),
@@ -383,10 +411,11 @@ mod tests {
     #[test]
     fn update_preview_shows_before_after() {
         let store = temp_store("update");
+        let cfg = crate::agent::space::SpaceConfig::load(std::env::temp_dir().join(format!("bn-agent-preview-cfg-{}", std::process::id())));
         let (_nb, doc_id, ids) = seed_doc(&store);
         // 正文变化
         let args = json!({ "docId": doc_id, "expectedVersion": 1, "blockId": ids[0], "patch": { "content": "改后的第一段" } });
-        let preview = build_for(&store, "notes_update_block", &args).unwrap().unwrap();
+        let preview = build_for(&store, &cfg, "notes_update_block", &args).unwrap().unwrap();
         assert_eq!(preview["kind"], "changes");
         assert_eq!(preview["docVersion"], json!(1));
         let changes = preview["changes"].as_array().unwrap();
@@ -396,14 +425,14 @@ mod tests {
         assert_eq!(preview["truncated"], json!(false));
         // 子类型变化（标题级别 h2 → h3）
         let args = json!({ "docId": doc_id, "expectedVersion": 1, "blockId": ids[1], "patch": { "subtype": "h3" } });
-        let preview = build_for(&store, "notes_update_block", &args).unwrap().unwrap();
+        let preview = build_for(&store, &cfg, "notes_update_block", &args).unwrap().unwrap();
         let changes = preview["changes"].as_array().unwrap();
         assert_eq!(changes[0]["label"], json!("标题（h2）级别"));
         assert_eq!(changes[0]["before"], json!("h2"));
         assert_eq!(changes[0]["after"], json!("h3"));
         // set_block_attrs 走同一干跑路径
         let args = json!({ "docId": doc_id, "expectedVersion": 1, "blockId": ids[0], "attrs": { "class": "emphasis" } });
-        let preview = build_for(&store, "notes_set_block_attrs", &args).unwrap().unwrap();
+        let preview = build_for(&store, &cfg, "notes_set_block_attrs", &args).unwrap().unwrap();
         let changes = preview["changes"].as_array().unwrap();
         assert_eq!(changes[0]["label"], json!("attrs·class"));
         assert_eq!(changes[0]["before"], json!("（无）"));
@@ -414,10 +443,11 @@ mod tests {
     #[test]
     fn insert_preview_renders_new_text_and_position() {
         let store = temp_store("insert");
+        let cfg = crate::agent::space::SpaceConfig::load(std::env::temp_dir().join(format!("bn-agent-preview-cfg-{}", std::process::id())));
         let (_nb, doc_id, _ids) = seed_doc(&store);
         let args = json!({ "docId": doc_id, "expectedVersion": 1, "index": 1,
             "blocks": [ { "type": "heading", "subtype": "h1", "content": "插入的标题" } ] });
-        let preview = build_for(&store, "notes_insert_blocks", &args).unwrap().unwrap();
+        let preview = build_for(&store, &cfg, "notes_insert_blocks", &args).unwrap().unwrap();
         let changes = preview["changes"].as_array().unwrap();
         assert_eq!(changes[0]["op"], "insert");
         assert!(changes[0]["after"].as_str().unwrap().contains("插入的标题"), "{}", changes[0]["after"]);
@@ -430,9 +460,10 @@ mod tests {
     #[test]
     fn delete_preview_counts_children() {
         let store = temp_store("delete");
+        let cfg = crate::agent::space::SpaceConfig::load(std::env::temp_dir().join(format!("bn-agent-preview-cfg-{}", std::process::id())));
         let (_nb, doc_id, ids) = seed_doc(&store);
         let args = json!({ "docId": doc_id, "expectedVersion": 1, "blockIds": [ids[2]] });
-        let preview = build_for(&store, "notes_delete_blocks", &args).unwrap().unwrap();
+        let preview = build_for(&store, &cfg, "notes_delete_blocks", &args).unwrap().unwrap();
         let changes = preview["changes"].as_array().unwrap();
         assert_eq!(changes[0]["op"], "delete");
         assert!(changes[0]["before"].as_str().unwrap().contains("子块甲"), "子树整棵渲染为旧文：{}", changes[0]["before"]);
@@ -444,9 +475,10 @@ mod tests {
     #[test]
     fn move_preview_reports_indexes() {
         let store = temp_store("move");
+        let cfg = crate::agent::space::SpaceConfig::load(std::env::temp_dir().join(format!("bn-agent-preview-cfg-{}", std::process::id())));
         let (_nb, doc_id, ids) = seed_doc(&store);
         let args = json!({ "docId": doc_id, "expectedVersion": 1, "blockId": ids[0], "index": 3 });
-        let preview = build_for(&store, "notes_move_block", &args).unwrap().unwrap();
+        let preview = build_for(&store, &cfg, "notes_move_block", &args).unwrap().unwrap();
         let changes = preview["changes"].as_array().unwrap();
         assert_eq!(changes[0]["op"], "move");
         assert_eq!(changes[0]["from"], json!(0));
@@ -458,15 +490,16 @@ mod tests {
     #[test]
     fn create_preview_full_text_or_summary() {
         let store = temp_store("create");
+        let cfg = crate::agent::space::SpaceConfig::load(std::env::temp_dir().join(format!("bn-agent-preview-cfg-{}", std::process::id())));
         let (nb, _doc_id, _ids) = seed_doc(&store);
         let with_md = json!({ "notebookId": nb, "title": "新建的笔记", "markdown": "# 正文\n\n一段话" });
-        let preview = build_for(&store, "notes_create_doc", &with_md).unwrap().unwrap();
+        let preview = build_for(&store, &cfg, "notes_create_doc", &with_md).unwrap().unwrap();
         assert_eq!(preview["kind"], "changes");
         assert_eq!(preview["changes"][0]["op"], "create");
         assert!(preview["changes"][0]["after"].as_str().unwrap().contains("# 正文"));
         assert!(preview["changes"][0]["position"].as_str().unwrap().contains("预览笔记本"));
         let without_md = json!({ "notebookId": nb, "title": "空笔记" });
-        let preview = build_for(&store, "notes_create_doc", &without_md).unwrap().unwrap();
+        let preview = build_for(&store, &cfg, "notes_create_doc", &without_md).unwrap().unwrap();
         assert_eq!(preview["kind"], "text");
         let _ = std::fs::remove_dir_all(&store.data_dir);
     }
@@ -475,9 +508,10 @@ mod tests {
     fn doc_action_summarizes_counts() {
         // 表格摘要：动作与条数
         let store = temp_store("action");
+        let cfg = crate::agent::space::SpaceConfig::load(std::env::temp_dir().join(format!("bn-agent-preview-cfg-{}", std::process::id())));
         let (_nb, doc_id, _ids) = seed_doc(&store);
         let args = json!({ "docId": doc_id, "expectedVersion": 1, "type": "import", "rows": [ { "a": 1 }, { "a": 2 } ] });
-        let preview = build_for(&store, "notes_database_manage_records", &args).unwrap().unwrap();
+        let preview = build_for(&store, &cfg, "notes_database_manage_records", &args).unwrap().unwrap();
         assert_eq!(preview["kind"], "text");
         assert!(preview["text"].as_str().unwrap().contains("2 条"), "{}", preview["text"]);
         let _ = std::fs::remove_dir_all(&store.data_dir);
@@ -486,17 +520,18 @@ mod tests {
     #[test]
     fn overlimits_mark_truncated() {
         let store = temp_store("limit");
+        let cfg = crate::agent::space::SpaceConfig::load(std::env::temp_dir().join(format!("bn-agent-preview-cfg-{}", std::process::id())));
         let (_nb, doc_id, ids) = seed_doc(&store);
         // 单段超长：截断 + 标记
         let args = json!({ "docId": doc_id, "expectedVersion": 1, "blockId": ids[0], "patch": { "content": "字".repeat(5_000) } });
-        let preview = build_for(&store, "notes_update_block", &args).unwrap().unwrap();
+        let preview = build_for(&store, &cfg, "notes_update_block", &args).unwrap().unwrap();
         assert_eq!(preview["truncated"], json!(true));
         assert_eq!(preview["changes"][0]["after"].as_str().unwrap().chars().count(), TEXT_MAX_CHARS);
         // 改动条数超上限（25 个 attrs 键）：条目停在 20 且标 truncated
         let mut attrs = serde_json::Map::new();
         for i in 0..25 { attrs.insert(format!("k{i}"), json!(format!("v{i}"))); }
         let args = json!({ "docId": doc_id, "expectedVersion": 1, "blockId": ids[0], "patch": { "attrs": attrs } });
-        let preview = build_for(&store, "notes_update_block", &args).unwrap().unwrap();
+        let preview = build_for(&store, &cfg, "notes_update_block", &args).unwrap().unwrap();
         assert_eq!(preview["changes"].as_array().unwrap().len(), CHANGES_MAX);
         assert_eq!(preview["truncated"], json!(true));
         let _ = std::fs::remove_dir_all(&store.data_dir);
@@ -506,11 +541,12 @@ mod tests {
     fn stale_version_missing_doc_and_locked_doc() {
         // 版本冲突：过期给 Some，匹配给 None（决策 5）
         let store = temp_store("stale");
+        let cfg = crate::agent::space::SpaceConfig::load(std::env::temp_dir().join(format!("bn-agent-preview-cfg-{}", std::process::id())));
         let (_nb, doc_id, ids) = seed_doc(&store);
         assert_eq!(stale_version(&store, &json!({ "docId": doc_id, "expectedVersion": 999 })), Some(1));
         assert_eq!(stale_version(&store, &json!({ "docId": doc_id, "expectedVersion": 1 })), None);
         // 文档不存在：build_for 报错，build 一层按无预览处理
-        assert!(build_for(&store, "notes_update_block", &json!({ "docId": "20990101000000-zz9999", "blockId": "x", "patch": {} })).is_err());
+        assert!(build_for(&store, &cfg, "notes_update_block", &json!({ "docId": "20990101000000-zz9999", "blockId": "x", "patch": {} })).is_err());
         drop(ids);
         // 加密文档：重启后没有解锁密钥，读取被拒 → 预览 Err（同样按无预览处理）
         store.vault_setup("master-pass").unwrap();
@@ -518,7 +554,8 @@ mod tests {
         let dir = store.data_dir.clone();
         drop(store);
         let locked = NotesStore::new(&dir, false).unwrap();
-        assert!(build_for(&locked, "notes_update_block", &json!({ "docId": doc_id, "blockId": "x", "patch": {} })).is_err());
+        let cfg2 = crate::agent::space::SpaceConfig::load(std::env::temp_dir().join(format!("bn-agent-preview-cfg-locked-{}", std::process::id())));
+        assert!(build_for(&locked, &cfg2, "notes_update_block", &json!({ "docId": doc_id, "blockId": "x", "patch": {} })).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -622,7 +622,8 @@ async fn execute_one(
                         format!("已忘记：{}", value["removed"].as_str().unwrap_or(""))
                     };
                     let block_ids = value.get("blockId").and_then(Value::as_str).map(|s| vec![s.to_string()]).unwrap_or_default();
-                    ToolOutcome { ok: true, content: tools::govern_output(&value), summary, docs: vec![], block_ids, decided_by }
+                    let docs = cfg.memory_doc_id.clone().into_iter().collect();
+                    ToolOutcome { ok: true, content: tools::govern_output(&value), summary, docs, block_ids, decided_by }
                 }
                 Err(error) => ToolOutcome {
                     ok: false,

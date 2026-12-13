@@ -9,6 +9,21 @@ const fetchStatus = async (client) => {
   try { return await client.spaceStatus(); } catch { return null; }
 };
 
+// 记忆行的状态文案（M7 §3.5.2）：关闭 / 未设置 / N 条（超限加警告）/ 异常
+function memoryView(status, t) {
+  const state = status?.state || "none";
+  const enabled = Boolean(status?.enabled);
+  if (state === "ready" || state === "truncated") {
+    const base = t("{count} 条", { count: status.entries });
+    return { label: state === "truncated" ? `${base} · ${t("超出部分未生效")}` : base, enabled };
+  }
+  if (!enabled && (state === "none" || status?.docId)) return { label: t("已关闭"), enabled: false };
+  if (state === "none") return { label: t("未设置"), enabled: false };
+  if (state === "missing") return { label: t("笔记不存在"), enabled };
+  if (state === "locked") return { label: t("已加密不可读"), enabled };
+  return { label: t("读取出错"), enabled };
+}
+
 // 约定行的状态文案与主操作（M7 §3.4.4 表）
 function conventionsView(status, t) {
   const state = status?.state || "none";
@@ -36,6 +51,7 @@ export function SpaceMenu({ client, app, t, features = [] }) {
   if (!client || (!hasConventions && !hasMemory)) return null;
 
   const conventions = conventionsView(status?.conventions, t);
+  const memory = memoryView(status?.memory, t);
   const act = async (action) => {
     if (!action || busy) return;
     setBusy(true);
@@ -90,11 +106,29 @@ export function SpaceMenu({ client, app, t, features = [] }) {
           </div>
         ) : null}
         {hasMemory ? (
-          <div className="agent-space-row" data-state="memory">
+          <div className="agent-space-row" data-state={status?.memory?.state || "none"}>
             <span className="agent-space-row-icon" aria-hidden="true"><Brain size={14} /></span>
             <div className="agent-space-row-main">
               <span className="agent-space-row-label">{t("记忆")}</span>
-              <span className="agent-space-row-state">{t("未设置")}</span>
+              <span className="agent-space-row-state">{memory.label}</span>
+            </div>
+            <div className="agent-space-row-actions">
+              {!status?.memory?.docId ? (
+                <button type="button" className="bn-btn" disabled={busy} onClick={async () => {
+                  setBusy(true);
+                  try { setStatus(await client.ensureMemory()); } catch { /* 保留原状态 */ } finally { setBusy(false); }
+                }}>{t("创建并打开")}</button>
+              ) : (
+                <label className="agent-space-toggle">
+                  <input type="checkbox" checked={memory.enabled} disabled={busy} onChange={async (e) => {
+                    setBusy(true);
+                    try { await client.setMemoryEnabled(e.target.checked); await refresh(); } catch { /* 保留 */ } finally { setBusy(false); }
+                  }} />{t("启用")}
+                </label>
+              )}
+              {status?.memory?.docId ? (
+                <button type="button" className="bn-btn" disabled={busy} onClick={() => app?.openDoc?.(status.memory.docId)}>{t("打开笔记")}</button>
+              ) : null}
             </div>
           </div>
         ) : null}

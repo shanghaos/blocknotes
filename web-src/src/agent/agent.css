@@ -215,6 +215,7 @@
 .agent-space-row[data-state="truncated"] .agent-space-row-state { color: var(--warn); }
 .agent-space-row-actions { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
 .agent-space-row-actions .bn-btn { padding: 3px 10px; font-size: 11.5px; }
+.agent-space-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--fg-mute); white-space: nowrap; }
 .agent-approval-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .agent-approval-actions .bn-btn { display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; }
 .agent-error { color: var(--danger); font-size: 12px; padding: 7px 9px; border: 1px solid var(--accent-ring); border-radius: 8px; background: var(--accent-soft); line-height: 1.5; }
