@@ -321,6 +321,8 @@ pub async fn run_turn(
             let mut session = session_arc.lock().await;
             session.meta["status"] = json!("idle");
             session.running = None;
+            // 触发的轮次被取消同样算「轮次结束」：标 unread（M7 §3.6.6）
+            if unattended { session.meta["unread"] = json!(true); }
             session.emit(json!({
                 "type": "turn.completed", "turnId": turn_id, "finishReason": "cancelled",
                 "error": format!("被决断钩子拒绝：{reason}"),
