@@ -161,6 +161,41 @@
 .agent-approval-title svg { color: var(--warn); flex: none; }
 .agent-approval-reason { color: var(--fg-mute); }
 .agent-approval .agent-tool-io { border-color: color-mix(in srgb, var(--warn) 30%, var(--border)); background: var(--card); }
+/* 改动预览（M7 §3.3.3）：逐条块级前后对比；配色全走既有令牌（删用 danger、增用 ok 的柔和底） */
+.agent-changes { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; background: var(--card); overflow: hidden; }
+.agent-changes-doc { display: flex; align-items: center; gap: 5px; padding: 6px 9px; font-size: 12px; color: var(--fg); border-bottom: 1px solid var(--border-faint); }
+.agent-changes-doc svg { flex: none; color: var(--fg-mute); }
+.agent-change { padding: 7px 9px; display: flex; flex-direction: column; gap: 5px; }
+.agent-change + .agent-change { border-top: 1px solid var(--border-faint); }
+.agent-change-head { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg); min-width: 0; }
+.agent-change-op { flex: none; color: var(--fg); }
+.agent-change[data-op="delete"] .agent-change-op { color: var(--danger); }
+.agent-change[data-op="insert"] .agent-change-op, .agent-change[data-op="create"] .agent-change-op { color: var(--ok); }
+.agent-change-label { color: var(--fg-mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-change-pos, .agent-change-excerpt { font-size: 11.5px; color: var(--fg-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-change-text { padding: 7px 9px; font-size: 12px; color: var(--fg); white-space: pre-wrap; word-break: break-word; }
+/* 对比视图：行级（多行）与内联（单段）两种形态 */
+.agent-diff { font-family: var(--font-mono); font-size: 11.5px; border: 1px solid var(--border-faint); border-radius: 7px; background: color-mix(in srgb, var(--fg) 3%, transparent); max-height: 240px; overflow-y: auto; }
+.agent-diff-line { padding: 0 8px; white-space: pre-wrap; word-break: break-word; }
+.agent-diff-line.is-del { background: color-mix(in srgb, var(--danger) 13%, transparent); }
+.agent-diff-line.is-add { background: color-mix(in srgb, var(--ok) 13%, transparent); }
+.agent-diff-inline { padding: 5px 8px; white-space: pre-wrap; word-break: break-word; }
+.agent-diff-inline .is-del { color: var(--danger); text-decoration: line-through; }
+.agent-diff-inline .is-add { color: var(--ok); }
+.agent-diff-single { padding: 5px 8px; white-space: pre-wrap; word-break: break-word; font-family: var(--font-mono); font-size: 11.5px; }
+.agent-diff-single.is-del { background: color-mix(in srgb, var(--danger) 13%, transparent); }
+.agent-diff-single.is-add { background: color-mix(in srgb, var(--ok) 13%, transparent); }
+.agent-diff-expand { display: block; width: 100%; padding: 4px; border: none; border-top: 1px solid var(--border-faint); background: none; cursor: pointer; font-size: 11px; color: var(--accent); text-align: center; }
+.agent-diff-expand:hover { background: var(--accent-soft); }
+/* 无预览的卡：键值参数视图 + 原始参数开关（M7 §3.3.3） */
+.agent-params { margin: 0; display: flex; flex-direction: column; gap: 3px; }
+.agent-param { display: flex; gap: 8px; font-size: 11.5px; min-width: 0; }
+.agent-param dt { flex: none; max-width: 38%; font-family: var(--font-mono); color: var(--fg-mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-param dd { margin: 0; min-width: 0; font-family: var(--font-mono); color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-raw-toggle { display: flex; align-items: center; gap: 4px; align-self: flex-start; padding: 2px 0; border: none; background: none; cursor: pointer; font-size: 11px; color: var(--fg-faint); }
+.agent-raw-toggle:hover { color: var(--accent); }
+.agent-raw-toggle svg { transition: transform 0.15s; }
+.agent-raw-toggle svg.is-open { transform: rotate(180deg); }
 .agent-approval-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .agent-approval-actions .bn-btn { display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; }
 .agent-error { color: var(--danger); font-size: 12px; padding: 7px 9px; border: 1px solid var(--accent-ring); border-radius: 8px; background: var(--accent-soft); line-height: 1.5; }

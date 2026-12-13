@@ -1517,6 +1517,18 @@ const EN_MESSAGES = {
   "定位到块": "Focus block",
   "无参数": "No parameters",
   "其余 {count} 条结果省略": "{count} more results omitted",
+  // 审批卡改动对比（M7 §3.3.3）
+  "插入": "Insert",
+  "新建": "Create",
+  "外部工具": "External tool",
+  "展开原始参数": "Raw parameters",
+  "含 {count} 个子块": "{count} child blocks",
+  "改动预览已截断": "Preview truncated",
+  "展开其余 {count} 行": "Show {count} more lines",
+  // 桌面壳 / 加密文档的欠账词条（check:i18n 补齐）
+  "丢失主密码将无法恢复加密文档。": "Without the master password, encrypted notes cannot be recovered.",
+  "已解锁": "Unlocked",
+  "已锁定": "Locked",
   // Agent 声明（M5 §3.7）
   "Agent 协议版本": "Agent protocol",
   "自定义界面": "Custom UI",

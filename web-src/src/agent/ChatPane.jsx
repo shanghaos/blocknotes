@@ -12,13 +12,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   BookOpen,
-  Check,
   LoaderCircle,
   Plus,
-  ShieldCheck,
   Sparkles,
   Square,
-  X,
 } from "lucide-react";
 import { api } from "../api.js";
 import { useI18n } from "../i18n.js";
@@ -27,6 +24,7 @@ import { markdownToBlocks } from "../../../core.mjs";
 import { JsonRenderCard } from "./JsonRenderCard.jsx";
 import { splitChatFences } from "./jsonRender.js";
 import { ToolRow, reduceToolEvent } from "./ToolRows.jsx";
+import { ApprovalCard } from "./ApprovalCards.jsx";
 import { agentContextRegistry, settingsPagesRegistry } from "../plugins/registry.js";
 import { agentClient, subscribeEvents } from "./client.js";
 import { Button } from "../components/ui/button.jsx";
@@ -105,35 +103,6 @@ function MessageBody({ text, charts = false, t }) {
     }
     return segment.value.trim() ? <MarkdownBody key={index} text={segment.value} /> : null;
   });
-}
-
-function ApprovalCard({ approval, client, t }) {
-  const [busy, setBusy] = useState(false);
-  const decide = async (decision) => {
-    setBusy(true);
-    try { await client.resolveApproval(approval.approvalId, decision); } finally { setBusy(false); }
-  };
-  return (
-    <div className="agent-approval" data-approval={approval.approvalId}>
-      <div className="agent-approval-title">
-        <ShieldCheck size={15} aria-hidden="true" />
-        <strong>{approval.name}</strong>
-        {approval.reason ? <span className="agent-approval-reason"> · {approval.reason}</span> : null}
-      </div>
-      <pre className="agent-tool-io">{JSON.stringify(approval.input ?? {}, null, 2).slice(0, 1200)}</pre>
-      <div className="agent-approval-actions">
-        <button type="button" className="bn-btn primary" disabled={busy} onClick={() => decide("allow")}>
-          <Check size={14} aria-hidden="true" />{t("允许")}
-        </button>
-        <button type="button" className="bn-btn" disabled={busy} onClick={() => decide("always")}>
-          {t("本次会话始终允许")}
-        </button>
-        <button type="button" className="bn-btn danger" disabled={busy} onClick={() => decide("deny")}>
-          <X size={14} aria-hidden="true" />{t("拒绝")}
-        </button>
-      </div>
-    </div>
-  );
 }
 
 function Welcome({ t, onPick }) {
@@ -561,7 +530,10 @@ export function ChatPane({ app, docId }) {
           </div>
         ) : null}
         {pendingTools.map((tool) => <ToolRow key={tool.callId} event={tool} t={t} app={app} />)}
-        {approvals.map((approval) => <ApprovalCard key={approval.approvalId} approval={approval} client={client} t={t} />)}
+        {approvals.map((approval) => (
+          <ApprovalCard key={approval.approvalId} approval={approval} client={client} t={t}
+            preview={(info?.features || []).includes("changePreview")} />
+        ))}
         {error ? <div className="agent-error" role="alert">{error}</div> : null}
       </div>
 
