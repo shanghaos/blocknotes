@@ -1510,6 +1510,9 @@ const EN_MESSAGES = {
   "请总结当前文档的要点": "Summarize the key points of the current note",
   "请解释我选中的文字": "Explain the text I've selected",
   "请润色当前文档，让表达更清晰": "Polish the current note for clearer wording",
+  // 助手面板 json-render 图表卡（回复里的 ```json-render 围栏）
+  "暂无数据": "No data",
+  "图表规格不合法": "Invalid chart spec",
   // Agent 声明（M5 §3.7）
   "Agent 协议版本": "Agent protocol",
   "自定义界面": "Custom UI",

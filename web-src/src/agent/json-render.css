@@ -1,0 +1,75 @@
+/* json-render 图表卡（移植自 buddy JsonRenderCard.tsx，Tailwind 类改写为本仓
+ * 惯例的自定义类 + theme 令牌；不进 tw.css @source——那里只扫 shadcn/lib/白板，
+ * 生成的工具类不该命中其余界面）。
+ * 配色：序列色走 theme.css 预留的 --chart-1..5（本组件是其第一个消费方）；
+ * tone 映射 default=苔绿（chart-2）、primary=朱砂、warning=琥珀、destructive=
+ * 危险色（与朱砂同源）。半透明一律 color-mix 派生，不写 rgba 字面量。
+ *
+ * 宿主是 200–480px 的窄栏：标出哪些点、画布多宽都由渲染层按实测像素算
+ * （JsonRenderCard.jsx usePlotWidth），这里的规则只管排布与留白。 */
+
+.jr-card {
+  container-type: inline-size; /* 图例按卡片实宽降级，见 .jr-legend-percent */
+  border: 1px solid var(--border-faint);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
+  padding: 10px 12px 9px;
+}
+.jr-title { margin-bottom: 6px; font-size: 11px; color: var(--fg-mute); }
+.jr-empty { padding: 22px 0; text-align: center; font-size: 11px; color: var(--fg-mute); }
+
+/* ---------- 柱图：flex 竖柱 + 顶部数值 + 底部 label ---------- */
+/* 哪些柱标数值/标签由渲染层按栏宽抽稀（数值与横轴共用一套掩码）。标出的数值居中盖在柱上、
+   允许宽过柱身，所以行内给了左右内缩（各半个首尾标签）。柱距随宽收窄：窄栏里不让间距
+   吃掉柱身（与渲染层的 pitch 同式，改一处要改两处） */
+.jr-bars {
+  --n: 1;
+  display: flex;
+  align-items: flex-end;
+  gap: min(6px, 3.5%, calc(100% / (var(--n) * 2.5)));
+  box-sizing: border-box;
+  height: 112px;
+  border-bottom: 1px solid var(--border);
+}
+.jr-bar-col { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px; min-width: 0; flex: 1 1 0; height: 100%; }
+.jr-bar-value { flex: none; font-size: 10px; line-height: 12px; color: var(--fg); white-space: nowrap; }
+.jr-bar { flex: none; width: 100%; max-width: 32px; border-radius: 3px 3px 0 0; }
+/* 横轴标签不占格：每个标出的标签绝对定位到对应柱的正下方（行内 left），宽过柱身到放不下时贴边 */
+.jr-bar-labels { position: relative; height: 14px; margin-top: 4px; }
+.jr-bar-label-text { position: absolute; top: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; line-height: 14px; color: var(--fg-mute); }
+
+/* ---------- 折线图：画布宽取实测值（viewBox 与像素 1:1），文字不随栏宽缩放 ---------- */
+.jr-plot { width: 100%; }
+.jr-line { display: block; width: 100%; height: auto; }
+/* 文字描一圈卡底色：折线从数值上穿过时（峰值的邻点）不糊字 */
+.jr-line-text { paint-order: stroke; stroke: color-mix(in srgb, var(--fg) 3%, var(--card)); stroke-width: 3px; stroke-linejoin: round; }
+
+/* ---------- 饼图：SVG 扇形 + 图例 ---------- */
+/* 宽栏图例在右侧；窄栏放不下（饼 120 + 间隔 + 图例最小宽 150 超过内容宽）时换行到饼下方，
+   此时饼独占一行、靠 margin:auto 居中 */
+.jr-pie-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.jr-pie { flex: none; width: 120px; height: 120px; margin-inline: auto; }
+.jr-legend { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 150px; }
+.jr-legend-row { display: flex; align-items: center; gap: 6px; font-size: 11px; min-width: 0; }
+.jr-legend-swatch { flex: none; width: 8px; height: 8px; border-radius: 2px; }
+.jr-legend-label { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-mute); }
+.jr-legend-value { flex: none; font-weight: 500; color: var(--fg); }
+.jr-legend-percent { flex: none; width: 38px; text-align: right; color: var(--fg-faint); }
+/* 栏宽拖到最小（面板 200px，卡片约 114px）时百分比列会把名称挤成单字：让位给名称 */
+@container (max-width: 140px) {
+  .jr-legend-percent { display: none; }
+}
+
+/* ---------- 消息流里的落位（MessageBody 传入的 className） ---------- */
+.agent-chart { margin: 6px 0; }
+.agent-chart-invalid {
+  margin: 6px 0;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger) 5%, transparent);
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}

@@ -1,7 +1,8 @@
 // 聊天面板（M5 §3.7/§3.8，内核界面，ui:"builtin" 时由 agent/kernel-contribs.js 注册）。
 // 内核自有代码（不受 sdk.js 导出白名单限制）。snapshot 是唯一事实源：
 // SSE 断线重连后以 snapshot 覆盖本地，不逐条回放。
-// 消息渲染复用 MarkdownPreview（经 markdownToBlocks），不渲染原始 HTML。
+// 消息渲染复用 MarkdownPreview（经 markdownToBlocks），不渲染原始 HTML；助手回复里的
+// ```json-render 围栏另渲染成图表卡（./JsonRenderCard.jsx）。
 //
 // 视觉语言「朱批」：正文是墨，助手的回答是朱——助手消息左侧一道朱砂竖批、
 // 品牌印记是一枚朱文方印，呼应全站「松烟墨 · 朱批」主题。此文件只管结构与状态，
@@ -25,6 +26,8 @@ import { api } from "../api.js";
 import { useI18n } from "../i18n.js";
 import { MarkdownPreview } from "../MarkdownPreview.jsx";
 import { markdownToBlocks } from "../../../core.mjs";
+import { JsonRenderCard } from "./JsonRenderCard.jsx";
+import { splitChatFences } from "./jsonRender.js";
 import { agentContextRegistry, settingsPagesRegistry } from "../plugins/registry.js";
 import { agentClient, subscribeEvents } from "./client.js";
 import { Button } from "../components/ui/button.jsx";
@@ -78,9 +81,31 @@ function StatusDot({ running, t }) {
   );
 }
 
-function MessageBody({ text }) {
+function MarkdownBody({ text }) {
   const blocks = useMemo(() => markdownToBlocks(String(text || "")), [text]);
   return <MarkdownPreview blocks={blocks} className="agent-md" />;
+}
+
+// 助手正文按 ```json-render 围栏拆段（./jsonRender.js）：闭合且合法的围栏渲染成图表卡，
+// 文本段照旧走 markdown；非法载荷降级红条。未闭合围栏（流式半截）留在文本里被 markdown
+// 当普通代码块渲染，闭合瞬间才替换成卡。只有助手消息拆段——用户消息里的围栏是他输入的
+// 原文，原样显示。
+function MessageBody({ text, charts = false, t }) {
+  const segments = useMemo(() => (charts ? splitChatFences(String(text || "")) : null), [text, charts]);
+  if (!segments || (segments.length === 1 && segments[0].kind === "text")) {
+    return <MarkdownBody text={segments ? segments[0].value : text} />;
+  }
+  return segments.map((segment, index) => {
+    if (segment.kind === "chart") return <JsonRenderCard key={index} spec={segment.spec} className="agent-chart" />;
+    if (segment.kind === "invalid") {
+      return (
+        <div key={index} className="agent-chart-invalid" title={segment.reason}>
+          {t("图表规格不合法")}
+        </div>
+      );
+    }
+    return segment.value.trim() ? <MarkdownBody key={index} text={segment.value} /> : null;
+  });
 }
 
 function ToolRow({ event, t, app }) {
@@ -374,19 +399,21 @@ export function ChatPane({ app, docId }) {
     if (!text || !client || !sessionId || running) return;
     setInput("");
     setError("");
+    // 先置运行态再发请求：回合事件走另一条已打开的 SSE 流，回合很短时 turn.completed 会先于
+    // startTurn 的响应到达——等请求返回后才置运行态，会把已清掉的运行态又置回来，发送键再也变不回来
+    setRunning(true);
     try {
       // 先落当前编辑（§3.8：发送前 flush，挡住 DocSaver 整树覆盖外部修改的常见场景）
       await app?.saveNow?.();
       const context = await collectContext();
-      const turn = await client.startTurn(sessionId, {
+      await client.startTurn(sessionId, {
         input: text,
         context,
         permissionMode: mode,
         model: model === "default" ? undefined : model,
       });
-      setRunning(true);
-      void turn;
     } catch (e) {
+      setRunning(false);
       setError(e.message);
       setInput(text);
     }
@@ -534,7 +561,7 @@ export function ChatPane({ app, docId }) {
                       <pre>{message.thinking}</pre>
                     </details>
                   ) : null}
-                  <MessageBody text={message.text} />
+                  <MessageBody text={message.text} charts t={t} />
                 </div>
               </div>
             );
@@ -547,7 +574,7 @@ export function ChatPane({ app, docId }) {
         {streaming ? (
           <div className="agent-msg assistant streaming">
             <span className="agent-role"><Seal small />{t("助手")}</span>
-            <div className="agent-bubble"><MessageBody text={streaming} /></div>
+            <div className="agent-bubble"><MessageBody text={streaming} charts t={t} /></div>
           </div>
         ) : null}
         {approvals.map((approval) => <ApprovalCard key={approval.approvalId} approval={approval} client={client} t={t} />)}

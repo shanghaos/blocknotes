@@ -3,7 +3,9 @@
 // Agent 的契约由此守住。后段用无头 Edge 验证聊天面板接线。
 // 覆盖：seams.agent 解析（优先级高者接管）、info/sessions/turns/approvals/requests、
 // SSE 先 snapshot、审批 allow/deny/always、取消幂等、重复发起 409、
-// 面板注册与发送、停用插件后面板如实降级（无助手空态）。
+// 面板注册与发送、停用插件后面板如实降级（无助手空态）、
+// json-render 图表（回复里的 ```json-render 围栏）：规格层拆段与校验（node 直连纯模块）、
+// 面板流式期间未闭合围栏是代码块、闭合后出卡、非法载荷降级红条。
 // 用法：node smoke/smoke_agent.mjs
 
 import { spawn } from "node:child_process";
@@ -12,6 +14,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseSpec, splitChatFences } from "../web-src/src/agent/jsonRender.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUST_BIN = process.env.BLOCKNOTES_RUST_BIN || path.join(__dirname, "..", "bin", process.platform === "win32" ? "blocknotes.exe" : "blocknotes");
@@ -106,6 +109,31 @@ class Cdp {
   }
 }
 
+// ---------- 出图回合的回复（```json-render 围栏） ----------
+// 夹具源码是模板字符串，回复经 JSON.stringify 注入免转义。出图回复分头尾两拍：
+// HEAD 是未闭合的半截围栏，TAIL 补齐载荷并闭合，再接柱图、饼图各一张（三张图表卡都过一遍观感几何）。
+
+const CHART_HEAD = "近七日笔记字数如下：\n\n```json-render\n";
+const CHART_TAIL = [
+  '{"root":"chart","elements":{"chart":{"type":"LineChart","props":{"title":"近七日笔记字数","unit":"字","data":[{"label":"周一","value":1280},{"label":"周二","value":420},{"label":"周三","value":960},{"label":"周四","value":1500},{"label":"周五","value":730},{"label":"周六","value":2100},{"label":"周日","value":1640}]}}}}',
+  "```",
+  "",
+  "各文档字数对比：",
+  "",
+  "```json-render",
+  '{"root":"chart","elements":{"chart":{"type":"BarChart","props":{"title":"各文档字数","unit":"字","data":[{"label":"读书笔记","value":1280},{"label":"周计划","value":420},{"label":"会议纪要","value":960},{"label":"项目复盘","value":1500},{"label":"灵感碎片","value":730},{"label":"旅行清单","value":2100},{"label":"第二辑","value":1640},{"label":"草稿","value":310},{"label":"待整理","value":880},{"label":"随笔","value":1240},{"label":"摘录","value":560},{"label":"日记","value":1980},{"label":"一个很长很长很长的文档标题","value":77}]}}}}',
+  "```",
+  "",
+  "标签占比：",
+  "",
+  "```json-render",
+  '{"root":"chart","elements":{"chart":{"type":"PieChart","props":{"title":"标签占比","data":[{"label":"工作","value":12},{"label":"生活","value":8},{"label":"学习","value":15},{"label":"灵感","value":5},{"label":"待办","value":3}]}}}}',
+  "```",
+  "",
+  "周末写得最多。",
+].join("\n");
+const INVALID_REPLY = "对比：\n\n```json-render\n{\"root\":\"chart\",\"elements\":{\"chart\":{\"type\":\"PieChart\",\"props\":{\"data\":[{\"label\":\"甲\",\"value\":\"不是数字\"}]}}}}\n```\n";
+
 // ---------- 夹具 Agent 服务（§3.7 协议脚本化回放） ----------
 
 const FIXTURE_SERVICE = `
@@ -114,6 +142,9 @@ const port = Number(process.env.BLOCKNOTES_SERVICE_PORT || 0);
 let seq = 0;
 const sessions = new Map();
 let approvalWaiting = null; // { approvalId, resolved }
+const chartHead = ${JSON.stringify(CHART_HEAD)};
+const chartTail = ${JSON.stringify(CHART_TAIL)};
+const invalidReply = ${JSON.stringify(INVALID_REPLY)};
 function json(res, status, value) {
   res.writeHead(status, { "content-type": "application/json" });
   res.end(JSON.stringify(value));
@@ -136,6 +167,26 @@ function broadcast(res, session) {
 function emit(session, event) {
   for (const send of session.subscribers) send(event);
 }
+function finishTurn(session, turnId, messageId, text) {
+  const message = { id: messageId, role: "assistant", text, at: Date.now() };
+  session.messages.push(message);
+  emit(session, { type: "message.completed", message });
+  emit(session, { type: "tool.started", callId: "c1", name: "notes_read_doc", source: "notes", input: { docId: "d1" }, readOnly: true, decidedBy: "hook" });
+  emit(session, { type: "tool.finished", callId: "c1", ok: true, summary: "已读《夹具》" });
+  emit(session, { type: "ui.open", docId: "doc-fixture", blockId: null });
+  emit(session, { type: "docs.changed", docIds: ["doc-fixture"] });
+  session.running = null;
+  emit(session, { type: "turn.completed", turnId, finishReason: "stop", error: null });
+}
+// 出图回合两拍之间的门控：turnId → { session, messageId }，脚本确认流式期间的表现后经 /release 放行
+const pendingCharts = new Map();
+function releaseChart(turnId) {
+  const pending = pendingCharts.get(turnId);
+  if (!pending) return;
+  pendingCharts.delete(turnId);
+  emit(pending.session, { type: "message.delta", messageId: pending.messageId, part: "text", text: chartTail });
+  finishTurn(pending.session, turnId, pending.messageId, chartHead + chartTail);
+}
 const server = createServer((req, res) => {
   let raw = "";
   req.on("data", (chunk) => { raw += chunk; });
@@ -143,6 +194,10 @@ const server = createServer((req, res) => {
     const body = raw ? JSON.parse(raw) : {};
     const url = new URL(req.url, "http://x");
     if (url.pathname === "/health") return json(res, 200, { ok: true });
+    if (url.pathname === "/release" && req.method === "POST") {
+      releaseChart(body.turnId || [...pendingCharts.keys()][0]);
+      return json(res, 200, { ok: true });
+    }
     if (url.pathname === "/agent/info") return json(res, 200, { protocol: 1, name: "fixture-agent", features: ["approvals"], permissionModes: ["ask", "acceptEdits", "auto"] });
     if (url.pathname === "/agent/sessions" && req.method === "GET") {
       return json(res, 200, { sessions: [...sessions.values()].map((s) => ({ id: s.meta.id, title: s.meta.title, status: s.running ? "running" : "idle" })) });
@@ -170,17 +225,21 @@ const server = createServer((req, res) => {
         // 脚本化回放：started → delta → completed → tool.started(hook) → ui.open → docs.changed → completed
         emit(session, { type: "turn.started", turnId });
         const messageId = "m-" + Math.random().toString(36).slice(2, 8);
+        const input = String(body.input || "");
+        // 像真实 Agent 一样把用户消息记进会话：快照与历史回放带得上，面板才有用户气泡
+        session.messages.push({ id: "u-" + Math.random().toString(36).slice(2, 8), role: "user", text: input, at: Date.now() });
+        if (input.includes("出图")) {
+          // 出图回合分两拍：先推半截围栏（未闭合），等脚本验完流式期间的表现、经 /release 放行后再闭合。
+          // 确定性门控，不靠时间窗；安全网兜底，脚本迟迟不放行回合也不悬死
+          emit(session, { type: "message.delta", messageId, part: "text", text: chartHead });
+          pendingCharts.set(turnId, { session, messageId });
+          setTimeout(() => releaseChart(turnId), 15000);
+          return json(res, 202, { turnId });
+        }
+        const reply = "回声：" + (input.includes("坏图") ? invalidReply : input.slice(0, 40));
         emit(session, { type: "message.delta", messageId, part: "text", text: "回声：" });
-        emit(session, { type: "message.delta", messageId, part: "text", text: String(body.input || "").slice(0, 40) });
-        const message = { id: messageId, role: "assistant", text: "回声：" + String(body.input || "").slice(0, 40), at: Date.now() };
-        session.messages.push(message);
-        emit(session, { type: "message.completed", message });
-        emit(session, { type: "tool.started", callId: "c1", name: "notes_read_doc", source: "notes", input: { docId: "d1" }, readOnly: true, decidedBy: "hook" });
-        emit(session, { type: "tool.finished", callId: "c1", ok: true, summary: "已读《夹具》" });
-        emit(session, { type: "ui.open", docId: "doc-fixture", blockId: null });
-        emit(session, { type: "docs.changed", docIds: ["doc-fixture"] });
-        session.running = null;
-        emit(session, { type: "turn.completed", turnId, finishReason: "stop", error: null });
+        emit(session, { type: "message.delta", messageId, part: "text", text: reply.slice(3) });
+        finishTurn(session, turnId, messageId, reply);
         return json(res, 202, { turnId });
       }
       if (rest === "events") return broadcast(res, session);
@@ -331,7 +390,8 @@ try {
       }
     }
     controller.abort();
-    check("重连先推 snapshot（消息全量带回）", first?.type === "snapshot" && first?.messages?.length === 1);
+    check("重连先推 snapshot（消息全量带回：用户在前、助手在后）", first?.type === "snapshot" && first?.messages?.length === 2
+      && first?.messages?.[0]?.role === "user" && first?.messages?.[1]?.role === "assistant");
   }
   streamController.abort();
   void streamDone;
@@ -349,6 +409,52 @@ try {
   check("PATCH 会话改名", r.status === 200 && r.data?.title === "改名");
   r = await api(appPort, "DELETE", `${base}/agent/sessions/${sessionId}`);
   check("DELETE 会话", r.status === 200 && r.data?.deleted === true);
+
+  // ---------- 规格层（node 直连 web-src 纯模块，不经界面） ----------
+  console.log("[A2] json-render 规格层（拆段与校验）");
+  const fence = (payload) => "```json-render\n" + payload + "\n```";
+  const BAR = '{"root":"chart","elements":{"chart":{"type":"BarChart","props":{"title":"各文档字数","data":[{"label":"a","value":3},{"label":"b","value":5}]}}}}';
+  const kinds = (segs) => JSON.stringify(segs.map((seg) => seg.kind));
+  {
+    const segs = splitChatFences("前文\n\n" + fence(BAR) + "\n\n后文");
+    check("闭合围栏拆成 文本/图表/文本 三段", segs.length === 3 && kinds(segs) === '["text","chart","text"]'
+      && segs[0].value === "前文\n\n" && segs[1].spec.elements.chart.type === "BarChart" && segs[2].value.includes("后文"), kinds(segs));
+  }
+  {
+    const segs = splitChatFences(fence('{"root":"chart",'));
+    check("坏 JSON → invalid 段（不抛错）", segs.length === 1 && segs[0].kind === "invalid", kinds(segs));
+  }
+  {
+    const segs = splitChatFences("前文\n\n```json-render\n" + BAR);
+    check("未闭合围栏整段留在文本里（流式半截安全）", segs.length === 1 && segs[0].kind === "text" && segs[0].value.includes("```json-render"), kinds(segs));
+  }
+  {
+    const segs = splitChatFences("教程：\n\n```markdown\n示例：\n\n```json-render\n" + BAR + "\n```\n\n照上面写即可\n```");
+    check("其他语言围栏内嵌的 json-render 示例不拆卡", segs.length === 1 && segs[0].kind === "text", kinds(segs));
+  }
+  {
+    const data = Array.from({ length: 201 }, (_, i) => ({ label: "d" + i, value: i }));
+    const over = JSON.stringify({ root: "chart", elements: { chart: { type: "BarChart", props: { data } } } });
+    check("数据点超上限（201 > 200）判非法", parseSpec(over).ok === false);
+  }
+  {
+    const segs = splitChatFences(fence(BAR));
+    const props = segs[0].spec?.elements.chart.props;
+    check("合法规格解析出规范化 props（tone 缺省 default）", segs[0].kind === "chart" && props?.tone === "default" && props?.data.length === 2
+      && props.title === "各文档字数", JSON.stringify(segs));
+  }
+  check("目录外组件类型判非法（buddy 待办指标组件不带）", parseSpec('{"root":"c","elements":{"c":{"type":"Metric","props":{}}}}').ok === false);
+  check("value 非数字判非法", parseSpec('{"root":"c","elements":{"c":{"type":"PieChart","props":{"data":[{"label":"a","value":"1"}]}}}}').ok === false);
+  check("root 不在 elements 里判非法", parseSpec('{"root":"x","elements":{"c":{"type":"PieChart","props":{"data":[]}}}}').ok === false);
+  {
+    // 提示词 few-shot 与前端校验器对得上：模型照抄的样板必须能过校验（跨语言防漂移）
+    const source = fs.readFileSync(path.join(__dirname, "..", "rust", "src", "agent", "prompt.rs"), "utf8");
+    const headAt = source.indexOf("pub const STABLE_HEAD");
+    const head = source.slice(headAt, source.indexOf("\n);", headAt));
+    const example = head.split("```json-render\\n").at(-1)?.match(/r#"(\{.*\})"#/)?.[1];
+    const parsed = example ? parseSpec(example) : { ok: false, error: "提示词里找不到 json-render 示例" };
+    check("系统提示词的 few-shot 示例能过前端校验", parsed.ok && parsed.spec.elements.chart.type === "BarChart", parsed.ok ? "" : parsed.error);
+  }
 
   // ---------- UI 段（无头 Edge）：面板接线 ----------
   console.log("[B] 聊天面板（无头 Edge）");
@@ -456,19 +562,105 @@ try {
       })()`);
       check("选中目标会话且浮层收起", itemClicked === true
         && await waitFor(async () => await cdp.eval(`!document.querySelector('[data-slot="select-content"][data-open]')`), 5000));
-      const sent = await cdp.eval(`(() => {
-        const textarea = document.querySelector(".agent-input textarea");
-        if (!textarea) return false;
-        const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
-        setter.call(textarea, "UI 你好");
-        textarea.dispatchEvent(new Event("input", { bubbles: true }));
-        const btn = document.querySelector('.agent-input [data-slot="agent-send"]');
-        btn.click();
-        return true;
-      })()`);
-      check("发送一轮", sent === true);
+      // 等上一轮收尾（运行中发送键是停止键）后在面板里发一条消息；发不出去时返回面板状态供定位
+      const sendFromPane = async (text) => {
+        const idle = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.agent-input [data-slot="agent-send"]'))`), 15000, 100);
+        if (!idle) return `发送键未出现：${await cdp.eval(`(document.querySelector(".agent-input [data-slot]")?.dataset.slot || "无按键") + " / " + (document.querySelector(".agent-status")?.className || "无状态")`)}`;
+        return cdp.eval(`(() => {
+          const textarea = document.querySelector(".agent-input textarea");
+          if (!textarea) return "输入框不存在";
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+          setter.call(textarea, ${JSON.stringify(text)});
+          textarea.dispatchEvent(new Event("input", { bubbles: true }));
+          document.querySelector('.agent-input [data-slot="agent-send"]').click();
+          return true;
+        })()`);
+      };
+      const sent = await sendFromPane("UI 你好");
+      check("发送一轮", sent === true, String(sent));
       const echoed = await waitFor(async () => await cdp.eval(`(document.querySelector(".agent-messages")?.textContent || "").includes("回声")`), 12000);
       check("面板收到回声消息（事件驱动）", echoed);
+
+      // json-render 图表（夹具按触发词回放）。出图回合分两拍：先验流式期间——未闭合围栏是普通代码块、不出卡
+      const lastReply = `([...document.querySelectorAll(".agent-msg.assistant:not(.streaming)")].at(-1))`;
+      const sentChart = await sendFromPane("请出图");
+      check("发送出图请求", sentChart === true, String(sentChart));
+      const halfFence = await waitFor(async () => await cdp.eval(`(() => {
+        const bubble = document.querySelector(".agent-msg.streaming");
+        const code = bubble?.querySelector(".bn-code");
+        return Boolean(code) && code.querySelector(".bn-code-lang")?.textContent === "json-render" && !bubble.querySelector(".agent-chart");
+      })()`), 10000, 100);
+      check("流式期间未闭合围栏是代码块、不出卡", halfFence);
+      await api(appPort, "POST", `${base}/release`, {});
+      const chartShown = await waitFor(async () => await cdp.eval(`(() => {
+        const last = ${lastReply};
+        return Boolean(last?.querySelector(".agent-chart svg")) && !last.querySelector(".bn-code") && !document.querySelector(".agent-msg.streaming");
+      })()`), 12000, 100);
+      const chartShape = await cdp.eval(`(() => {
+        const bubble = ${lastReply};
+        const texts = [...bubble.querySelectorAll(".agent-md")].map((el) => el.textContent);
+        return {
+          cards: bubble.querySelectorAll(".agent-chart").length,
+          title: bubble.querySelector(".agent-chart .jr-title")?.textContent || "",
+          line: Boolean(bubble.querySelector(".agent-chart svg polyline")),
+          points: bubble.querySelectorAll(".agent-chart svg circle").length,
+          before: texts[0]?.includes("近七日笔记字数如下") === true,
+          between: texts[1]?.includes("各文档字数对比") === true && texts[2]?.includes("标签占比") === true,
+          after: texts.at(-1)?.includes("周末写得最多") === true,
+        };
+      })()`);
+      check("围栏闭合后出三张图表卡（折线图七个数据点），围栏前后的正文照旧走 markdown", chartShown
+        && chartShape.cards === 3 && chartShape.title === "近七日笔记字数" && chartShape.line && chartShape.points === 7
+        && chartShape.before && chartShape.between && chartShape.after, JSON.stringify(chartShape));
+      // 观感的几何底线（DOM 结构断言看不出叠字 / 缩字 / 标签被挤没）：标签两两不重叠、不出卡片，
+      // 折线图文字按 1:1 画（栏宽再窄也不跟着 viewBox 缩），柱身与图例名称没被挤没
+      const geo = await cdp.eval(`(() => [...${lastReply}.querySelectorAll(".agent-chart .jr-card")].map((card) => {
+        const c = card.getBoundingClientRect();
+        const boxes = (sel) => [...card.querySelectorAll(sel)].map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0);
+        const overlaps = (list) => list.reduce((n, a, i) => n + list.slice(i + 1).filter((b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5).length, 0);
+        const inside = (list) => list.every((r) => r.left >= c.left - 0.5 && r.right <= c.right + 0.5);
+        const values = boxes(".jr-bar-value"), xLabels = boxes(".jr-bar-label-text"), texts = boxes(".jr-line text"), legend = boxes(".jr-legend-label");
+        return {
+          bars: card.querySelectorAll(".jr-bar").length,
+          barWidth: +(card.querySelector(".jr-bar")?.getBoundingClientRect().width || 0).toFixed(2),
+          valueLabels: values.length, valueOverlaps: overlaps(values), valuesInside: inside(values),
+          xLabels: xLabels.length, xOverlaps: overlaps(xLabels), xInside: inside(xLabels),
+          minTextHeight: texts.length ? +Math.min(...texts.map((r) => r.height)).toFixed(1) : null,
+          slices: card.querySelectorAll(".jr-pie path").length,
+          minLegendLabel: legend.length ? +Math.min(...legend.map((r) => r.width)).toFixed(1) : null,
+        };
+      }))()`);
+      // 回复里折线在最前：按特征认卡片，不依赖顺序
+      const geoBar = geo.find((g) => g.bars > 0);
+      const geoLine = geo.find((g) => g.minTextHeight !== null);
+      const geoPie = geo.find((g) => g.slices > 0);
+      check("柱图：柱身没被挤没，数值与横轴标签不重叠、不出卡片", geoBar?.bars === 13 && geoBar.barWidth >= 1.5
+        && geoBar.valueLabels >= 2 && geoBar.valueOverlaps === 0 && geoBar.valuesInside && geoBar.xLabels >= 2 && geoBar.xOverlaps === 0 && geoBar.xInside,
+        JSON.stringify(geoBar));
+      check("折线图：文字按 1:1 画，不随栏宽缩放", geoLine?.minTextHeight >= 10, JSON.stringify(geoLine));
+      check("饼图：五扇区，图例名称没被挤没", geoPie?.slices === 5 && geoPie.minLegendLabel >= 20, JSON.stringify(geoPie));
+      {
+        const stored = (await api(appPort, "GET", `${base}/agent/sessions/${uiSessionId}`)).data?.messages || [];
+        const chartText = stored.find((m) => m.text?.includes("LineChart"))?.text || "";
+        check("落库原文保留围栏（历史回放据此出卡）", chartText === CHART_HEAD + CHART_TAIL);
+      }
+      // 非法载荷（value 不是数字）降级红条，不出卡
+      const sentBad = await sendFromPane("请坏图");
+      check("发送坏图请求", sentBad === true, String(sentBad));
+      const invalidShown = await waitFor(async () => await cdp.eval(`(() => {
+        const last = ${lastReply};
+        return Boolean(last?.querySelector(".agent-chart-invalid")) && !last.querySelector(".agent-chart, .bn-code") && !document.querySelector(".agent-msg.streaming");
+      })()`), 12000, 100);
+      check("非法载荷降级红条、不出卡", invalidShown);
+      // 用户消息里的围栏是他输入的原文：原样显示为代码块，不拆段出卡
+      const sentPasted = await sendFromPane('看看这个\n\n```json-render\n{"root":"chart","elements":{"chart":{"type":"PieChart","props":{"data":[{"label":"甲","value":1}]}}}}\n```');
+      check("发送带围栏的消息", sentPasted === true, String(sentPasted));
+      const userKept = await waitFor(async () => await cdp.eval(`(() => {
+        const user = [...document.querySelectorAll(".agent-msg.user")].at(-1);
+        return Boolean(user?.querySelector(".bn-code")) && !user.querySelector(".agent-chart")
+          && ${lastReply}?.textContent.includes("回声") === true && !document.querySelector(".agent-msg.streaming");
+      })()`), 12000, 100);
+      check("用户消息里的围栏原样是代码块（不拆段）", userKept);
       // 命令面板入口
       check("命令「打开助手」已注册", await cdp.eval(`window.__bnApp ? true : false`) === true);
 
