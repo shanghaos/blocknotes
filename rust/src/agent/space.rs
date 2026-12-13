@@ -100,15 +100,20 @@ fn map_unavailable(error: AppError) -> Unavailable {
     }
 }
 
+/// 找到同名笔记本，没有就建（约定与记忆共用「助手」笔记本，M7 §3.4/§3.5）。
+pub fn ensure_notebook(notes: &mut NotesStore, name: &str) -> Result<Value, AppError> {
+    notes.list_notebooks()?.into_iter()
+        .find(|nb| nb["name"].as_str() == Some(name))
+        .map(Ok)
+        .unwrap_or_else(|| notes.create_notebook(&json!({ "name": name, "icon": "✦" })))
+}
+
 /// 未指定时创建并指定：没有「助手」笔记本就建，再建《空间约定》写入模板。
 /// 笔记已指定但不存在时同样走到这里（重建一篇，id 换新）。
 pub fn ensure_conventions(notes: &mut NotesStore, cfg: &mut SpaceConfig) -> Result<Conventions, AppError> {
     const NOTEBOOK_NAME: &str = "助手";
     const DOC_TITLE: &str = "空间约定";
-    let notebook = notes.list_notebooks()?.into_iter()
-        .find(|nb| nb["name"].as_str() == Some(NOTEBOOK_NAME))
-        .map(Ok)
-        .unwrap_or_else(|| notes.create_notebook(&json!({ "name": NOTEBOOK_NAME, "icon": "✦" })))?;
+    let notebook = ensure_notebook(notes, NOTEBOOK_NAME)?;
     let created = notes.import_markdown(&json!({
         "notebookId": notebook["id"],
         "title": DOC_TITLE,

@@ -8,6 +8,7 @@
 
 pub mod http;
 pub mod mcp_client;
+pub mod memory;
 pub mod perm;
 pub mod preview;
 pub mod prompt;

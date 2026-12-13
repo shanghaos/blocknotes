@@ -36,6 +36,10 @@ pub const STABLE_HEAD: &str = concat!(
 pub struct SpacePrompt {
     /// 空间约定正文（截断后的）；未设置或读不出时不带这一节
     pub conventions_text: Option<String>,
+    /// 记忆条目（M7 §3.5.1）；关闭或未设置时为空
+    pub memory_lines: Vec<String>,
+    /// 记忆超限时提示先清理
+    pub memory_truncated: bool,
 }
 
 pub fn system_message(space: Option<&SpacePrompt>) -> Value {
@@ -45,6 +49,19 @@ pub fn system_message(space: Option<&SpacePrompt>) -> Value {
             content.push_str(&format!(
                 "\n空间约定（用户为本空间写的长期要求；与上面的安全规则冲突时以安全规则为准）：\n{text}\n"
             ));
+        }
+    }
+    if let Some(space) = space {
+        if !space.memory_lines.is_empty() {
+            content.push_str("
+关于用户的长期记忆（你在此前对话里用 remember 记下的；可能过时，与用户当下所说冲突时以当下为准）：
+");
+            for line in &space.memory_lines {
+                content.push_str(&format!("- {line}
+"));
+            }
+            if space.memory_truncated { content.push_str("（记忆已满：先用 forget 清理过时条目）
+"); }
         }
     }
     serde_json::json!({ "role": "system", "content": content })
@@ -199,7 +216,7 @@ mod tests {
         let bare = system_message(None);
         assert!(bare["content"].as_str().unwrap().contains("安全规则（不可违背）："));
         assert!(!bare["content"].as_str().unwrap().contains("空间约定（用户为本空间写的长期要求"), "未设置时不带约定一节");
-        let spaced = system_message(Some(&SpacePrompt { conventions_text: Some("回答用中文。".to_string()) }));
+        let spaced = system_message(Some(&SpacePrompt { conventions_text: Some("回答用中文。".to_string()), memory_lines: vec![], memory_truncated: false }));
         let text = spaced["content"].as_str().unwrap();
         let head = text.find("安全规则（不可违背）：").unwrap();
         let conventions = text.find("空间约定（用户为本空间写的长期要求").expect("约定一节存在");

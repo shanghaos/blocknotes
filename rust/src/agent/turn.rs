@@ -264,22 +264,30 @@ pub async fn run_turn(
     };
     // 外部 MCP 工具（§3.8）：每轮开跑前刷新索引；未启用/不可达的服务器静默缺席
     catalog.extend(ctx.external.refresh().await);
+    // 记忆工具（M7 §3.5.1）：开关打开且已指定记忆笔记才进目录
+    if {
+        let cfg = ctx.space_config.lock().await;
+        super::memory::tools_enabled(&cfg)
+    } {
+        catalog.extend(super::memory::tool_defs());
+    }
     // 空间约定每轮现读（M7 §3.4.1）：agent-serve 自己读空间笔记，用户改完下一轮就生效；
     // 未设置/被删/被加密/读不出 → 不带这一节
     let space_prompt = {
         let notes = ctx.notes.lock().await;
         let cfg = ctx.space_config.lock().await;
-        match super::space::load_conventions(&notes, &cfg) {
-            Ok(conventions) => Some(prompt::SpacePrompt {
-                conventions_text: Some(if conventions.truncated {
-                    format!("{}
-（约定超过上限，已截断——超出部分未生效）", conventions.text)
-                } else {
-                    conventions.text
-                }),
+        let conventions = super::space::load_conventions(&notes, &cfg).ok();
+        let memory = super::memory::load(&notes, &cfg).ok();
+        Some(prompt::SpacePrompt {
+            conventions_text: conventions.map(|c| if c.truncated {
+                format!("{}
+（约定超过上限，已截断——超出部分未生效）", c.text)
+            } else {
+                c.text
             }),
-            Err(_) => None,
-        }
+            memory_lines: memory.as_ref().map(|m| m.entries.iter().map(|e| e.text.clone()).collect()).unwrap_or_default(),
+            memory_truncated: memory.map(|m| m.truncated).unwrap_or(false),
+        })
     };
     let mut usage_total = (0u64, 0u64);
     let mut snapshot_done_docs: HashSet<String> = HashSet::new();
@@ -389,9 +397,15 @@ pub async fn run_turn(
             for call in &reply.tool_calls {
                 if cancel.is_cancelled() { finish_reason = "cancelled".to_string(); break; }
                 let read_only = is_read_of(call);
-                // 一轮里首次改写某篇文档之前先建「Agent 修改前」快照（§3.8）
+                // 一轮里首次改写某篇文档之前先建「Agent 修改前」快照（§3.8）；
+                // 记忆工具的目标文档是记忆笔记（M7 §3.5.1）
                 if !read_only {
-                    if let Some(doc_id) = call.arguments.get("docId").and_then(Value::as_str).filter(|d| !d.is_empty()) {
+                    let snapshot_doc = if call.name == "remember" || call.name == "forget" {
+                        ctx.space_config.lock().await.memory_doc_id.clone()
+                    } else {
+                        call.arguments.get("docId").and_then(Value::as_str).filter(|d| !d.is_empty()).map(str::to_string)
+                    };
+                    if let Some(doc_id) = snapshot_doc {
                         if snapshot_done_docs.insert(doc_id.to_string()) {
                             let _ = reqwest::Client::new()
                                 .post(format!("{}/api/docs/{}/history", ctx.config.kernel_base(), doc_id))
@@ -592,6 +606,30 @@ async fn execute_one(
             } else {
                 let error = answer.get("error").and_then(Value::as_str).unwrap_or("用户未回答").to_string();
                 ToolOutcome { ok: false, content: format!("用户未回答：{error}"), summary: "提问未回答".to_string(), docs: vec![], block_ids: vec![], decided_by }
+            }
+        }
+        "remember" | "forget" => {
+            // 记忆工具（M7 §3.5.1）：与笔记写同一条权限路（钩子/审批在外层），这里只执行
+            let mut notes = ctx.notes.lock().await;
+            let cfg = ctx.space_config.lock().await;
+            match super::memory::execute(&mut notes, &cfg, name, args) {
+                Ok(value) => {
+                    let summary = if name == "remember" {
+                        let mut text = args.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                        if text.chars().count() > 40 { text = text.chars().take(40).collect(); text.push('…'); }
+                        format!("记住了：{text}")
+                    } else {
+                        format!("已忘记：{}", value["removed"].as_str().unwrap_or(""))
+                    };
+                    let block_ids = value.get("blockId").and_then(Value::as_str).map(|s| vec![s.to_string()]).unwrap_or_default();
+                    ToolOutcome { ok: true, content: tools::govern_output(&value), summary, docs: vec![], block_ids, decided_by }
+                }
+                Err(error) => ToolOutcome {
+                    ok: false,
+                    content: serde_json::to_string(&json!({ "ok": false, "error": { "code": error.code, "message": error.message, "currentVersion": error.current_version } })).unwrap_or_default(),
+                    summary: format!("失败：{}", error.message),
+                    docs: vec![], block_ids: vec![], decided_by,
+                },
             }
         }
         other if ctx.external.is_external(other).await => {

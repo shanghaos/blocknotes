@@ -40,6 +40,8 @@ pub fn router(state: Arc<HttpState>) -> axum::Router {
         .route("/agent/space", get(space_status))
         .route("/agent/space/conventions/ensure", post(ensure_conventions))
         .route("/agent/space/conventions", delete(unset_conventions))
+        .route("/agent/space/memory/ensure", post(ensure_memory))
+        .route("/agent/space/memory", patch(patch_memory))
         .with_state(state)
 }
 
@@ -65,7 +67,7 @@ async fn space_status(State(state): State<Arc<HttpState>>) -> Json<Value> {
     let cfg = state.ctx.space_config.lock().await;
     Json(json!({
         "conventions": super::space::conventions_status(&notes, &cfg),
-        "memory": { "enabled": cfg.memory_enabled, "state": "none" },
+        "memory": super::memory::memory_status(&notes, &cfg),
     }))
 }
 
@@ -79,6 +81,35 @@ async fn ensure_conventions(State(state): State<Arc<HttpState>>) -> axum::respon
             let status = super::space::conventions_status(&notes, &cfg);
             Json(status).into_response()
         }
+        Err(error) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": { "code": error.code, "message": error.message } })),
+        ).into_response(),
+    }
+}
+
+/// POST /agent/space/memory/ensure（M7 §3.5.1）：创建《助手记忆》并打开开关。
+async fn ensure_memory(State(state): State<Arc<HttpState>>) -> axum::response::Response {
+    let mut notes = state.ctx.notes.lock().await;
+    let mut cfg = state.ctx.space_config.lock().await;
+    match super::memory::ensure_memory(&mut notes, &mut cfg) {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": { "code": error.code, "message": error.message } })),
+        ).into_response(),
+    }
+}
+
+/// PATCH /agent/space/memory { enabled }：关掉只是不装载、工具下架，笔记保留。
+async fn patch_memory(State(state): State<Arc<HttpState>>, Json(body): Json<Value>) -> axum::response::Response {
+    let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
+        return (axum::http::StatusCode::BAD_REQUEST, Json(json!({ "error": { "message": "enabled 必须是布尔值" } }))).into_response();
+    };
+    let notes = state.ctx.notes.lock().await;
+    let mut cfg = state.ctx.space_config.lock().await;
+    match super::memory::set_memory_enabled(&mut cfg, enabled) {
+        Ok(()) => Json(json!({ "memory": super::memory::memory_status(&notes, &cfg) })).into_response(),
         Err(error) => (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": { "code": error.code, "message": error.message } })),

@@ -31,7 +31,7 @@ pub async fn tool_catalog(spaces: &crate::spaces::SpaceManager) -> Vec<Value> {
 
 /// 工具来源（§3.7 tool.started.source）：notes / plugin:<名> / mcp:<服务器>（外部，M5 后段）。
 pub fn tool_source(name: &str) -> &'static str {
-    if name == OPEN_DOC || name == ASK_USER || name.starts_with("notes_") { "notes" } else { "plugin" }
+    if name == OPEN_DOC || name == ASK_USER || name == "remember" || name == "forget" || name.starts_with("notes_") { "notes" } else { "plugin" }
 }
 
 pub fn tool_is_read_only(name: &str) -> bool {
