@@ -1,6 +1,6 @@
 # 印记 AI-Native 笔记 Harness（M4–M6）实施设计：「一切能力皆插件」
 
-> 状态：**方案稿（2026-12-09），未实施**。方向已由用户确定：学 dsh 的插件哲学，不搬 Cordis 内核。各项按 §0 的推荐值写到可开工粒度；落地后在原节补「落地记录」并标出偏差。
+> 状态：**已落地（2026-12-09 全部实施；落地记录见 §4）**。方向已由用户确定：学 dsh 的插件哲学，不搬 Cordis 内核。本头的「未实施」状态自 2026-12-12 起过期；M7 扩展（反馈面/约定/记忆/触发）见 docs/2026-12-12-blocknotes-note-harness-m7.zh-CN.md。
 > 前置（均已落地）：M0–M3 原生插件体系 `docs/2026-12-07-blocknotes-native-plugin-system.zh-CN.md`；伴生服务信任模型 S1–S4 `docs/2026-12-08-companion-service-trust-and-distribution.zh-CN.md`。
 > 行号锚点均于 2026-12-09 在本仓库核对。dsh 调研依据在 buddy 仓 `docs/`：`2026-09-11-dsh-style-plugin-system.zh-CN.md`、`2026-09-07-dsh-market-usable-audit.md`、`2026-12-04-dsh-extensibility-borrow-plan.zh-CN.md`。
 
@@ -397,7 +397,7 @@ pub fn providers(state: &AppState, event: &str) -> Vec<Provider>;
 
 **测试**：`hooks.rs` 单测（无提供方不发起任何请求；三态合并；单个提供方超时不拖累其余；连续失败 5 次后熔断）。冒烟 `smoke/smoke_agent.mjs` 的钩子段：两个夹具钩子服务分别回 `allow` 与 `deny`，断言最终拒绝且 `decidedBy == "hook"`；`ask` 钩子在 `auto` 模式下仍出卡。
 
-### 3.7 Agent 插件协议——M5
+### 3.7 Agent 插件协议——M5（M7 扩展——features 协商、展示字段、改动预览——见新文档 §3.3）
 
 内核不实现 Agent 循环。「当前 Agent」是 `agent` 缝的提供方，一个伴生服务插件；它可能是内置的那份（§3.8），也可能是第三方按同一协议写的另一份。
 
@@ -471,7 +471,7 @@ pub fn providers(state: &AppState, event: &str) -> Vec<Provider>;
 
 **内核在 Agent 缝里的职责**：发现（`GET /api/seams` 的 `agent`）、声明校验与安装展示、聊天面板（`ui: "builtin"` 时）、决断钩子代理、笔记工具与模型通道。**不做的**：循环、提示词、上下文压缩、会话存储——这些属于 Agent 插件。
 
-### 3.8 内置 Agent 参考实现——M5
+### 3.8 内置 Agent 参考实现——M5（M7 扩展——约定/记忆/触发/调度器——见新文档 §3.4–§3.6）
 
 **选型**（决策 2）：
 

@@ -301,6 +301,35 @@ ES module 入口 + `definePlugin`；八张贡献点注册表、docKinds、信封
   减少动画分块收敛。停用即回滚，内核不留状态。设计：`docs/2026-12-12-blocknotes-knowledge-graph-plugin.zh-CN.md`；
   冒烟：`node smoke/smoke_graph.mjs`。二期再做右栏局部面板、`notes_graph` MCP 工具与上下文贡献。
 
+### 笔记 harness：反馈面、约定、记忆与定时触发（M7）
+
+设计见 `docs/2026-12-12-blocknotes-note-harness-m7.zh-CN.md`。
+
+- **反馈面**（§3.3）：Agent 工具全程可见——进行中的工具行转圈，定稿消息自带摘要、决断与触及面
+  （summary/decidedBy/docs/blockIds，重连后行上仍在）；写操作审批卡带改动预览（内核干跑同一段变更
+  函数算 before/after 与增删清单，算不出退回参数视图）；版本必然冲突的写调用不出卡、直接回
+  VERSION_CONFLICT；块菜单「改写此块」把目标块带给下一次对话（定向改写）；同名工具并行各挂各的
+  调用 id（不再串号）。
+- **空间约定与记忆**（§3.4/§3.5）：约定与记忆都是空间里的普通笔记，面板「空间约定与记忆」菜单
+  创建/打开。约定进 system（每轮现读，改完下一轮生效，超 8000 字截断）；记忆笔记《助手记忆》
+  默认关闭，打开后 `remember` / `forget` 工具上架（记忆条目进 system，上限 80 条 / 6000 字；
+  关闭只下架工具，笔记保留）。加密文档不能当记忆笔记。
+- **定时触发**（§3.6）：`triggers.json` 随空间同步（至多 20 条），计划形态每天/每周/间隔（本机时区；
+  锚点 = 上次触发、创建、计划修改三者的最大值）。调度器每 20 秒对表、全局一次只跑一个触发轮次、
+  先记账再执行（中途崩溃不重复触发）、错过补跑一次（超 24 小时改为把锚点推到现在）。触发轮次以
+  无人值守跑：需要审批的调用不出卡、直接拒绝（decidedBy=unattended，计入 deniedTools 并回给模型），
+  `turn.completed` 带被跳过的操作数，结束给会话标未读（面板每 10 秒拉列表，圆点十秒内出现）。
+  会话行的「触发」按钮管理清单：名称/计划人话/权限徽标/上次运行/启用开关，立即运行、编辑、删除、
+  打开绑定会话，顶部全局开关。
+- **turn:before 钩子**（§3.6.4）：轮次开始、首次调模型之前问一次提供方（payload 带 sessionId/
+  turnId/origin/trigger/input），deny 即取消（不调模型）；ask 对用户轮次视为未表态、对触发轮次按
+  拒绝。钩子总线代理端点 `POST /api/hooks/evaluate`（M5 文档约定路径，0.7.0 起才真正接线——
+  之前 POST /api/hooks 才有响应，tool:before 实际从未生效过）。
+- **features 协商**：`/agent/info` 的 features 新增 changePreview / targetedEdit / conventions /
+  memory / triggers，面板逐项降级，旧内核不炸。
+- 冒烟：`smoke_llm` 103 项（R13 约定、R14 记忆、R15 触发、R16 串号、R17 预览与版本门、R18 上下文
+  随轮）；`smoke_extension_catalog` 16 项（钩子闭集含 turn:before、catalogVersion 3）。
+
 ### 插件市场
 
 「插件管理」页可在 **已安装 | 市场** 之间切换（默认停在已安装）。设计见
@@ -726,11 +755,13 @@ node smoke/smoke_plugin_service.mjs # 114 项：M3/M4 伴生服务端到端—�
                                     #        夹具服务启停与占位符/缓存目录透传、流式反代（SSE 逐块透传、流中建快照
                                     #        不被门禁拒、停用即断、慢 JSON 仍非流式）、engines 门槛、空间切换重启、
                                     #        旧版飞书采集迁移、MCP 工具聚合（清单增减、多提供方路由、停用与内核退出的如实降级）
-node smoke/smoke_llm.mjs            # 54 项：LLM 网关与 llm 缝——双协议夹具上游回放 SSE、事件序列/首增量/工具调用/取消、
+node smoke/smoke_llm.mjs            # 103 项：LLM 网关与 llm 缝——双协议夹具上游回放 SSE、事件序列/首增量/工具调用/取消、
                                     #        非流式与 /api/llm/complete、未配置错误码、掩码兜底、缝提供方替换与停用回落、
-                                    #        真实 Agent 链路（读笔记→写笔记→docs.changed→审批卡 allow→完成）
-node smoke/smoke_agent.mjs          # 29 项：Agent 插件协议——脚本化夹具 Agent 验证会话/轮次/审批/SSE snapshot 语义/取消幂等，
-                                    #        无头 Edge 面板接线与停用回落（§3.7 契约由此守住）
+                                    #        真实 Agent 链路（读笔记→写笔记→docs.changed→审批卡 allow→完成）；
+                                    #        M7 加 R13 约定/R14 记忆/R15 触发/R16 串号/R17 预览与版本门/R18 上下文随轮
+node smoke/smoke_agent.mjs          # 101 项：Agent 插件协议——脚本化夹具 Agent 验证会话/轮次/审批/SSE snapshot 语义/取消幂等，
+                                    #        无头 Edge 面板接线与停用回落（§3.7 契约由此守住）；M7 加协议段（features/
+                                    #        展示字段）、规格层（diff/tokenize/归并）与面板段（工具行/审批卡预览/空间菜单）
 node smoke/smoke_extension_catalog.mjs # 16 项：扩展自省目录——REST/markdown/MCP 三形态 + 无头 Edge 运行时对照
                                        #        （注册表名/事件名/ctx 命名空间与目录逐一相等，防漂移验收）
 node smoke/smoke_search_seam.mjs    # 19 项：检索缝——夹具嵌入上游 + 真实 search-vector 全链路（索引/语义近邻/

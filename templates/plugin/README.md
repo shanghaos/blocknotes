@@ -61,6 +61,7 @@ pnpm build        # vite 库模式；react / react-dom / blocknotes 保持 exter
 | `ctx.docKinds` | register / unregister —— 文档类型（kind 合规格式 `^[a-z][a-z0-9-]{1,31}$`，不得与内核类型重名）；component 收 `{doc, data, readonly, onChange(data)}`，数据走 `plugin-docs/` sidecar |
 | `ctx.blocks` | register / unregister —— 信封块渲染器（id 必须以 `插件名/` 开头）；登记即进斜杠菜单，块存储为 `lang=blocknotes-widget` 的代码块，载荷 JSON 携带类型 |
 | `ctx.editor`（experimental） | registerBlockMenu / getSelection / getBlocks / insertBlocks / updateBlock |
+| `ctx.agent`（experimental） | registerContext——给助手面板贡献上下文（收集而非拦截）：`{ id, label, order, budgetChars, collect({ app, docId }) }`。`budgetChars` 是本轮上下文预算（字符），所有贡献者按 order 排序后按各自预算分配、总预算 24k；collect 返回 `{ text }` 或 `{ items: [{ label, text }] }` |
 
 `activate(ctx)` 返回的函数会在插件停用、卸载或重载时被调用——清理 DOM、定时器、
 监听器都放在这里。`ctx.ui.register*` 返回撤销函数（宿主也会按插件名统一撤销）。
