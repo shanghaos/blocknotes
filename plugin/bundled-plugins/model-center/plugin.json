@@ -1,7 +1,7 @@
 {
   "name": "model-center",
   "displayName": { "default": "Model Center", "zh_CN": "模型中心", "en_US": "Model Center" },
-  "version": "0.1.0",
+  "version": "0.4.0",
   "description": {
     "default": "Model provider management UI (pure frontend): provider cards, connectivity test, model discovery, API keys via the kernel secret dialog, chat/embed defaults.",
     "zh_CN": "模型提供方管理界面（纯前端）：端点卡片、连通性测试、模型发现、经内核密钥弹窗录入 API Key、对话与嵌入默认模型。",

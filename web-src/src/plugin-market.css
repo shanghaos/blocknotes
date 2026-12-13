@@ -18,6 +18,13 @@
 .cfg-market-job .bn-btn { padding: 3px 10px; font-size: 12px; }
 .cfg-market-progress { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
 .cfg-market-progress span { display: block; height: 100%; background: var(--accent); transition: width 0.2s ease; }
+/* 插件行内的安装/更新进度（已装列表与市场列表共用）：与任务条同一套文案和进度条，贴在行的说明下面，
+   不带任务条的底色与分隔线；取消按钮落在文案右侧，进度条独占一行 */
+.cfg-plugin-job { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 10px; margin-top: 6px; }
+.cfg-plugin-job .bn-btn { grid-area: 1 / 2; padding: 3px 10px; font-size: 12px; }
+/* 插件管理里的实心按钮禁用即置灰：全局 button:disabled 只降透明度，强调色淡了仍是一块醒目的色，
+   看不出「点了安装/更新以后不可点」。换成中性灰，明暗随令牌走 */
+.cfg-plugins .bn-btn.primary:disabled { background: var(--border); border-color: var(--border); color: var(--fg-mute); opacity: 1; }
 .cfg-market-source { padding: 12px 14px 14px; border-top: 1px solid var(--border); }
 .cfg-market-source .cfg-desc { margin-top: 2px; }
 .cfg-market-source-row { display: flex; gap: 8px; margin-top: 8px; }

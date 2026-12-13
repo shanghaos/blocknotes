@@ -10,6 +10,7 @@ import {
   ChevronRight, Columns2, Files, History, LayoutGrid, Link2, ListTree, Minus, Pin, PinOff, Plus, RefreshCw, X,
 } from "lucide-react";
 import { api, fmtTime, toast } from "./api.js";
+import { decodeText } from "./db-import.js";
 import { confirmDialog } from "./confirm-dialog.jsx";
 import { t, useI18n } from "./i18n.js";
 import { outlineOf } from "../../core.mjs";
@@ -1873,7 +1874,14 @@ export function promptImport({ notebooks, onDone }) {
       <div class="bn-modal-title">${t("导入 Markdown")}</div>
       <label class="bn-modal-field"><span>${t("目标笔记本")}</span><select id="mi-nb">${nbOptions}</select></label>
       <label class="bn-modal-field"><span>${t("文档标题")}</span><input id="mi-title" placeholder="${t("留空则取首个一级标题")}"></label>
-      <label class="bn-modal-field"><span>${t("Markdown 内容")}</span><textarea id="mi-md" rows="10" placeholder="${t("粘贴 Markdown 文本…支持标题/列表/待办/引用/callout/代码/公式/表格/嵌入")}"></textarea></label>
+      <div class="bn-modal-field"><span>${t("Markdown 内容")}</span>
+        <span class="bn-import-file-row">
+          <button type="button" class="bn-btn bn-import-pick" id="mi-pick">${t("选择文件…")}</button>
+          <input type="file" id="mi-file" accept=".md,.markdown,.txt" hidden />
+          <span class="bn-import-file-name" id="mi-file-name">${t("可选择或拖入 .md / .markdown / .txt 文件")}</span>
+        </span>
+        <textarea id="mi-md" rows="10" placeholder="${t("粘贴 Markdown 文本…支持标题/列表/待办/引用/callout/代码/公式/表格/嵌入")}"></textarea>
+      </div>
       <div class="bn-modal-actions">
         <button class="bn-btn" id="mi-cancel">${t("取消")}</button>
         <button class="bn-btn primary" id="mi-go">${t("导入")}</button>
@@ -1883,6 +1891,28 @@ export function promptImport({ notebooks, onDone }) {
   const close = () => dismissOverlay(overlay);
   overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
   overlay.querySelector("#mi-cancel").addEventListener("click", close);
+  // 选择 / 拖入本地 Markdown 文件：内容填进文本域；标题留空且正文没有一级标题时用文件名预填
+  // （有一级标题时保持留空，走后端「取首个一级标题并从正文移除」的既有兜底）
+  const titleInput = overlay.querySelector("#mi-title");
+  const mdArea = overlay.querySelector("#mi-md");
+  const fileNameEl = overlay.querySelector("#mi-file-name");
+  const fileInput = overlay.querySelector("#mi-file");
+  const openFile = async (file) => {
+    if (!file) return;
+    try {
+      const text = decodeText(new Uint8Array(await file.arrayBuffer())).replace(/^\uFEFF/, "");
+      if (!text.trim()) { toast(t("文件内容为空"), "error"); return; }
+      mdArea.value = text;
+      fileNameEl.textContent = file.name;
+      if (!titleInput.value.trim() && !/^[ \t]*#[ \t]+\S/m.test(text)) {
+        titleInput.value = file.name.replace(/\.[^.]+$/, "").trim();
+      }
+    } catch (e) { toast(e.message || t("文件读取失败"), "error"); }
+  };
+  overlay.querySelector("#mi-pick").addEventListener("click", () => fileInput.click());
+  fileInput.addEventListener("change", () => { openFile(fileInput.files?.[0]); fileInput.value = ""; });
+  mdArea.addEventListener("dragover", (e) => e.preventDefault());
+  mdArea.addEventListener("drop", (e) => { e.preventDefault(); openFile(e.dataTransfer.files?.[0]); });
   overlay.querySelector("#mi-go").addEventListener("click", async () => {
     const md = overlay.querySelector("#mi-md").value;
     if (!md.trim()) { toast(t("内容为空"), "error"); return; }

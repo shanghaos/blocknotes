@@ -1,7 +1,8 @@
 // 插件市场 UI 冒烟：无头 Edge（CDP）驱动真实浏览器。
 // 后端指向回环夹具（集市基址 + GitHub 接口桩，见 bazaar-fixture.mjs），临时数据目录从空开始，
 // 断言「插件管理」默认仍是已装列表、「市场」的目录与搜索筛选、内置条目免确认安装、
-// 需下载条目先弹确认、坏包以 toast 报错、慢包进度与取消、卸载确认、仓库地址直装，并全程零页面异常。
+// 需下载条目先弹确认、坏包以 toast 报错、慢包行内进度与取消、已装列表点更新的行内进度、
+// 卸载确认、仓库地址直装，并全程零页面异常。
 // 断言全部走 DOM 状态不量像素（规避动效/无头几何坑）。
 // 用法：node smoke/smoke_bazaar_ui.mjs
 //       BLOCKNOTES_ROOT=<目录> 可让后端改用别处的前端产物（验证未入库的构建时用）。
@@ -12,7 +13,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { startBazaarFixture } from "./bazaar-fixture.mjs";
+import { pluginZip, sha256, startBazaarFixture } from "./bazaar-fixture.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUST_BIN = process.env.BLOCKNOTES_RUST_BIN || path.join(__dirname, "..", "bin", process.platform === "win32" ? "blocknotes.exe" : "blocknotes");
@@ -148,13 +149,14 @@ try {
   for (const name of ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent", "knowledge-graph"]) {
     // 卸载是写请求：agent-serve 启动建库（agent/mod.rs with_startup_lock）会短暂持锁，BUSY 按语义重试
     let removed = null;
+    let removedBody = null;
     for (let i = 0; i < 40; i += 1) {
       removed = await fetch(`http://127.0.0.1:${appPort}/api/bazaar/plugins/${name}`, { method: "DELETE" });
-      const body = await removed.json().catch(() => ({}));
-      if (body?.error?.code !== "WORKSPACE_BUSY") break;
+      removedBody = await removed.json().catch(() => ({}));
+      if (removedBody?.error?.code !== "WORKSPACE_BUSY") break;
       await sleep(250);
     }
-    check(`S0 清理默认插件 ${name} 以验证空列表`, removed.ok);
+    check(`S0 清理默认插件 ${name} 以验证空列表`, removed.ok, JSON.stringify(removedBody));
   }
   await waitFor(async () => {
     const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
@@ -193,11 +195,17 @@ try {
   const entryState = (name) => cdp.eval(`document.querySelector('[data-entry="${name}"]')?.getAttribute("data-entry-state") || "absent"`);
   const entryNames = () => cdp.eval(`[...document.querySelectorAll('[data-entry]')].map((el) => el.getAttribute("data-entry"))`);
   const clickEntryAction = (name) => cdp.eval(`document.querySelector('[data-entry="${name}"] .cfg-space-actions button')?.click()`);
+  // 任务进度两处可出现：行内的进度条（该行在眼前）与顶部任务条（没有对应行时），两者不同时出现
+  const PROGRESS = ".cfg-market-job, .cfg-plugin-job";
+  const jobRow = (name, key = "data-entry") => `[${key}="${name}"] .cfg-plugin-job`;
   // 确认框（confirm-dialog.jsx，shadcn AlertDialog）按 data-slot 钩子驱动：
-  // 内容/标题/说明/动作键沿用 alert-dialog-*，明细与必选勾选框是 confirm-detail / confirm-check
-  const DLG = '[data-slot="alert-dialog-content"]';
+  // 内容/标题/说明/动作键沿用 alert-dialog-*，明细与必选勾选框是 confirm-detail / confirm-check。
+  // 选完之后约 100ms 的退场期里，旧框还带着 data-closed 留在页面中：只认没在退场的框，
+  // 否则紧跟着的下一次点击会落到旧框上被吞掉（表现为「点了没反应」，后续步骤连环失败）
+  const DLG = '[data-slot="alert-dialog-content"]:not([data-closed])';
+  const ANY_DLG = '[data-slot="alert-dialog-content"]';
   const waitDialog = () => waitFor(async () => await cdp.eval(`Boolean(document.querySelector(${JSON.stringify(DLG)}))`), 6000, 60);
-  const waitDialogGone = () => waitFor(async () => await cdp.eval(`!document.querySelector(${JSON.stringify(DLG)})`), 6000, 60);
+  const waitDialogGone = () => waitFor(async () => await cdp.eval(`!document.querySelector(${JSON.stringify(ANY_DLG)})`), 6000, 60);
   const dialogInfo = () => cdp.eval(`(() => {
     const dialog = document.querySelector(${JSON.stringify(DLG)});
     return dialog ? {
@@ -208,7 +216,7 @@ try {
       confirm: dialog.querySelector('[data-slot="alert-dialog-action"]')?.textContent || "",
     } : null;
   })()`);
-  const dialogClick = (which) => cdp.eval(`document.querySelector('[data-slot="alert-dialog-${which === "confirm" ? "action" : "cancel"}"]')?.click()`);
+  const dialogClick = (which) => cdp.eval(`document.querySelector('${DLG} [data-slot="alert-dialog-${which === "confirm" ? "action" : "cancel"}"]')?.click()`);
   const waitToast = (text) => waitFor(async () => await cdp.eval(`(document.getElementById("toast")?.textContent || "").includes(${JSON.stringify(text)})`), 10000, 60);
   const setInput = (selector, value) => cdp.eval(`(() => {
     const el = document.querySelector(${JSON.stringify(selector)});
@@ -309,13 +317,13 @@ try {
   await clickEntryAction("homepage");
   const homeInstalled = await waitFor(async () => await entryState("homepage") === "installed", 15000);
   // 「已安装」来自目录回读，dock 入口来自其后的宿主重载：各等各的，别在前者出现的一瞬间读后者
-  const homeSettled = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.sy-dock-rail .dock__item[data-type="homepagehome"]')) && !document.querySelector(".cfg-market-job")`), 15000);
+  const homeSettled = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.sy-dock-rail .dock__item[data-type="homepagehome"]')) && !document.querySelector("${PROGRESS}")`), 15000);
   const afterHome = await cdp.eval(`(() => ({
     badges: [...document.querySelectorAll('[data-entry="homepage"] .cfg-badge')].map((el) => el.textContent),
     action: document.querySelector('[data-entry="homepage"] button')?.getAttribute("data-entry-action"),
     label: document.querySelector('[data-entry="homepage"] button')?.textContent.trim(),
     dock: Boolean(document.querySelector('.sy-dock-rail .dock__item[data-type="homepagehome"]')),
-    banner: Boolean(document.querySelector(".cfg-market-job")),
+    banner: Boolean(document.querySelector(".cfg-market-job, .cfg-plugin-job")),
   }))()`);
   check("S4 内置条目直接装好并标注已安装", homeInstalled && afterHome.badges.includes("已安装") && afterHome.action === "reinstall" && afterHome.label === "重装", JSON.stringify(afterHome));
   check("S4 装完即重载宿主：dock 出现首页入口，任务条消失", homeSettled && afterHome.dock && !afterHome.banner, JSON.stringify(afterHome));
@@ -332,7 +340,7 @@ try {
   await waitDialog();
   await dialogClick("confirm");
   const packInstalled = await waitFor(async () => await entryState("fixture-pack") === "installed", 15000);
-  check("S5 确认后装好", packInstalled && await cdp.eval(`!document.querySelector(".cfg-market-job")`));
+  check("S5 确认后装好", packInstalled && await cdp.eval(`!document.querySelector("${PROGRESS}")`));
 
   // ---------- S6 坏包：以 toast 报错，条目保持未安装 ----------
   await clickEntryAction("bad-hash");
@@ -341,23 +349,39 @@ try {
   check("S6 校验失败以 toast 报出原因", await waitToast("SHA-256"));
   check("S6 失败的包不落为已安装", await entryState("bad-hash") === "none");
 
-  // ---------- S7 慢包：进度条、禁用其它安装、取消 ----------
+  // ---------- S7 慢包：行内进度条、禁用其它安装、取消 ----------
   await clickEntryAction("slow-pack");
   await waitDialog();
   await dialogClick("confirm");
+  const slowJob = jobRow("slow-pack");
   // 等到进度过 0% 再读：轮询恰好落在下载刚开始时文案是「0%」、进度条宽度也是 0%，那不是断言要的时点
-  const progress = await waitFor(async () => await cdp.eval(`/(?:[1-9]\\d?|100)%/.test(document.querySelector(".cfg-market-job")?.textContent || "")`), 10000, 60);
+  const progress = await waitFor(async () => await cdp.eval(`/(?:[1-9]\\d?|100)%/.test(document.querySelector('${slowJob}')?.textContent || "")`), 10000, 60);
   const during = await cdp.eval(`(() => ({
-    title: document.querySelector(".cfg-market-job-text")?.textContent || "",
-    barWidth: document.querySelector(".cfg-market-progress span")?.style.width || "",
+    title: document.querySelector('${slowJob} .cfg-market-job-text')?.textContent || "",
+    barWidth: document.querySelector('${slowJob} .cfg-market-progress span')?.style.width || "",
+    banner: Boolean(document.querySelector(".cfg-market-job")),
     othersDisabled: document.querySelector('[data-entry="homepage"] button')?.disabled,
     sourceDisabled: document.querySelector(".cfg-market-source .cfg-market-source-row .bn-btn")?.disabled,
   }))()`);
-  check("S7 下载中显示进度百分比", progress && during.title.includes("正在安装「slow-pack」") && during.barWidth !== "" && during.barWidth !== "0%", JSON.stringify(during));
+  check("S7 下载中被点的那一行显示进度百分比", progress && during.title.includes("正在安装「slow-pack」") && during.barWidth !== "" && during.barWidth !== "0%", JSON.stringify(during));
+  check("S7 该行在眼前时顶部不再重复任务条", during.banner === false, JSON.stringify(during));
   check("S7 下载期间禁用其它安装入口", during.othersDisabled === true && during.sourceDisabled === true, JSON.stringify(during));
-  await cdp.eval(`document.querySelector(".cfg-market-job .bn-btn")?.click()`);
-  const cancelled = await waitFor(async () => await cdp.eval(`!document.querySelector(".cfg-market-job")`), 10000);
-  check("S7 取消后任务条消失并提示", cancelled && await waitToast("已取消"));
+  // 置灰要看得出来：被点的实心按钮禁用后是中性灰，不再是淡掉的强调色（令牌取值用探针现场解析，别写死色值）
+  const grey = await cdp.eval(`(() => {
+    const button = document.querySelector('[data-entry="slow-pack"] button[data-entry-action]');
+    const probe = (token, property) => { const el = document.createElement("span"); el.style[property] = token; document.body.append(el); const value = getComputedStyle(el)[property === "color" ? "color" : "backgroundColor"]; el.remove(); return value; };
+    const style = getComputedStyle(button);
+    return { disabled: button.disabled, bg: style.backgroundColor, text: style.color, opacity: style.opacity, grey: probe("var(--border)", "background"), accent: probe("var(--accent)", "background"), mute: probe("var(--fg-mute)", "color") };
+  })()`);
+  check("S7 被点的实心按钮置灰：中性灰底、不透明", grey.disabled === true && grey.bg === grey.grey && grey.bg !== grey.accent && grey.text === grey.mute && grey.opacity === "1", JSON.stringify(grey));
+  // 该行被搜索筛掉时进度回到顶部任务条：行不在眼前也不能没有进度和取消入口
+  await setInput(".cfg-market-tools input[type='search']", "homepage");
+  check("S7 该行被筛掉时进度回到顶部任务条", await waitFor(async () => await cdp.eval(`(document.querySelector(".cfg-market-job")?.textContent || "").includes("正在安装「slow-pack」")`), 6000, 60) && !(await cdp.eval(`document.querySelector('${slowJob}')`)));
+  await setInput(".cfg-market-tools input[type='search']", "");
+  check("S7 该行回到眼前时任务条让位给行内进度条", await waitFor(async () => await cdp.eval(`!document.querySelector(".cfg-market-job") && Boolean(document.querySelector('${slowJob}'))`), 6000, 60));
+  await cdp.eval(`document.querySelector('${slowJob} .bn-btn')?.click()`);
+  const cancelled = await waitFor(async () => await cdp.eval(`!document.querySelector("${PROGRESS}")`), 10000);
+  check("S7 取消后进度条消失并提示", cancelled && await waitToast("已取消"));
   check("S7 取消的包不落为已安装", await entryState("slow-pack") === "none");
 
   // ---------- S8 已装列表：来源标签与卸载 ----------
@@ -370,6 +394,78 @@ try {
   }))()`);
   check("S8 已装列表含两个集市安装的插件", installedRows.names.includes("homepage") && installedRows.names.includes("fixture-pack"), JSON.stringify(installedRows.names));
   check("S8 标出来源为集市并提供卸载", installedRows.meta.includes("集市") && installedRows.buttons.includes("卸载"), JSON.stringify(installedRows));
+
+  // ---------- S8a 已装列表点「更新」：行内进度条从点击跟到宿主重载完成 ----------
+  // 远程条目换成一个慢速但合法的包（每 25ms 发 4KB，共约 4 秒），够看清行内进度条在走
+  const slowUpdate = pluginZip("fixture-pack", "1.1.0", [{ name: "pad.bin", data: Buffer.alloc(160 * 4096) }]);
+  fixture.fixture.packages.set("/packages/fixture-pack-1.1.0.zip", { body: slowUpdate, slow: true });
+  const packEntry = fixture.fixture.index.entries.find((entry) => entry.name === "fixture-pack");
+  Object.assign(packEntry, { version: "1.1.0", package: { ...packEntry.package, url: "packages/fixture-pack-1.1.0.zip", sha256: sha256(slowUpdate), size: slowUpdate.length } });
+  // 刷新是后台任务（进行中时再发会被拒，等它自己完成即可）：目录里出现 1.1.0 才往下走
+  await fetch(`http://127.0.0.1:${appPort}/api/bazaar/refresh`, { method: "POST" });
+  check("S8a 远程目录刷出 1.1.0", await waitFor(async () => {
+    const catalog = await (await fetch(`http://127.0.0.1:${appPort}/api/bazaar/catalog`)).json();
+    return catalog.entries?.find((entry) => entry.name === "fixture-pack")?.version === "1.1.0";
+  }, 15000));
+  // 重开「插件管理」：新挂载默认停在已装页，「更新」入口要直接就有（目录不必先去市场页才读）
+  await cdp.eval(`document.querySelector(".settings-close")?.click()`);
+  await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 5000);
+  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await waitFor(async () => await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent.includes("插件管理"))`), 5000);
+  await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("插件管理"))?.click()`);
+  await waitFor(async () => await cdp.eval(`document.querySelectorAll('${TABS}').length === 2`), 5000);
+  const row = '[data-plugin-name="fixture-pack"]';
+  const rowButtons = `[...document.querySelectorAll('${row} .cfg-space-actions .bn-btn')]`;
+  const updateButton = `${rowButtons}.find((el) => el.textContent.trim() === "更新")`;
+  check("S8a 进面板直接停在已装页就有「更新」入口", await waitFor(async () => await cdp.eval(`Boolean(${updateButton})`), 10000));
+  // 行内进度条的收尾态一闪而过：MutationObserver 记下它出现过的每一种文案。
+  // 同时按 DOM 变更顺序记「按钮置灰」与「进度块」的先后：点了就先灰，进度块随后才到，收尾完才恢复
+  await cdp.eval(`(() => {
+    window.__bnJobTexts = [];
+    window.__bnGreyStates = [];
+    const target = document.querySelector('${row}');
+    window.__bnJobObserver = new MutationObserver(() => {
+      const block = target.querySelector(".cfg-plugin-job");
+      const text = block?.textContent || "";
+      if (text && window.__bnJobTexts[window.__bnJobTexts.length - 1] !== text) window.__bnJobTexts.push(text);
+      // 更新一生效，目录回读后这一行就不再有「更新」按钮：那是「没了」（gone），不是「恢复可点」（live）
+      const button = ${updateButton};
+      const state = (!button ? "gone" : button.disabled ? "grey" : "live") + (block ? (block.getAttribute("data-job-phase") === "done" ? "+settling" : "+job") : "");
+      if (window.__bnGreyStates[window.__bnGreyStates.length - 1] !== state) window.__bnGreyStates.push(state);
+    });
+    window.__bnJobObserver.observe(target, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled"] });
+  })()`);
+  await cdp.eval(`${updateButton}.click()`);
+  await waitDialog();
+  await dialogClick("confirm");
+  const toastSeen = waitToast("已安装「fixture-pack」v1.1.0");
+  const updating = await waitFor(async () => await cdp.eval(`/(?:[1-9]\\d?|100)%/.test(document.querySelector('${row} .cfg-plugin-job')?.textContent || "")`), 10000, 60);
+  const rowDuring = await cdp.eval(`(() => ({
+    phase: document.querySelector('${row} .cfg-plugin-job')?.getAttribute("data-job-phase"),
+    barWidth: document.querySelector('${row} .cfg-market-progress span')?.style.width || "",
+    banner: Boolean(document.querySelector(".cfg-market-job")),
+    updateDisabled: ${updateButton}?.disabled,
+    updateOpacity: ${updateButton} ? getComputedStyle(${updateButton}).opacity : "",
+    uninstallDisabled: ${rowButtons}.find((el) => el.textContent.trim() === "卸载")?.disabled,
+    toggleDisabled: document.querySelector('${row} [role="switch"]')?.disabled,
+  }))()`);
+  check("S8a 点更新后这一行显示进度，阶段与百分比如实", updating && rowDuring.phase === "download" && rowDuring.barWidth !== "" && rowDuring.barWidth !== "0%", JSON.stringify(rowDuring));
+  check("S8a 行内已有进度条时顶部不重复任务条", rowDuring.banner === false, JSON.stringify(rowDuring));
+  check("S8a 更新期间该行的卸载与启停不可点", rowDuring.updateDisabled === true && rowDuring.uninstallDisabled === true && rowDuring.toggleDisabled === true, JSON.stringify(rowDuring));
+  const updated = await waitFor(async () => await cdp.eval(`!document.querySelector('${row} .cfg-plugin-job') && (document.querySelector('${row} .cfg-space-meta')?.textContent || "").includes("v1.1.0")`), 20000);
+  const jobTexts = await cdp.eval(`(window.__bnJobObserver?.disconnect(), window.__bnJobTexts || [])`);
+  const greyStates = await cdp.eval(`window.__bnGreyStates || []`);
+  check("S8a 更新完成后进度条收起、版本到位并提示", updated && await toastSeen, JSON.stringify(jobTexts));
+  check("S8a 点下去按钮就变灰（描边按钮整体变淡）", Number(rowDuring.updateOpacity) < 1, JSON.stringify(rowDuring));
+  // 进度块还在（任务中或收尾中）的每一段，按钮要么灰着、要么已随更新生效而移除，绝不能是可点的
+  check("S8a 按钮点了先置灰、进度块随后到，进度块没撤之前不会恢复可点",
+    greyStates[0] === "grey" && greyStates.includes("grey+settling") && !greyStates.some((state) => state.startsWith("live+")),
+    JSON.stringify(greyStates));
+  check("S8a 进度条从点击跟到宿主重载：更新文案、下载推进、收尾态都出现过",
+    jobTexts.some((text) => text.includes("正在更新到 v1.1.0") && text.includes("下载中"))
+      && jobTexts.filter((text) => text.includes("下载中")).length >= 2
+      && jobTexts.some((text) => text.includes("已安装 v1.1.0") && text.includes("正在重载插件")),
+    JSON.stringify(jobTexts));
   await cdp.eval(`[...document.querySelectorAll('[data-plugin-name="fixture-pack"] .cfg-space-actions .bn-btn')].find((el) => el.textContent.trim() === "卸载")?.click()`);
   await waitDialog();
   const uninstallDialog = await dialogInfo();

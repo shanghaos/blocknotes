@@ -9,7 +9,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { makeEntry, sha256, startBazaarFixture } from "./bazaar-fixture.mjs";
+import { makeEntry, pluginZip, sha256, startBazaarFixture } from "./bazaar-fixture.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUST_BIN = process.env.BLOCKNOTES_RUST_BIN || path.join(__dirname, "..", "bin", process.platform === "win32" ? "blocknotes.exe" : "blocknotes");
@@ -129,7 +129,7 @@ async function bazaarSmoke(port, dataDir, fixture, packs) {
   check("四个指定插件均为内置本地条目", bundledNames.every((name) => byName.get(name)?.builtin === true && byName.get(name)?.bundled === true));
   check("图标包条目使用 icons 类型", byName.get("Lucide-icon")?.kind === "icons" && byName.get("material-file-icons")?.kind === "icons");
   check("远程条目进入目录", byName.has("fixture-pack") && byName.has("slow-pack"));
-  check("与内置撞名的远程条目被压掉", byName.get("homepage")?.version === "0.2.0");
+  check("与内置撞名且版本更低的远程条目被压掉", byName.get("homepage")?.builtin === true && byName.get("homepage")?.bundled === true && byName.get("homepage")?.version === "0.2.0");
   check("缺哈希的条目被丢弃并计数", !byName.has("no-hash") && catalog.source?.remote?.invalid === 1);
   check("远程目录状态 ok", catalog.source?.remote?.state === "ok" && catalog.source?.remote?.count === 7);
   check("未安装条目 state=none", byName.get("fixture-pack")?.state === "none");
@@ -417,6 +417,87 @@ async function forgeSmoke() {
   }
 }
 
+// ---------- 撞名：版本高者上 ----------
+
+// 远程条目与内置条目同名时，版本更高的那条进目录：更高的远程条目顶替内置（要下载、要过包名校验），
+// 更低的远程条目被内置压掉。独立夹具 + 独立后端，不动主流程的目录。
+async function collisionSmoke() {
+  console.log("[11] 撞名：远程版本更高时顶替内置条目，更低时被压掉");
+  const local = await startBazaarFixture();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bn-bazaar-collision-"));
+  const port = await freePort();
+  const child = spawn(RUST_BIN, ["serve", "--port", String(port), "--data", dataDir], {
+    stdio: ["ignore", "ignore", "pipe"],
+    env: { ...process.env, ...local.env },
+  });
+  child.stderr.on("data", (data) => process.stderr.write(`[collision] ${data}`));
+  const readVersion = (name) => JSON.parse(fs.readFileSync(path.join(dataDir, "siyuan-plugins", name, "plugin.json"), "utf8")).version;
+  const entryOf = async (name) => (await call(port, "GET", "/api/bazaar/catalog")).entries.find((item) => item.name === name);
+  const refresh = async () => {
+    const started = await call(port, "POST", "/api/bazaar/refresh");
+    return started.job?.id ? waitJob(port, started.job.id) : null;
+  };
+  // 回包里没有任务号（如 409）时原样返回回包
+  const install = async (body) => {
+    const started = await call(port, "POST", "/api/bazaar/install", body);
+    return started.job?.id ? waitJob(port, started.job.id) : started;
+  };
+  try {
+    check("撞名段服务就绪", await waitForHealth(port));
+    const name = "siyuan-notehelper";
+    const bundledVersion = readVersion(name);
+    const first = await waitForCatalog(port, (value) => value.source?.remote?.state === "ok" && value.entries?.some((item) => item.name === "fixture-pack"));
+    const before = first.entries?.find((item) => item.name === name);
+    check("没有更高的同名远程条目时是内置条目", before?.builtin === true && before?.bundled === true && before?.state === "installed", JSON.stringify(before));
+
+    // 远程版本更高：顶替内置条目，位置不变
+    const remotePack = pluginZip(name, "99.0.0");
+    local.fixture.packages.set("/packages/notehelper-99.0.0.zip", { body: remotePack, slow: false });
+    local.fixture.index.entries.push(makeEntry(name, "99.0.0", "packages/notehelper-99.0.0.zip", remotePack));
+    check("推入更高版本的远程同名条目后刷新完成", (await refresh())?.phase === "done");
+    const catalog = await call(port, "GET", "/api/bazaar/catalog");
+    let entry = catalog.entries.find((item) => item.name === name);
+    check("远程版本更高：由远程条目顶替内置", entry?.builtin === false && entry?.bundled === false && entry?.version === "99.0.0", JSON.stringify(entry));
+    check("顶上来的条目按已装版本标成可更新", entry?.state === "update" && entry?.installedVersion === bundledVersion);
+    check("同名条目只留一条、位置不变", catalog.entries.filter((item) => item.name === name).length === 1 && catalog.entries.indexOf(entry) === first.entries.indexOf(before));
+    let job = await install({ name });
+    check("更新走远程包：校验哈希并标明远程目录", job?.phase === "done" && job?.result?.version === "99.0.0" && job?.result?.catalog === "remote" && job?.result?.pinned === true, JSON.stringify(job?.error || job?.result));
+    check("已装副本换成远程版本", readVersion(name) === "99.0.0");
+    const marker = JSON.parse(fs.readFileSync(path.join(dataDir, "siyuan-plugins", name, "blocknotes-market.json"), "utf8"));
+    check("来源标记记为远程目录", marker.source === "catalog" && marker.catalog === "remote" && marker.pluginVersion === "99.0.0");
+    check("更新后目录标注 state=installed", (await entryOf(name))?.state === "installed");
+
+    // 远程版本更低：内置条目回到目录；目录版本比已装的低不算更新，重装取回随包副本
+    local.fixture.index.entries = local.fixture.index.entries.filter((item) => item.name !== name);
+    local.fixture.index.entries.push(makeEntry(name, "1.0.0", "packages/notehelper-99.0.0.zip", remotePack));
+    check("远程同名条目降到更低版本后刷新完成", (await refresh())?.phase === "done");
+    entry = await entryOf(name);
+    check("远程版本更低：内置条目回到目录", entry?.builtin === true && entry?.bundled === true && entry?.version === bundledVersion, JSON.stringify(entry));
+    check("目录版本比已装的低不算更新", entry?.state === "installed" && entry?.installedVersion === "99.0.0");
+    const latest = await call(port, "POST", "/api/bazaar/install", { name });
+    check("已是最新版本时回 409", latest.status === 409 && latest.error?.code === "BAZAAR_LATEST", JSON.stringify(latest));
+    job = await install({ name, reinstall: true });
+    check("重装取回内置随包副本", job?.phase === "done" && job?.result?.version === bundledVersion && job?.result?.via === "builtin", JSON.stringify(job?.error || job?.result));
+    check("已装副本回到随包版本", readVersion(name) === bundledVersion);
+
+    // 顶上来的远程条目照样受「防借名覆盖」约束：包内名字对不上就拒装，已装的原样保留。
+    // 夹具目录里已有一条 homepage（低版本），目录内部不重名，先撤掉再放这条。
+    const homeVersion = readVersion("homepage");
+    local.fixture.index.entries = local.fixture.index.entries.filter((item) => item.name !== "homepage");
+    local.fixture.index.entries.push(makeEntry("homepage", "9.9.9", "packages/fixture-pack-1.0.0.zip", local.packs.v1));
+    check("推入借名的远程条目后刷新完成", (await refresh())?.phase === "done");
+    check("借名条目顶替了内置 homepage", (await entryOf("homepage"))?.builtin === false);
+    job = await install({ name: "homepage", reinstall: true });
+    check("包内名称与条目不一致被拒", job?.phase === "failed" && String(job?.error).includes("不一致"), JSON.stringify(job?.error));
+    check("被拒后已装的 homepage 原样保留", readVersion("homepage") === homeVersion);
+  } finally {
+    child.kill();
+    await local.close();
+    await sleep(300);
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+}
+
 // ---------- main ----------
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bn-bazaar-smoke-"));
@@ -442,6 +523,7 @@ try {
   await bazaarSmoke(port, dataDir, fixture.fixture, fixture.packs);
   await signatureSmoke();
   await forgeSmoke();
+  await collisionSmoke();
 } finally {
   child.kill();
   await fixture.close();

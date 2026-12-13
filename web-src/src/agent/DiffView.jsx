@@ -8,15 +8,20 @@ const FOLD_LINES = 20;
 
 function InlineDiff({ before, after }) {
   const ops = useMemo(() => diffInline(before, after), [before, after]);
+  // 两行式内联对比（经典口径）：上行是旧文（删字高亮）、下行是新文（增字高亮），
+  // 各自保留整段原文——交错单行在中文改写里读不顺
   return (
     <div className="agent-diff agent-diff-inline">
-      <span>
-        {ops.map((op, index) => (
-          op.op === "equal"
-            ? <span key={index}>{op.text}</span>
-            : <span key={index} className={op.op === "delete" ? "is-del" : "is-add"}>{op.text}</span>
-        ))}
-      </span>
+      <div className="agent-diff-line">
+        {ops.map((op, index) => (op.op === "insert" ? null : (
+          <span key={index} className={op.op === "delete" ? "is-del" : ""}>{op.text}</span>
+        )))}
+      </div>
+      <div className="agent-diff-line">
+        {ops.map((op, index) => (op.op === "delete" ? null : (
+          <span key={index} className={op.op === "insert" ? "is-add" : ""}>{op.text}</span>
+        )))}
+      </div>
     </div>
   );
 }

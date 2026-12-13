@@ -597,6 +597,29 @@ struct Inner {
     jobs: Vec<Job>,
 }
 
+impl Inner {
+    /// 合并后的目录，catalog 与 entry 共用——界面看到的和装到的是同一条。内置条目按原位保留；
+    /// 远程条目与之撞名且版本更高时顶替它（见 supersedes），其余远程条目按远程目录的顺序跟在后面。
+    fn merged(&self) -> Vec<&Entry> {
+        let mut slots: Vec<&Entry> = self.builtin.iter().collect();
+        let mut rest = Vec::new();
+        for entry in self.remote.iter().flat_map(|remote| remote.entries.iter()) {
+            // 两份目录内部各自不重名，一条远程条目至多撞上一条内置条目
+            match self.builtin.iter().position(|builtin| builtin.name == entry.name) {
+                Some(position) => { if supersedes(entry, &self.builtin[position]) { slots[position] = entry; } }
+                None => rest.push(entry),
+            }
+        }
+        slots.into_iter().chain(rest).collect()
+    }
+}
+
+/// 撞名时谁上：远程版本严格高于内置才由远程接管；相等或无法比较时留给内置——
+/// 随应用自带的代码不必联网，也不必过第三方的确认与信任闸。
+fn supersedes(remote: &Entry, builtin: &Entry) -> bool {
+    version_cmp(&remote.version, &builtin.version) == Some(Ordering::Greater)
+}
+
 /// 当前空间里的已装插件（标注目录条目用）。
 pub struct InstalledInfo {
     pub name: String,
@@ -642,9 +665,21 @@ impl Bazaar {
 
     pub fn github_api(&self) -> &str { &self.github_api }
 
+    /// 合并后目录里的条目（撞名规则同 catalog）：安装拿到的就是目录里展示的那一条。
     pub async fn entry(&self, name: &str) -> Option<Entry> {
         let inner = self.inner.lock().await;
-        inner.builtin.iter().chain(inner.remote.iter().flat_map(|remote| remote.entries.iter())).find(|entry| entry.name == name).cloned()
+        inner.merged().into_iter().find(|entry| entry.name == name).cloned()
+    }
+
+    /// 内置目录里该名字的随包源目录（plugin/bundled-plugins/<名>），伴生服务比对随包指纹用。
+    /// 只认内置目录、不看撞名结果：远程版本更高时，已装的随包副本仍按随包指纹放行；
+    /// 真换成了远程代码，指纹对不上，自然落到本机授信。
+    pub async fn bundled_source(&self, name: &str) -> Option<PathBuf> {
+        let inner = self.inner.lock().await;
+        match &inner.builtin.iter().find(|entry| entry.name == name)?.package {
+            PackageSpec::Local(path) => Some(path.clone()),
+            _ => None,
+        }
     }
 
     pub async fn resolve(&self, reference: &str) -> Result<Fetch, AppError> {
@@ -768,15 +803,8 @@ impl Bazaar {
             entries.push(value);
         };
         let job_for = |name: &str| inner.jobs.iter().find(|job| job.active && job.target == name);
-        for entry in &inner.builtin {
+        for entry in inner.merged() {
             annotate(entry, installed.iter().find(|info| info.name == entry.name), job_for(&entry.name));
-        }
-        // 与内置目录撞名时内置优先（撞名即异常，不猜谁对）
-        if let Some(remote) = &inner.remote {
-            for entry in &remote.entries {
-                if inner.builtin.iter().any(|builtin| builtin.name == entry.name) { continue; }
-                annotate(entry, installed.iter().find(|info| info.name == entry.name), job_for(&entry.name));
-            }
         }
         let remote_state = match (&inner.base, &inner.remote) {
             (Base::None, _) => "disabled",
@@ -2420,13 +2448,63 @@ mod tests {
         assert_eq!(bazaar.jobs().await["jobs"][1]["phase"], "done");
         let catalog = bazaar.catalog(&[]).await;
         let names: Vec<&str> = catalog["entries"].as_array().unwrap().iter().map(|entry| entry["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["homepage", "extra"], "与内置撞名的远程条目被内置优先规则压掉");
-        assert_eq!(catalog["entries"][0]["builtin"], true);
-        assert_eq!(catalog["entries"][0]["version"], "0.1.0");
+        assert_eq!(names, ["homepage", "extra"], "撞名只留一条，位置随内置条目");
+        assert_eq!(catalog["entries"][0]["builtin"], false, "远程版本更高时由远程顶替内置条目");
+        assert_eq!(catalog["entries"][0]["bundled"], false, "顶上来的远程条目要下载，不再按随应用自带免确认");
+        assert_eq!(catalog["entries"][0]["version"], "9.9.9");
         assert_eq!(catalog["entries"][1]["state"], "none");
+        assert_eq!(bazaar.entry("homepage").await.map(|entry| entry.version).as_deref(), Some("9.9.9"), "安装拿到的就是目录里展示的那一条");
+        assert_eq!(bazaar.bundled_source("homepage").await, Some(root.join("siyuan-homepage")), "随包源目录不受撞名结果影响");
         assert!(data.join(CACHE_FILE).is_file(), "last-good 目录落盘，离线启动可复用");
         let reloaded = Bazaar::with_base(&root, &data, Some(&base)).unwrap();
         assert!(reloaded.entry("extra").await.is_some(), "重启后从缓存恢复");
+        for path in [root, data, remote] { let _ = fs::remove_dir_all(path); }
+    }
+
+    #[tokio::test]
+    async fn catalog_collision_keeps_the_newer_entry() {
+        let root = temp_dir("collision-root");
+        let data = temp_dir("collision-data");
+        let remote = temp_dir("collision-remote");
+        fs::create_dir_all(root.join("bazaar")).unwrap();
+        // 四条内置条目（都是 1.0.0）各被一条远程条目撞名：更高 / 更低 / 相等 / 无法比较
+        let cases = [("newer", "2.0.0"), ("older", "0.9.0"), ("same", "1.0.0"), ("odd", "1.0.0-rc.1")];
+        let mut local = Vec::new();
+        for (name, _) in cases {
+            fs::create_dir_all(root.join("plugins").join(name)).unwrap();
+            fs::write(root.join("plugins").join(name).join("plugin.json"), format!(r#"{{ "name": "{name}", "version": "1.0.0" }}"#)).unwrap();
+            local.push(json!({ "name": name, "version": "1.0.0", "package": { "type": "local", "path": format!("plugins/{name}") } }));
+        }
+        fs::write(root.join("bazaar/index.json"), json!({ "entries": local }).to_string()).unwrap();
+        let digest = "a".repeat(64);
+        let mut entries: Vec<Value> = cases.iter()
+            .map(|(name, version)| json!({ "name": name, "version": version, "package": { "type": "url", "url": "pack.zip", "sha256": digest } }))
+            .collect();
+        entries.push(json!({ "name": "extra", "version": "3.0.0", "package": { "type": "url", "url": "extra.zip", "sha256": digest } }));
+        fs::write(remote.join("index.json"), json!({ "entries": entries }).to_string()).unwrap();
+        let base = remote.to_string_lossy().to_string();
+        let bazaar = Bazaar::with_base(&root, &data, Some(&base)).unwrap();
+        let job = bazaar.begin("refresh", "").await.unwrap().0;
+        bazaar.clone().run_refresh(job).await;
+
+        let catalog = bazaar.catalog(&[]).await;
+        let entries = catalog["entries"].as_array().unwrap();
+        let names: Vec<&str> = entries.iter().map(|entry| entry["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["newer", "older", "same", "odd", "extra"], "撞名只留一条且占着内置条目的位置，其余远程条目跟在后面");
+        assert_eq!(entries[0]["builtin"], false, "远程版本更高：由远程顶替");
+        assert_eq!(entries[0]["version"], "2.0.0");
+        assert_eq!(entries[0]["bundled"], false, "顶上来的远程条目要下载，不再按随应用自带免确认");
+        for index in 1..4 {
+            assert_eq!(entries[index]["builtin"], true, "远程版本更低、相等或无法比较（{}）：留给内置", names[index]);
+            assert_eq!(entries[index]["version"], "1.0.0");
+        }
+        // 安装拿到的就是目录里展示的那一条，否则「可更新」永远消不掉
+        let winner = bazaar.entry("newer").await.unwrap();
+        assert!(!winner.builtin && winner.version == "2.0.0");
+        assert!(bazaar.entry("older").await.unwrap().builtin);
+        // 随包源目录只认内置目录：被远程顶替的名字，已装的随包副本仍要有可比对的源
+        assert_eq!(bazaar.bundled_source("newer").await, Some(root.join("plugins/newer")));
+        assert!(bazaar.bundled_source("extra").await.is_none());
         for path in [root, data, remote] { let _ = fs::remove_dir_all(path); }
     }
 

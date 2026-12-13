@@ -1,8 +1,8 @@
 // 印记「模型中心」插件（M4 §3.3 决策 12）：纯前端、无伴生服务，进默认安装清单。
 // 内核只留无界面的存储、接口与厂商传输；本插件是它们更完整的一个界面：
-// 端点卡片（协议徽章 / 延迟着色 / 已测徽章）、添加与编辑表单、厂商目录预填、
-// 模型发现、连通性测试、API Key 经 ctx.ui.promptSecret 录入（值直达内核密钥库，
-// 本插件拿不到值）、对话与嵌入默认模型。
+// 端点卡片（协议徽章 / 延迟着色 / 已测徽章）、添加与编辑表单、厂商 / 中转站目录
+// （两个页签，点行预填，行首带厂商 logo）、模型发现、连通性测试、API Key 经
+// ctx.ui.promptSecret 录入（值直达内核密钥库，本插件拿不到值）、对话与嵌入默认模型。
 // 插件停用后已配置的模型照常可用——界面消失、配置保留、能力不断。
 
 import { definePlugin } from "blocknotes";
@@ -37,6 +37,104 @@ async function callApi(method, path, body) {
   return data;
 }
 
+// ---------- 厂商图标 ----------
+// 图标资产在 data/icons/（拷自 buddy web/public/icons/models）。匹配规则照搬 buddy 的
+// getModelIcon：按名称里的关键词查，规则有先后——模型品牌在前，网关 / 算力转售商在后，
+// 同一份数据文件两边匹配出同一个图标。
+const ICON_BASE = "/plugins/model-center/data/icons/";
+// 不是 .svg 的几枚。b-ai 原文件叫 .ico（内核不伺服这个后缀），内容其实是 PNG，已改名
+const ICON_PNG = new Set(["qianwen", "byteplus", "worldrouter", "b-ai", "compshare", "ccvibe", "agnes"]);
+const ICON_RULES = [
+  [["qwen", "通义", "tongyi"], "qwen"],
+  [["千问", "qianwenai", "maas.aliyuncs", "bailian", "百炼"], "qianwen"],
+  [["claude", "anthropic", "sonnet", "opus", "haiku"], "claude"],
+  [["gpt", "openai", "chatgpt", "o1", "o3"], "chatgpt"],
+  [["gemma"], "google"],
+  [["gemini", "palm"], "gemini"],
+  [["deepseek"], "deepseek"],
+  [["mistral", "mixtral"], "mistral"],
+  [["minimax"], "minimax"],
+  [["grok", "x.ai"], "grok"],
+  [["groq"], "groq"],
+  [["cerebras"], "cerebras"],
+  [["modelscope"], "modelscope"],
+  [["ollama"], "ollama"],
+  [["sambanova", "samba nova"], "sambanova"],
+  [["scaleway"], "scaleway"],
+  [["typhoon", "opentyphoon"], "typhoon"],
+  [["kimi", "moonshot"], "kimi"],
+  [["longcat", "美团", "meituan", "龙猫"], "longcat"],
+  [["glm", "zhipu", "智谱", "z.ai", "bigmodel"], "glm"],
+  [["ernie", "wenxin", "文心"], "ernie"],
+  [["hunyuan", "混元"], "hunyuan"],
+  [["cohere", "command"], "cohere"],
+  [["perplexity", "pplx"], "perplexity"],
+  [["together"], "together"],
+  [["volcengine", "volces", "火山", "ark.cn-beijing"], "volcengine"],
+  [["byteplus", "bytepluses"], "byteplus"],
+  [["doubao", "豆包", "bytedance"], "bytedance"],
+  [["xiaomi", "小米", "mimo"], "xiaomi"],
+  [["nemotron", "nvidia"], "nemotron"],
+  [["stepfun", "step", "阶跃"], "stepfun"],
+  [["granite", "ibm"], "granite"],
+  [["meta"], "meta"],
+  [["llama"], "llama"],
+  [["internlm", "书生"], "internlm"],
+  [["phi"], "phi"],
+  [["openrouter"], "openrouter"],
+  [["worldrouter"], "worldrouter"],
+  [["b.ai", "bai"], "b-ai"],
+  [["agnes"], "agnes"],
+  [["opencode", "open code"], "opencode"],
+  [["compshare", "优云智算", "优云"], "compshare"],
+  [["ccvibe", "cc vibe", "cc-vibe"], "ccvibe"],
+];
+// buddy 的图标是按深色底挑选的：纯白图形（OpenAI、GLM、Grok、Groq、OpenRouter）放到亮色面板上
+// 会消失，纯黑图形（LongCat、OpenCode）在暗色面板上同理。标出来的图标在对应主题下反相，
+// 色相回转一圈是为了保住 Kimi、Together 图形里的品牌色。反相规则在 index.css：
+// :root[data-theme="…"] .mc-logo[data-invert-light] / [data-invert-dark]。
+const ICON_INVERT = {
+  light: new Set(["chatgpt", "glm", "grok", "groq", "openrouter", "kimi", "together"]),
+  dark: new Set(["longcat", "opencode"]),
+};
+
+function findIcon(...texts) {
+  const text = texts.filter(Boolean).join(" ").toLowerCase();
+  if (!text.trim()) return null;
+  for (const [keywords, icon] of ICON_RULES) {
+    if (keywords.some((keyword) => text.includes(keyword))) {
+      return { name: icon, src: `${ICON_BASE}${icon}.${ICON_PNG.has(icon) ? "png" : "svg"}` };
+    }
+  }
+  return null;
+}
+
+// 行首 / 卡片标题前的 logo（名称就在旁边，不写 alt）；没有匹配图标的返回 null
+function logoImage(icon) {
+  if (!icon) return null;
+  const logo = el("img", "mc-logo");
+  logo.src = icon.src;
+  logo.alt = "";
+  if (ICON_INVERT.light.has(icon.name)) logo.dataset.invertLight = "";
+  if (ICON_INVERT.dark.has(icon.name)) logo.dataset.invertDark = "";
+  return logo;
+}
+
+// 目录行里没有图标的条目用首字占位，名称列保持对齐
+function logoPlaceholder(name) {
+  const placeholder = el("span", "mc-logo mc-logo-fallback", (name || "").trim().charAt(0).toUpperCase());
+  placeholder.setAttribute("aria-hidden", "true");
+  return placeholder;
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return "";
+  }
+}
+
 export default definePlugin({
   async activate(ctx) {
     const t = (key, params) => ctx.i18n.t(key, params);
@@ -47,6 +145,8 @@ export default definePlugin({
 
     let disposed = false;
     let refreshTimer = null;
+    // 目录当前页签（providers / relays）：页面重渲染、设置页重挂后仍停在原页签
+    let catalogTab = "providers";
 
     const undoPage = ctx.ui.registerSettingsPage({
       id: "model-center",
@@ -110,29 +210,67 @@ export default definePlugin({
         list.appendChild(providerCard(provider));
       }
 
-      // 厂商与中转目录：点一行预填添加表单
+      // 厂商 / 中转站目录：两个页签切换清单，点一行预填添加表单
       if (directory.providers?.length || directory.relays?.length) {
-        const catalog = el("details", "mc-catalog");
-        catalog.appendChild(el("summary", "", t("厂商与中转目录（点一行预填）")));
-        const catalogList = el("div", "mc-catalog-list");
-        for (const item of [...(directory.providers || []), ...(directory.relays || [])]) {
-          const row = el("button", "mc-catalog-row");
-          row.type = "button";
-          row.appendChild(el("span", "mc-catalog-name", item.name || ""));
-          row.appendChild(el("span", "mc-catalog-url", item.baseUrl || item.url || ""));
-          if (item.modelId) row.appendChild(el("span", "mc-catalog-model", item.modelId));
-          row.addEventListener("click", () => {
-            openForm({
-              label: item.name || "",
-              protocol: "openai",
-              baseUrl: normalizeOpenaiUrl(item.baseUrl || ""),
-              models: item.modelIds?.length ? item.modelIds : (item.modelId ? [item.modelId] : []),
-            });
-            catalog.open = false;
-            form.scrollIntoView({ behavior: "smooth", block: "nearest" });
-          });
-          catalogList.appendChild(row);
+        const groups = [["providers", t("厂商")], ["relays", t("中转站")]];
+        // 记住的页签这回没条目（目录数据变了）就落到有条目的那一页
+        if (!directory[catalogTab]?.length) catalogTab = groups.find(([key]) => directory[key]?.length)[0];
+        const catalog = el("div", "mc-catalog");
+        const tabBar = el("div", "mc-tabs");
+        tabBar.setAttribute("role", "tablist");
+        for (const [key, label] of groups) {
+          const tab = el("button", "mc-tab", label);
+          tab.type = "button";
+          tab.setAttribute("role", "tab");
+          tab.dataset.tab = key;
+          tab.addEventListener("click", () => showTab(key));
+          tabBar.appendChild(tab);
         }
+        tabBar.appendChild(el("span", "mc-tabs-hint", t("点一行预填添加表单")));
+        const catalogList = el("div", "mc-catalog-list");
+        catalogList.setAttribute("role", "tabpanel");
+
+        const showTab = (key) => {
+          catalogTab = key;
+          for (const tab of tabBar.querySelectorAll(".mc-tab")) {
+            const selected = tab.dataset.tab === key;
+            tab.setAttribute("aria-selected", String(selected));
+            tab.tabIndex = selected ? 0 : -1;
+          }
+          catalogList.innerHTML = "";
+          for (const item of directory[key] || []) {
+            const row = el("button", "mc-catalog-row");
+            row.type = "button";
+            const logo = findIcon(item.name);
+            row.appendChild(logo ? logoImage(logo) : logoPlaceholder(item.name));
+            row.appendChild(el("span", "mc-catalog-name", item.name || ""));
+            row.appendChild(el("span", "mc-catalog-url", item.baseUrl || item.url || ""));
+            if (item.modelId) row.appendChild(el("span", "mc-catalog-model", item.modelId));
+            row.addEventListener("click", () => {
+              openForm({
+                label: item.name || "",
+                protocol: "openai",
+                baseUrl: normalizeOpenaiUrl(item.baseUrl || ""),
+                models: item.modelIds?.length ? item.modelIds : (item.modelId ? [item.modelId] : []),
+              });
+              form.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            });
+            catalogList.appendChild(row);
+          }
+        };
+        // 左右方向键在页签间切换
+        tabBar.addEventListener("keydown", (event) => {
+          const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+          if (!step) return;
+          event.preventDefault();
+          const keys = groups.map(([key]) => key);
+          const next = keys[(keys.indexOf(catalogTab) + step + keys.length) % keys.length];
+          showTab(next);
+          tabBar.querySelector(`[data-tab="${next}"]`)?.focus();
+        });
+
+        showTab(catalogTab);
+        catalog.appendChild(tabBar);
         catalog.appendChild(catalogList);
         page.appendChild(catalog);
       }
@@ -146,6 +284,9 @@ export default definePlugin({
         card.dataset.providerId = provider.id;
         const main = el("div", "mc-card-main");
         const titleRow = el("div", "mc-card-title-row");
+        // 卡片的 logo 先按名称认，对不上再认接口地址的域名；自建的中转认不出就不显示
+        const cardLogo = logoImage(findIcon(provider.label) || findIcon(hostOf(provider.baseUrl)));
+        if (cardLogo) titleRow.appendChild(cardLogo);
         titleRow.appendChild(el("span", "mc-card-title", provider.label || provider.id));
         titleRow.appendChild(el("span", `mc-badge mc-protocol-${provider.protocol}`, provider.protocol));
         if (provider.hasApiKey) titleRow.appendChild(el("span", "mc-badge ok", t("已配密钥")));

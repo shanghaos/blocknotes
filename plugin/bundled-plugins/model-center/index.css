@@ -1,6 +1,8 @@
 /* 模型中心插件（M4 §3.3）：设置页样式，mc- 前缀命名空间 */
 
-.mc-page { display: flex; flex-direction: column; gap: 12px; }
+/* 页面撑满设置内容区的高度——宿主给插件页包的一层默认只定了最小高度——目录清单才随可用高度伸缩 */
+.settings-plugin-panels:has(> .mc-page) { height: 100%; }
+.mc-page { display: flex; flex-direction: column; gap: 12px; height: 100%; }
 .mc-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .mc-summary { display: flex; align-items: baseline; gap: 6px; font-size: 12px; color: var(--text-2, #666); }
 .mc-summary-label { opacity: 0.8; }
@@ -44,14 +46,27 @@
 .mc-key-state { font-size: 12px; color: var(--text-2, #666); }
 .mc-form-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
-.mc-catalog { border: 1px solid var(--border-1, #e3e3e3); border-radius: 10px; padding: 8px 12px; }
-.mc-catalog summary { cursor: pointer; font-size: 12px; color: var(--text-2, #666); user-select: none; }
-.mc-catalog-list { display: flex; flex-direction: column; margin-top: 6px; max-height: 260px; overflow: auto; }
+/* 厂商 / 中转站目录：面板顶部页签条（同插件管理页 .cfg-tabs 的下划线样式）。
+   清单的高度随对话框可用高度伸缩：页面撑满设置内容区，清单占面板里剩下的空间；
+   空间不够时收到最少约 4 行，再多就交给整页滚动。原来写死 260px，高对话框下留一片空白。 */
+.mc-catalog { --mc-list-floor: 120px; display: flex; flex-direction: column; flex: 0 1 auto; min-height: calc(var(--mc-list-floor) + 53px); /* 清单下限 + 页签条 37 + 间距 6 + 底部内边距 8 + 边框 2 */ border: 1px solid var(--border-1, #e3e3e3); border-radius: 10px; padding: 0 12px 8px; }
+.mc-tabs { flex: none; display: flex; align-items: center; gap: 2px; margin: 0 -12px 6px; padding: 0 8px; border-bottom: 1px solid var(--border-1, #e3e3e3); }
+.mc-tab { position: relative; padding: 8px 10px; font-size: 12px; color: var(--text-2, #666); }
+.mc-tab:hover { color: var(--text-1, #222); }
+.mc-tab[aria-selected="true"] { color: var(--accent, #4a6cf7); font-weight: 600; }
+.mc-tab[aria-selected="true"]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 2px; border-radius: 2px 2px 0 0; background: var(--accent, #4a6cf7); }
+.mc-tabs-hint { margin-left: auto; padding-right: 10px; font-size: 11px; color: var(--text-3, #999); }
+.mc-catalog-list { flex: 0 1 auto; min-height: var(--mc-list-floor); overflow: auto; }
 .mc-catalog-row { display: flex; align-items: center; gap: 10px; padding: 5px 6px; border: 0; background: none; cursor: pointer; text-align: left; font-size: 12px; border-radius: 6px; color: var(--text-1, #222); }
 .mc-catalog-row:hover { background: var(--bg-3, #f0f0f0); }
 .mc-catalog-name { flex: 0 0 140px; font-weight: 500; }
 .mc-catalog-url { flex: 1; color: var(--text-3, #999); font-size: 11px; word-break: break-all; }
 .mc-catalog-model { color: var(--text-3, #999); font-size: 11px; }
+
+/* 厂商 / 中转站 logo：目录行与提供方卡片共用。没有图标的目录行用首字占位，保持名称对齐 */
+.mc-logo { flex: none; width: 16px; height: 16px; object-fit: contain; pointer-events: none; }
+.mc-logo-fallback { display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; font-size: 10px; font-weight: 600; line-height: 1; color: var(--text-3, #999); background: var(--bg-3, #f0f0f0); }
+:root[data-theme="light"] .mc-logo[data-invert-light], :root[data-theme="dark"] .mc-logo[data-invert-dark] { filter: invert(1) hue-rotate(180deg); }
 
 .bn-secret-input { width: 100%; margin: 8px 0; font-size: 13px; padding: 7px 10px; border: 1px solid var(--border-1, #ddd); border-radius: 6px; background: var(--bg-1, #fff); color: var(--text-1, #222); }
 .bn-secret-error { color: #b33; font-size: 12px; margin-bottom: 4px; }

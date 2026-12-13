@@ -123,6 +123,22 @@ function jobTitle(job, t) {
   return t("正在安装「{target}」", { target: job.target });
 }
 
+// 任务的下载进度百分比；没有总量（随包副本换目录、响应不带长度）时为 null，进度条停在起点
+function jobPercent(job) {
+  return job?.total ? Math.min(100, Math.round((job.received / job.total) * 100)) : null;
+}
+
+// 插件行内的进度条。出现时把自己滚进视野（行在列表末尾时它会落在折叠线以下），之后不再碰滚动位置
+function RowProgress({ job, children }) {
+  const ref = useRef(null);
+  useEffect(() => { ref.current?.scrollIntoView?.({ block: "nearest" }); }, []);
+  return (
+    <div ref={ref} className="cfg-plugin-job" role="status" data-job-phase={job.phase}>
+      {children}
+    </div>
+  );
+}
+
 export function PluginsTab({ app }) {
   const { t, language } = useI18n();
   useSyncExternalStore(siyuanHost.subscribe, siyuanHost.getSnapshot);
@@ -146,6 +162,10 @@ export function PluginsTab({ app }) {
   // 能力缝状态（GET /api/seams）：与伴生服务轮询同拍，候选运行态随之刷新
   const [seams, setSeams] = useState(null);
   const seenActive = useRef(new Set());
+  // 任务已结束、界面还在收尾（回读清单、重载宿主）的那一个：插件行内的进度条留到收尾结束再撤
+  const [settlingJob, setSettlingJob] = useState(null);
+  // 安装/更新/刷新刚点下去、任务还没登记回来：这一小段里安装入口先置灰，不等首拍轮询
+  const [starting, setStarting] = useState(false);
 
   const loadServices = async () => {
     try {
@@ -223,11 +243,10 @@ export function PluginsTab({ app }) {
     }
   };
 
+  // 目录两个视图都要用：市场页靠它列条目，已装页靠它标「更新」——进面板就读一次，不必先去一趟市场
   useEffect(() => {
-    if (view === "market") {
-      void loadCatalog();
-      void loadSources();
-    }
+    void loadCatalog();
+    if (view === "market") void loadSources();
   }, [view]);
 
   const loadSources = async () => {
@@ -286,7 +305,7 @@ export function PluginsTab({ app }) {
     repoll.current = 0;
   }, [view]);
   useEffect(() => {
-    if (view !== "market" || (remoteState !== "missing" && remoteState !== "stale")) return undefined;
+    if (remoteState !== "missing" && remoteState !== "stale") return undefined;
     if (repoll.current >= 8) return undefined;
     repoll.current += 1;
     const timer = setTimeout(() => void loadCatalog(), 1500);
@@ -309,12 +328,18 @@ export function PluginsTab({ app }) {
         toast(t("「{name}」已安装，但其后台服务需在本机审查批准后才会运行", { name: job.result?.name || job.target }), "warn");
         setView("installed");
       }
-      await load();
-      await loadCatalog();
+      // 行内进度条留到收尾（回读清单、重载宿主）结束再撤；按任务号撤，免得撤掉后来那一个
+      setSettlingJob(job);
       try {
-        await siyuanHost.reload();
-      } catch (e) {
-        toast(e.message, "error");
+        await load();
+        await loadCatalog();
+        try {
+          await siyuanHost.reload();
+        } catch (e) {
+          toast(e.message, "error");
+        }
+      } finally {
+        setSettlingJob((current) => (current?.id === job.id ? null : current));
       }
     } else if (job.phase === "failed") {
       toast(job.error || t("安装失败"), "error");
@@ -327,12 +352,17 @@ export function PluginsTab({ app }) {
   useEffect(() => {
     if (!polling) return undefined;
     let stopped = false;
+    // 只采纳最近一次请求的回包：相邻两拍若乱序返回，旧快照会把已结束的任务又画回「进行中」
+    let latest = 0;
     const tick = async () => {
+      const current = ++latest;
       try {
         const data = await api("GET", "/api/bazaar/jobs");
-        if (stopped) return;
+        if (stopped || current !== latest) return;
         const list = Array.isArray(data?.jobs) ? data.jobs : [];
         setJobs(list);
+        // 任务列表到了，「刚点下去」那段就结束，之后禁不禁用以任务与收尾为准
+        setStarting(false);
         for (const job of list) {
           if (job.active) seenActive.current.add(job.id);
           else if (seenActive.current.delete(job.id)) void onFinish.current(job);
@@ -341,7 +371,8 @@ export function PluginsTab({ app }) {
       } catch { /* 瞬时报错：下一拍再试 */ }
     };
     void tick();
-    const timer = setInterval(tick, 500);
+    // 250ms 一拍：随包副本换目录这类任务不到半秒就结束，拍子太疏会整段时间停在上一次看到的阶段
+    const timer = setInterval(tick, 250);
     return () => { stopped = true; clearInterval(timer); };
   }, [polling]);
 
@@ -520,10 +551,15 @@ export function PluginsTab({ app }) {
   };
 
   const startJob = async (method, urlPath, body) => {
+    setStarting(true);
     try {
-      await api(method, urlPath, body);
+      const data = await api(method, urlPath, body);
+      // 回包里的任务快照就是「见过它进行中」：随包副本换目录这类任务可能赶在首拍轮询前结束，
+      // 不先记下就收不到尾（没有提示，清单与目录也不回读）
+      if (data?.job?.id) seenActive.current.add(data.job.id);
       setPolling(true);
     } catch (e) {
+      setStarting(false);
       if (e.code === "BAZAAR_LATEST") void loadCatalog();
       else toast(e.message, "error");
     }
@@ -613,8 +649,56 @@ export function PluginsTab({ app }) {
     return haystack.includes(needle);
   });
   const remote = catalog?.source?.remote;
-  const percent = activeJob?.total ? Math.min(100, Math.round((activeJob.received / activeJob.total) * 100)) : null;
-  const installBlocked = Boolean(activeJob);
+  // 安装入口置灰的三段：刚点下去、任务在跑、任务结束后的收尾（回读清单、重载宿主）——与行内进度条同进退
+  const installBlocked = starting || Boolean(activeJob) || settlingJob !== null;
+
+  // 某个插件的安装/更新任务：内核任务在跑，或任务已结束、界面还在收尾（见 finishJob）
+  const rowJob = (name) => jobs.find((job) => job.active && job.target === name) || (settlingJob?.target === name ? settlingJob : null);
+  // 顶部任务条只留给「这个视图里没有对应行」的任务：行内已有进度条的不重复一遍
+  const bannerJob = (names) => (activeJob && !(activeJob.kind === "install" && names.includes(activeJob.target)) ? activeJob : null);
+  // 任务进度（任务条与插件行内共用）：标题、阶段与百分比、进度条、取消
+  const jobProgress = (job, title) => {
+    const ratio = jobPercent(job);
+    return (
+      <>
+        <div className="cfg-market-job-text">
+          {title}
+          <span className="cfg-market-job-phase">
+            {t(JOB_PHASE_LABELS[job.phase] || job.phase)}
+            {ratio === null ? (job.received ? ` · ${formatBytes(job.received)}` : "") : ` · ${ratio}%`}
+          </span>
+        </div>
+        <div className="cfg-market-progress" aria-hidden="true">
+          <span style={{ width: ratio === null ? "8%" : `${ratio}%` }} />
+        </div>
+        <button type="button" className="bn-btn" onClick={() => api("POST", `/api/bazaar/jobs/${encodeURIComponent(job.id)}/cancel`).catch((e) => toast(e.message, "error"))}>
+          {t("取消")}
+        </button>
+      </>
+    );
+  };
+  // 行内进度条的标题：目录标着「可更新」的是更新，其余（首次安装、重装）按安装说
+  const rowJobTitle = (job) => {
+    const entry = byName.get(job.target);
+    return entry?.state === "update" ? t("正在更新到 v{version}", { version: entry.version }) : jobTitle(job, t);
+  };
+  // 插件行内的进度条：任务在跑就跟着阶段走；任务已结束则是收尾态（已装好、等宿主重载），没有可取消的任务
+  const rowProgress = (job) => job && (
+    <RowProgress job={job}>
+      {job.active ? jobProgress(job, rowJobTitle(job)) : (
+        <>
+          <div className="cfg-market-job-text">
+            {t("已安装 v{version}", { version: job.result?.version || "?" })}
+            <span className="cfg-market-job-phase">{t("正在重载插件…")}</span>
+          </div>
+          <div className="cfg-market-progress" aria-hidden="true"><span style={{ width: "100%" }} /></div>
+        </>
+      )}
+    </RowProgress>
+  );
+  // 当前视图里的顶部任务条：任务对应的行不在眼前（搜索筛掉了、已装页里还没这一行、仓库直装）才出现
+  const marketBanner = bannerJob(visible.map((entry) => entry.name));
+  const installedBanner = bannerJob((plugins || []).map((plugin) => plugin.name));
 
   const originLabel = (plugin) => {
     if (!plugin.managed) return t("手动安装");
@@ -715,21 +799,9 @@ export function PluginsTab({ app }) {
           ))}
         </div>
       </div>
-      {activeJob && (
-        <div className="cfg-market-job" role="status" data-job-phase={activeJob.phase}>
-          <div className="cfg-market-job-text">
-            {jobTitle(activeJob, t)}
-            <span className="cfg-market-job-phase">
-              {t(JOB_PHASE_LABELS[activeJob.phase] || activeJob.phase)}
-              {percent === null ? (activeJob.received ? ` · ${formatBytes(activeJob.received)}` : "") : ` · ${percent}%`}
-            </span>
-          </div>
-          <div className="cfg-market-progress" aria-hidden="true">
-            <span style={{ width: percent === null ? "8%" : `${percent}%` }} />
-          </div>
-          <button type="button" className="bn-btn" onClick={() => api("POST", `/api/bazaar/jobs/${encodeURIComponent(activeJob.id)}/cancel`).catch((e) => toast(e.message, "error"))}>
-            {t("取消")}
-          </button>
+      {marketBanner && (
+        <div className="cfg-market-job" role="status" data-job-phase={marketBanner.phase}>
+          {jobProgress(marketBanner, jobTitle(marketBanner, t))}
         </div>
       )}
       <div className="cfg-space-list">
@@ -759,6 +831,7 @@ export function PluginsTab({ app }) {
                   v{entry.version}{entry.author ? ` · ${entry.author}` : ""}{size ? ` · ${size}` : ""}
                 </div>
                 <div className="cfg-desc">{catalogText(entry.description, language) || t("暂无描述")}</div>
+                {rowProgress(rowJob(entry.name))}
               </div>
               <div className="cfg-space-actions">
                 <button
@@ -798,6 +871,11 @@ export function PluginsTab({ app }) {
 
   const installedView = (
     <>
+      {installedBanner && (
+        <div className="cfg-market-job" role="status" data-job-phase={installedBanner.phase}>
+          {jobProgress(installedBanner, jobTitle(installedBanner, t))}
+        </div>
+      )}
       {seams && (
         <div className="cfg-item cfg-seams" data-seams="">
           <div className="cfg-seams-head">
@@ -874,6 +952,8 @@ export function PluginsTab({ app }) {
         const dock = siyuanHost.docks.find((item) => item.pluginName === plugin.name);
         const loadError = errors.get(plugin.name);
         const entry = byName.get(plugin.name);
+        // 这一行自己的安装/更新任务在跑或还在收尾：行内显示进度条，卸载与启停先不可点
+        const rowTask = rowJob(plugin.name);
         // 伴生服务运行态（2026-12-08 信任模型）：与插件清单合并展示；待批准的给审批入口
         const svc = serviceByName.get(plugin.name);
         const serviceStatus = plugin.service && svc ? SERVICE_STATUS[svc.status] || null : null;
@@ -941,6 +1021,7 @@ export function PluginsTab({ app }) {
                 <div className="cfg-desc">{t("服务错误：{error}", { error: svc.lastError })}</div>
               )}
               {loadError && <div className="cfg-desc">{t("加载失败：{error}", { error: loadError })}</div>}
+              {rowProgress(rowTask)}
             </div>
             <div className="cfg-space-actions">
               {awaitingTrust && (
@@ -959,11 +1040,11 @@ export function PluginsTab({ app }) {
                 </button>
               )}
               {entry?.state === "update" && (
-                <button type="button" className="bn-btn" disabled={Boolean(busy)} onClick={(e) => install(entry, e.currentTarget)}>
+                <button type="button" className="bn-btn" disabled={Boolean(busy) || installBlocked} onClick={(e) => install(entry, e.currentTarget)}>
                   {t("更新")}
                 </button>
               )}
-              <button type="button" className="bn-btn danger" disabled={Boolean(busy)} onClick={(e) => uninstall(plugin, e.currentTarget)}>
+              <button type="button" className="bn-btn danger" disabled={Boolean(busy) || Boolean(rowTask)} onClick={(e) => uninstall(plugin, e.currentTarget)}>
                 {t("卸载")}
               </button>
               <button
@@ -972,7 +1053,7 @@ export function PluginsTab({ app }) {
                 aria-checked={plugin.enabled}
                 aria-label={`${t(plugin.enabled ? "停用" : "启用")} ${plugin.displayName || plugin.name}`}
                 className={`cfg-switch${plugin.enabled ? " on" : ""}`}
-                disabled={Boolean(busy)}
+                disabled={Boolean(busy) || Boolean(rowTask)}
                 onClick={() => togglePlugin(plugin)}
               />
             </div>
@@ -983,7 +1064,7 @@ export function PluginsTab({ app }) {
   );
 
   return (
-    <div className="cfg-panel">
+    <div className="cfg-panel cfg-plugins">
       {/* 视图页签固定在面板顶部（面板内首行），下面的头部行只留说明与动作 */}
       <div className="cfg-tabs" role="tablist" aria-label={t("插件视图")}>
         <button type="button" role="tab" aria-selected={view === "installed"} className={view === "installed" ? "active" : ""} onClick={() => setView("installed")}>

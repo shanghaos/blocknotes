@@ -795,13 +795,8 @@ impl ServiceManager {
             let engines = installed.manifest.get("engines").cloned().unwrap_or(Value::Null);
             let required = engines.get("blocknotes").and_then(Value::as_str).unwrap_or("");
             if !required.is_empty() && !crate::siyuan::engine_satisfied(required, &state.version) { continue; }
-            let bundled_source = match state.bazaar.entry(&installed.name).await {
-                Some(entry) if entry.builtin => match &entry.package {
-                    crate::bazaar::PackageSpec::Local(path) => Some(path.clone()),
-                    _ => None,
-                },
-                _ => None,
-            };
+            // 随包源目录只认内置目录，与撞名后目录里谁上无关（见 Bazaar::bundled_source）
+            let bundled_source = state.bazaar.bundled_source(&installed.name).await;
             let provides = crate::seams::parse_provides_lenient(&installed.manifest).0.iter()
                 .map(|entry| entry.to_json()).collect::<Vec<_>>();
             // M5 §3.6：决断钩子声明同进审批展示

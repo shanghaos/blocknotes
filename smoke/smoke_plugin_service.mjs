@@ -3,6 +3,7 @@
 // 夹具服务的启停与占位符/环境变量透传（T2 手动放入 → 本机批准闭环）、
 // 流式反代（SSE 逐块透传、流中建快照不被门禁拒、停用即断、慢 JSON 仍非流式）、
 // 内置服务文件篡改 → 冻结 awaiting_trust → 反代 503 SERVICE_UNTRUSTED → 恢复放行、
+// 远程目录出现同名更高版本时已装的随包服务不冻结（撞名按版本高者上合并）、
 // T1 签名集市脚本型 service（approveService 高危确认 → 当场授信装完即运行；未确认更新冻结）、
 // T2 仓库直装冻结（错指纹 409 FINGERPRINT_CHANGED → 批准后运行）、卸载撤销账本、
 // engines 不满足不拉起、空间切换按新数据目录重启、旧版飞书采集一次性迁移、
@@ -262,6 +263,29 @@ try {
     const { data } = await http(kernelPort, "GET", "/api/services");
     return (data?.services || []).some((svc) => svc.name === "feishu-collector" && svc.status === "running");
   }));
+
+  // ---------- 1d. 远程目录出现同名的更高版本：已装的随包服务照常放行 ----------
+  // 撞名按「版本高者上」合并后，feishu-collector 在目录里会被远程条目顶替；随包指纹比对的
+  // 源目录只认内置目录，已装的随包副本不能因此被冻成待授信。
+  const collectorPidBeforeCollision = await servicePid();
+  fixtureHandle.fixture.index.entries.push(serviceEntry("feishu-collector", t1Zip, { version: "99.0.0" }));
+  fixtureHandle.fixture.freezeSignedIndex();
+  const collisionRefresh = await http(kernelPort, "POST", "/api/bazaar/refresh");
+  check("同名更高版本的远程条目顶替内置条目", collisionRefresh.status === 202 && await waitFor(async () => {
+    const { data } = await http(kernelPort, "GET", "/api/bazaar/catalog");
+    const entry = (data?.entries || []).find((item) => item.name === "feishu-collector");
+    return entry?.builtin === false && entry?.version === "99.0.0" && entry?.state === "update";
+  }, 15000));
+  await http(kernelPort, "POST", "/api/services/reconcile");
+  const collisionSvc = (await http(kernelPort, "GET", "/api/services")).data?.services?.find((svc) => svc.name === "feishu-collector");
+  check("已装的随包服务不冻结、不换进程", collisionSvc?.status === "running" && collisionSvc.pid === collectorPidBeforeCollision, JSON.stringify(collisionSvc));
+  fixtureHandle.fixture.index.entries = fixtureHandle.fixture.index.entries.filter((entry) => entry.name !== "feishu-collector");
+  fixtureHandle.fixture.freezeSignedIndex();
+  await http(kernelPort, "POST", "/api/bazaar/refresh");
+  check("撤掉后目录回到内置条目", await waitFor(async () => {
+    const { data } = await http(kernelPort, "GET", "/api/bazaar/catalog");
+    return (data?.entries || []).find((item) => item.name === "feishu-collector")?.builtin === true;
+  }, 15000));
 
   // ---------- 2. 夹具服务（T2 手动放入）：批准闭环 / 启停 / 占位符 / 环境变量 ----------
   const fixtureDir = path.join(dataDir, "siyuan-plugins", "svc-fixture");
