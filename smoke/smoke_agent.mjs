@@ -5,7 +5,10 @@
 // SSE 先 snapshot、审批 allow/deny/always、取消幂等、重复发起 409、
 // 面板注册与发送、停用插件后面板如实降级（无助手空态）、
 // json-render 图表（回复里的 ```json-render 围栏）：规格层拆段与校验（node 直连纯模块）、
-// 面板流式期间未闭合围栏是代码块、闭合后出卡、非法载荷降级红条。
+// 面板流式期间未闭合围栏是代码块、闭合后出卡、非法载荷降级红条、
+// M7 反馈面（§3.3）：工具消息展示字段与 callId 一致、approval.required 带 preview、
+// unattended 回 400、diff/工具行归并/指令队列规格层（node 直连）、工具行进行中与定稿、
+// 审批卡参数视图与前后对比（按 features 协商）、块菜单改写此块落到块上。
 // 用法：node smoke/smoke_agent.mjs
 
 import { spawn } from "node:child_process";
@@ -142,6 +145,8 @@ const port = Number(process.env.BLOCKNOTES_SERVICE_PORT || 0);
 let seq = 0;
 const sessions = new Map();
 let approvalWaiting = null; // { approvalId, resolved }
+let declaredFeatures = ["approvals"]; // /features 可切：面板按 features 协商（M7 §3.3）
+let lastTurn = null; // 最近一次 POST turns 的请求体（改写此块的 context.target 断言用）
 const chartHead = ${JSON.stringify(CHART_HEAD)};
 const chartTail = ${JSON.stringify(CHART_TAIL)};
 const invalidReply = ${JSON.stringify(INVALID_REPLY)};
@@ -167,12 +172,22 @@ function broadcast(res, session) {
 function emit(session, event) {
   for (const send of session.subscribers) send(event);
 }
+// 工具事件 + 定稿的工具消息（M7 §3.3.2 展示字段）：callId 一致，摘要/决断/触及面随消息落库
+function emitTool(session, callId, name, input, readOnly, decidedBy, done) {
+  emit(session, { type: "tool.started", callId, name, source: "notes", input, readOnly, decidedBy });
+  emit(session, { type: "tool.finished", callId, ok: done.ok !== false, summary: done.summary, docs: done.docs || [], blockIds: done.blockIds || [] });
+  const message = { id: "tm-" + callId, role: "tool", toolCallId: callId, name,
+    ok: done.ok !== false, content: JSON.stringify({ ok: done.ok !== false, echo: name }), at: Date.now(),
+    summary: done.summary, decidedBy, docs: done.docs || [], blockIds: done.blockIds || [] };
+  session.messages.push(message);
+  emit(session, { type: "message.completed", message });
+}
 function finishTurn(session, turnId, messageId, text) {
   const message = { id: messageId, role: "assistant", text, at: Date.now() };
   session.messages.push(message);
   emit(session, { type: "message.completed", message });
-  emit(session, { type: "tool.started", callId: "c1", name: "notes_read_doc", source: "notes", input: { docId: "d1" }, readOnly: true, decidedBy: "hook" });
-  emit(session, { type: "tool.finished", callId: "c1", ok: true, summary: "已读《夹具》" });
+  emitTool(session, "c1", "notes_read_doc", { docId: "d1" }, true, "hook", { ok: true, summary: "已读《夹具》", docs: ["doc-fixture"] });
+  emitTool(session, "c2", "notes_update_block", { docId: "doc-fixture", blockId: "b-1", patch: { content: "改后" } }, false, "user", { ok: true, summary: "已修改文档", docs: ["doc-fixture"], blockIds: ["b-1"] });
   emit(session, { type: "ui.open", docId: "doc-fixture", blockId: null });
   emit(session, { type: "docs.changed", docIds: ["doc-fixture"] });
   session.running = null;
@@ -180,12 +195,25 @@ function finishTurn(session, turnId, messageId, text) {
 }
 // 出图回合两拍之间的门控：turnId → { session, messageId }，脚本确认流式期间的表现后经 /release 放行
 const pendingCharts = new Map();
-function releaseChart(turnId) {
+// 慢工具回合：tool.started 先出（面板出现转圈的进行中行），/release 后才定稿
+const pendingSlow = new Map();
+function releaseTurn(turnId) {
   const pending = pendingCharts.get(turnId);
-  if (!pending) return;
-  pendingCharts.delete(turnId);
-  emit(pending.session, { type: "message.delta", messageId: pending.messageId, part: "text", text: chartTail });
-  finishTurn(pending.session, turnId, pending.messageId, chartHead + chartTail);
+  if (pending) {
+    pendingCharts.delete(turnId);
+    emit(pending.session, { type: "message.delta", messageId: pending.messageId, part: "text", text: chartTail });
+    finishTurn(pending.session, turnId, pending.messageId, chartHead + chartTail);
+    return true;
+  }
+  const slow = pendingSlow.get(turnId);
+  if (slow) {
+    pendingSlow.delete(turnId);
+    emitTool(slow.session, "c-slow", "notes_search", { q: "夹具" }, true, "mode", { ok: true, summary: "找到 3 条结果", docs: [] });
+    slow.session.running = null;
+    emit(slow.session, { type: "turn.completed", turnId, finishReason: "stop", error: null });
+    return true;
+  }
+  return false;
 }
 const server = createServer((req, res) => {
   let raw = "";
@@ -195,10 +223,15 @@ const server = createServer((req, res) => {
     const url = new URL(req.url, "http://x");
     if (url.pathname === "/health") return json(res, 200, { ok: true });
     if (url.pathname === "/release" && req.method === "POST") {
-      releaseChart(body.turnId || [...pendingCharts.keys()][0]);
+      releaseTurn(body.turnId || [...pendingCharts.keys()][0] || [...pendingSlow.keys()][0]);
       return json(res, 200, { ok: true });
     }
-    if (url.pathname === "/agent/info") return json(res, 200, { protocol: 1, name: "fixture-agent", features: ["approvals"], permissionModes: ["ask", "acceptEdits", "auto"] });
+    if (url.pathname === "/features" && req.method === "POST") {
+      declaredFeatures = Array.isArray(body.features) ? body.features : declaredFeatures;
+      return json(res, 200, { features: declaredFeatures });
+    }
+    if (url.pathname === "/last-turn" && req.method === "GET") return json(res, 200, lastTurn || {});
+    if (url.pathname === "/agent/info") return json(res, 200, { protocol: 1, name: "fixture-agent", features: declaredFeatures, permissionModes: ["ask", "acceptEdits", "auto"] });
     if (url.pathname === "/agent/sessions" && req.method === "GET") {
       return json(res, 200, { sessions: [...sessions.values()].map((s) => ({ id: s.meta.id, title: s.meta.title, status: s.running ? "running" : "idle" })) });
     }
@@ -220,6 +253,9 @@ const server = createServer((req, res) => {
       if (rest === "" && req.method === "DELETE") { sessions.delete(sessionMatch[1]); return json(res, 200, { deleted: true }); }
       if (rest === "turns" && req.method === "POST") {
         if (session.running) return json(res, 409, { error: { code: "TURN_RUNNING", message: "同一会话同时只跑一轮" } });
+        if (body.unattended) return json(res, 400, { error: { code: "UNATTENDED_FORBIDDEN", message: "页面不能起无人值守的轮次" } });
+        lastTurn = { sessionId: session.meta.id, body };
+        session.turnCount = (session.turnCount || 0) + 1;
         const turnId = "t-" + Math.random().toString(36).slice(2, 8);
         session.running = turnId;
         // 脚本化回放：started → delta → completed → tool.started(hook) → ui.open → docs.changed → completed
@@ -233,7 +269,34 @@ const server = createServer((req, res) => {
           // 确定性门控，不靠时间窗；安全网兜底，脚本迟迟不放行回合也不悬死
           emit(session, { type: "message.delta", messageId, part: "text", text: chartHead });
           pendingCharts.set(turnId, { session, messageId });
-          setTimeout(() => releaseChart(turnId), 15000);
+          setTimeout(() => releaseTurn(turnId), 15000);
+          return json(res, 202, { turnId });
+        }
+        if (input.includes("慢工具")) {
+          // 工具行进行中形态：tool.started 先出，/release 放行后定稿
+          emit(session, { type: "message.delta", messageId, part: "text", text: "查一下。" });
+          emit(session, { type: "tool.started", callId: "c-slow", name: "notes_search", source: "notes", input: { q: "夹具" }, readOnly: true, decidedBy: "mode" });
+          pendingSlow.set(turnId, { session });
+          setTimeout(() => releaseTurn(turnId), 15000);
+          return json(res, 202, { turnId });
+        }
+        if (input.includes("写回")) {
+          // 审批卡（M7 §3.3.3）：approval.required 带 preview（声明 changePreview 时面板出前后对比）
+          emit(session, { type: "message.delta", messageId, part: "text", text: "我把这段改一下：" });
+          const approvalId = "ap-" + Math.random().toString(36).slice(2, 8);
+          const card = { approvalId, callId: "c9", name: "notes_update_block", reason: "写入需确认",
+            input: { docId: "doc-fixture", blockId: "b-9", expectedVersion: 3, patch: { content: "新的一段文字，改过了" } },
+            preview: { kind: "changes", docId: "doc-fixture", docTitle: "夹具文档", docVersion: 3, truncated: false,
+              changes: [{ op: "update", blockId: "b-9", blockType: "paragraph", label: "段落", before: "旧的一段文字", after: "新的一段文字，改过了" }] } };
+          approvalWaiting = { card, resolved: null };
+          emit(session, { type: "approval.required", ...card });
+          const deadline = Date.now() + 15000;
+          const wait = setInterval(() => {
+            if ((approvalWaiting && approvalWaiting.resolved) || Date.now() > deadline) {
+              clearInterval(wait);
+              finishTurn(session, turnId, messageId, "已按审批结果处理：" + ((approvalWaiting && approvalWaiting.resolved) || "未决"));
+            }
+          }, 100);
           return json(res, 202, { turnId });
         }
         const reply = "回声：" + (input.includes("坏图") ? invalidReply : input.slice(0, 40));
@@ -366,6 +429,48 @@ try {
   check("message.completed 带回声文本", events.some((e) => e.type === "message.completed" && e.message?.text?.includes("你好夹具")));
   check("turn.completed finishReason=stop", events.some((e) => e.type === "turn.completed" && e.finishReason === "stop"));
 
+  // M7 §3.3.2 协议：工具事件与定稿消息的 callId 一致，展示字段随消息落库
+  const toolStartedIds = events.filter((e) => e.type === "tool.started").map((e) => e.callId);
+  const toolMessageIds = events.filter((e) => e.type === "message.completed" && e.message?.role === "tool").map((e) => e.message.toolCallId);
+  check("tool.started 与工具消息的 callId 一致", toolStartedIds.length > 0
+    && toolStartedIds.every((id) => toolMessageIds.includes(id)), JSON.stringify({ toolStartedIds, toolMessageIds }));
+  r = await api(appPort, "GET", `${base}/agent/sessions/${sessionId}`);
+  const protoMessages = r.data?.messages || [];
+  const writeToolMessage = protoMessages.find((m) => m.role === "tool" && m.name === "notes_update_block");
+  check("工具消息带展示字段（summary/decidedBy/docs/blockIds）", Boolean(writeToolMessage)
+    && writeToolMessage.summary === "已修改文档" && writeToolMessage.decidedBy === "user"
+    && Array.isArray(writeToolMessage.docs) && writeToolMessage.docs.includes("doc-fixture")
+    && Array.isArray(writeToolMessage.blockIds) && writeToolMessage.blockIds.includes("b-1"), JSON.stringify(writeToolMessage));
+  check("tool.finished 带 blockIds", events.some((e) => e.type === "tool.finished" && e.callId === "c2"
+    && Array.isArray(e.blockIds) && e.blockIds.includes("b-1")));
+
+  // M7 §3.6 协议：页面不能起无人值守的轮次（unattended 回 400）
+  r = await api(appPort, "POST", `${base}/agent/sessions/${sessionId}/turns`, { input: "无人值守", unattended: true });
+  check("turns 带 unattended 回 400", r.status === 400 && Boolean(r.data?.error?.code), JSON.stringify(r.data));
+
+  // M7 §3.3.3 协议：审批事件带 preview.changes（前后对比）
+  r = await api(appPort, "POST", `${base}/agent/sessions/${sessionId}/turns`, { input: "请写回一段", permissionMode: "ask" });
+  check("POST 写回受理", r.status === 202);
+  const approvalEvent = await (async () => {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const found = events.find((e) => e.type === "approval.required" && e.preview?.kind === "changes");
+      if (found) return found;
+      await sleep(100);
+    }
+    return null;
+  })();
+  check("approval.required 带 preview.changes", Boolean(approvalEvent)
+    && approvalEvent.preview.changes[0]?.op === "update"
+    && typeof approvalEvent.preview.changes[0]?.before === "string"
+    && typeof approvalEvent.preview.changes[0]?.after === "string", JSON.stringify(approvalEvent?.preview));
+  r = await api(appPort, "GET", `${base}/agent/sessions/${sessionId}`);
+  check("待决审批随会话快照带回（重连后卡还在）", (r.data?.approvals || []).some((card) => card.preview?.kind === "changes"));
+  const approvalId = approvalEvent?.approvalId;
+  r = await api(appPort, "POST", `${base}/agent/approvals/${approvalId}`, { decision: "allow" });
+  check("审批放行后回合收尾", r.status === 200 && await waitFor(async () => events.filter((e) => e.type === "turn.completed").length >= 2, 8000, 100));
+  check("approval.resolved 事件回放", events.some((e) => e.type === "approval.resolved" && e.approvalId === approvalId));
+
   // 取消幂等
   r = await api(appPort, "POST", `${base}/agent/turns/${turnId}/cancel`);
   check("取消幂等（已结束也 ok）", r.status === 200 && r.data?.ok === true);
@@ -390,8 +495,10 @@ try {
       }
     }
     controller.abort();
-    check("重连先推 snapshot（消息全量带回：用户在前、助手在后）", first?.type === "snapshot" && first?.messages?.length === 2
-      && first?.messages?.[0]?.role === "user" && first?.messages?.[1]?.role === "assistant");
+    check("重连先推 snapshot（消息全量带回，工具消息带展示字段）", first?.type === "snapshot" && first?.messages?.length >= 4
+      && first?.messages?.[0]?.role === "user" && first?.messages?.[1]?.role === "assistant"
+      && first?.messages?.some((m) => m.role === "tool" && m.summary === "已读《夹具》")
+      && first?.messages?.some((m) => m.role === "tool" && Array.isArray(m.blockIds) && m.blockIds.length > 0));
   }
   streamController.abort();
   void streamDone;
@@ -454,6 +561,57 @@ try {
     const example = head.split("```json-render\\n").at(-1)?.match(/r#"(\{.*\})"#/)?.[1];
     const parsed = example ? parseSpec(example) : { ok: false, error: "提示词里找不到 json-render 示例" };
     check("系统提示词的 few-shot 示例能过前端校验", parsed.ok && parsed.spec.elements.chart.type === "BarChart", parsed.ok ? "" : parsed.error);
+  }
+
+  // ---------- M7 规格层（node 直连：diff / 工具行归并 / 指令队列） ----------
+  console.log("[A3] M7 规格层（diff.js / toolEvents.js / commands.js）");
+  {
+    const { diffLines, diffInline } = await import("../web-src/src/agent/diff.js");
+    const pure = diffLines("第一段\n第二段", "第一段\n改过的第二段");
+    check("diffLines 纯改：不变行 + 一删一增", JSON.stringify(pure.map((op) => op.op)) === '["equal","delete","insert"]'
+      && pure[1].text === "第二段" && pure[2].text === "改过的第二段", JSON.stringify(pure));
+    const added = diffLines("只有一行", "只有一行\n新增一行");
+    check("diffLines 纯增", added.some((op) => op.op === "equal" && op.text === "只有一行") && added.some((op) => op.op === "insert" && op.text === "新增一行"), JSON.stringify(added));
+    const removed = diffLines("甲\n乙\n丙", "甲\n丙");
+    check("diffLines 纯删", removed.filter((op) => op.op === "delete").map((op) => op.text).join() === "乙", JSON.stringify(removed));
+    const middle = diffInline("把旧词留在原地", "把新词留在原地");
+    check("diffInline 中段改动（共有的「词」保持不变）", middle.some((op) => op.op === "delete" && op.text.includes("旧"))
+      && middle.some((op) => op.op === "insert" && op.text.includes("新"))
+      && middle.some((op) => op.op === "equal" && op.text.includes("词留在原地")), JSON.stringify(middle));
+    const cjk = diffInline("中文与english混排", "中文与japanese混排");
+    check("diffInline CJK 按字、拉丁按词", cjk.some((op) => op.op === "delete" && op.text === "english")
+      && cjk.some((op) => op.op === "insert" && op.text === "japanese")
+      && cjk.some((op) => op.op === "equal" && op.text.includes("中文与")), JSON.stringify(cjk));
+    const big = "字".repeat(5000);
+    const fallback = diffInline(big, `${big}!`);
+    check("超长退回整段删+整段增", fallback.length === 2 && fallback[0].op === "delete" && fallback[1].op === "insert");
+  }
+  {
+    const { reduceToolEvent } = await import("../web-src/src/agent/toolEvents.js");
+    let state = [];
+    state = reduceToolEvent(state, { type: "tool.started", callId: "c1", name: "notes_read_doc", input: { docId: "d1" }, readOnly: true, decidedBy: "mode" });
+    check("reduce：tool.started 进表转圈", state.length === 1 && state[0].running === true && state[0].name === "notes_read_doc", JSON.stringify(state));
+    state = reduceToolEvent(state, { type: "tool.finished", callId: "c1", ok: true, summary: "已读《夹具》", docs: ["d1"], blockIds: [] });
+    check("reduce：tool.finished 更新行", state.length === 1 && state[0].running === false && state[0].summary === "已读《夹具》", JSON.stringify(state));
+    state = reduceToolEvent(state, { type: "message.completed", message: { id: "m", role: "tool", toolCallId: "c1" } });
+    check("reduce：定稿消息到即移除", state.length === 0);
+    state = reduceToolEvent([{ callId: "cx", running: true }], { type: "snapshot" });
+    check("reduce：snapshot 清空进行中表", state.length === 0);
+    state = reduceToolEvent([], { type: "message.completed", message: { id: "m", role: "assistant" } });
+    check("reduce：非工具消息不动表", state.length === 0);
+  }
+  {
+    const mod = await import("../web-src/src/agent/commands.js");
+    const seen = [];
+    const off = mod.subscribeCommands(() => seen.push(mod.commandsVersion()));
+    mod.pushCommand({ type: "prefill", input: "一" });
+    mod.pushCommand({ type: "turn", input: "二", target: { blockId: "b" } });
+    check("commands：入队触发订阅", seen.length === 2 && seen[1] === seen[0] + 1, JSON.stringify(seen));
+    check("commands：按序取出", mod.takeCommand()?.input === "一" && mod.takeCommand()?.target?.blockId === "b" && mod.takeCommand() === null);
+    off();
+    mod.pushCommand({ type: "prefill", input: "三" });
+    check("commands：退订后不再通知", seen.length === 2);
+    mod.takeCommand();
   }
 
   // ---------- UI 段（无头 Edge）：面板接线 ----------
@@ -661,6 +819,145 @@ try {
           && ${lastReply}?.textContent.includes("回声") === true && !document.querySelector(".agent-msg.streaming");
       })()`), 12000, 100);
       check("用户消息里的围栏原样是代码块（不拆段）", userKept);
+
+      // ---------- M7 面板段：工具行 / 审批卡 / 定向改写 ----------
+      // 工具行（定稿消息，M7 §3.3.2）：回声回合带 c1（已读）与 c2（改块）两条工具消息
+      check("工具行（定稿消息）出现", await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.agent-tool[data-tool="notes_update_block"]'))`), 8000, 100));
+      const writeRow = await cdp.eval(`(() => {
+        const row = document.querySelector('.agent-tool[data-tool="notes_update_block"]');
+        if (!row) return null;
+        const links = [...row.querySelectorAll(".agent-doc-link")].map((el) => el.textContent || "");
+        return { summary: row.querySelector(".agent-tool-summary")?.textContent || "", links };
+      })()`);
+      check("工具行按定稿消息渲染（摘要 + 打开 + 定位到块）", writeRow
+        && writeRow.summary === "已修改文档" && writeRow.links.some((text) => text.includes("打开"))
+        && writeRow.links.some((text) => text.includes("定位到块")), JSON.stringify(writeRow));
+
+      // 慢工具：进行中的行转圈（tool.started 即出），放行后变摘要行、进行中表清空
+      const sentSlow = await sendFromPane("请慢工具");
+      check("发送慢工具回合", sentSlow === true, String(sentSlow));
+      check("进行中的工具行转圈", await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.agent-tool.is-running .agent-spin'))`), 8000, 100));
+      await api(appPort, "POST", `${base}/release`, {});
+      check("定稿后转圈行变摘要行（进行中表清空）", await waitFor(async () => await cdp.eval(`(() => {
+        if (document.querySelector('.agent-tool.is-running')) return false;
+        const rows = [...document.querySelectorAll('.agent-tool[data-tool="notes_search"]')];
+        return rows.some((row) => (row.querySelector('.agent-tool-summary')?.textContent || "").includes("找到 3 条结果"));
+      })()`), 8000, 100));
+
+      // 审批卡（M7 §3.3.3）：夹具未声明 changePreview → 参数视图，不报错；点「允许」收卡
+      const sentWrite = await sendFromPane("请写回一段");
+      check("发送写回回合", sentWrite === true, String(sentWrite));
+      check("审批卡出现", await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".agent-approval"))`), 8000, 100));
+      const paramCard = await cdp.eval(`(() => {
+        const card = document.querySelector(".agent-approval");
+        if (!card) return null;
+        return { params: Boolean(card.querySelector(".agent-params")), diff: Boolean(card.querySelector(".agent-diff")),
+                 error: document.querySelector(".agent-error")?.textContent || "" };
+      })()`);
+      check("未声明 changePreview 时审批卡退回参数视图", paramCard && paramCard.params && !paramCard.diff && !paramCard.error, JSON.stringify(paramCard));
+      await cdp.eval(`[...document.querySelectorAll(".agent-approval .agent-approval-actions .bn-btn")].find((el) => (el.textContent || "").includes("允许"))?.click()`);
+      check("点允许后卡片收起", await waitFor(async () => await cdp.eval(`!document.querySelector(".agent-approval") && !document.querySelector(".agent-msg.streaming")`), 15000, 150));
+
+      // 定向改写（M7 §3.3.4）：开一篇文档，块菜单点「改写此块」
+      const createdDoc = await api(appPort, "POST", "/api/docs-import", { notebookId: (await api(appPort, "GET", "/api/notebooks")).data?.notebooks?.[0]?.id, title: "改写目标文档", markdown: "要被改写的第一段正文。" });
+      const targetDocId = createdDoc.data?.doc?.id || createdDoc.data?.id;
+      check("目标文档已建", Boolean(targetDocId), JSON.stringify(createdDoc.data));
+      await cdp.eval(`window.__bnApp.openDoc(${JSON.stringify(targetDocId)})`);
+      check("目标文档已打开", await waitFor(async () => await cdp.eval(`window.__bnApp?.currentDocId === ${JSON.stringify(targetDocId)} && Boolean(window.__bnApp?.editor?.file?.blocks?.length)`), 10000, 150));
+      const rewriteClicked = await cdp.eval(`(() => {
+        const editor = window.__bnApp?.editor;
+        const block = editor?.file?.blocks?.[0];
+        if (!editor || !block) return "no-editor-block";
+        editor.openBlockMenu(document.querySelector(".workarea") || document.body, block);
+        const item = [...document.querySelectorAll(".bn-block-menu button")].find((el) => (el.textContent || "").includes("改写此块"));
+        if (!item) return "no-menu-item";
+        item.click();
+        return true;
+      })()`);
+      check("块菜单点改写此块", rewriteClicked === true, String(rewriteClicked));
+      check("面板直接发出定向轮次（请求带 context.target，输入框无块文本）", await waitFor(async () => {
+        const lastTurn = (await api(appPort, "GET", `${base}/last-turn`)).data || {};
+        const inputState = await cdp.eval(`(() => {
+          const textarea = document.querySelector(".agent-input textarea");
+          return { value: textarea?.value || "", chip: Boolean(document.querySelector('[data-slot="agent-target"]')) };
+        })()`);
+        return lastTurn?.body?.input?.includes("请改写这个块")
+          && lastTurn?.body?.context?.target?.blockId
+          && lastTurn?.body?.context?.target?.docId === targetDocId
+          && Number.isFinite(lastTurn?.body?.context?.target?.docVersion)
+          && (lastTurn?.body?.context?.target?.content || "").includes("要被改写的第一段正文")
+          && inputState.value === "" && !inputState.chip;
+      }, 10000, 150));
+      // 作答中再点一次：不发第二轮，降级为目标块标记 + 预填
+      const sentBusy = await sendFromPane("请慢工具");
+      check("发起占轮回合", sentBusy === true, String(sentBusy));
+      await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.agent-tool.is-running'))`), 8000, 100);
+      const turnsBefore = (await api(appPort, "GET", `${base}/last-turn`)).data?.body?.input;
+      const busyClick = await cdp.eval(`(() => {
+        const editor = window.__bnApp?.editor;
+        const block = editor?.file?.blocks?.[0];
+        if (!editor || !block) return "no-editor-block";
+        editor.openBlockMenu(document.querySelector(".workarea") || document.body, block);
+        const item = [...document.querySelectorAll(".bn-block-menu button")].find((el) => (el.textContent || "").includes("改写此块"));
+        item?.click();
+        return Boolean(item);
+      })()`);
+      await sleep(600);
+      const busyState = await cdp.eval(`(() => ({
+        value: document.querySelector(".agent-input textarea")?.value || "",
+        chip: (document.querySelector('[data-slot="agent-target"]')?.textContent || "").includes("改写目标文档"),
+      }))()`);
+      const turnsAfter = (await api(appPort, "GET", `${base}/last-turn`)).data?.body?.input;
+      check("作答中再点不发第二轮（预填 + 目标块标记）", busyClick === true && turnsBefore === turnsAfter
+        && busyState.value.includes("请改写这个块") && busyState.chip, JSON.stringify({ busyState, same: turnsBefore === turnsAfter }));
+      await api(appPort, "POST", `${base}/release`, {});
+      check("占轮回合收尾", await waitFor(async () => await cdp.eval(`!document.querySelector(".agent-tool.is-running") && !document.querySelector(".agent-msg.streaming")`), 20000, 150));
+
+      // 解释此块：仍是预填（不发轮次）
+      const explainClick = await cdp.eval(`(() => {
+        const editor = window.__bnApp?.editor;
+        const block = editor?.file?.blocks?.[0];
+        if (!editor || !block) return "no-editor-block";
+        editor.openBlockMenu(document.querySelector(".workarea") || document.body, block);
+        const item = [...document.querySelectorAll(".bn-block-menu button")].find((el) => (el.textContent || "").includes("解释此块"));
+        item?.click();
+        return Boolean(item);
+      })()`);
+      await sleep(400);
+      const explainState = await cdp.eval(`(() => ({
+        value: document.querySelector(".agent-input textarea")?.value || "",
+        running: Boolean(document.querySelector('.agent-input [data-slot="agent-stop"]')),
+      }))()`);
+      const explainTurn = (await api(appPort, "GET", `${base}/last-turn`)).data?.body?.input;
+      check("解释此块仍是预填（不发轮次）", explainClick === true && explainState.value.includes("请解释以下内容")
+        && !explainState.running && explainTurn === turnsAfter, JSON.stringify({ value: explainState.value.slice(0, 30), same: explainTurn === turnsAfter }));
+
+      // 声明 changePreview：关开面板重新发现（info 重新拉），审批卡出前后对比
+      await api(appPort, "POST", `${base}/features`, { features: ["approvals", "changePreview"] });
+      await cdp.eval(`document.getElementById("rp-close")?.click()`);
+      await waitFor(async () => await cdp.eval(`!document.querySelector(".agent-pane")`), 5000, 100);
+      await cdp.eval(`document.getElementById("btn-topbar-pane-kernel/agent")?.click()`);
+      check("面板重开并重新发现 features", await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".agent-pane"))`), 8000, 150));
+      const sentDiff = await sendFromPane("请写回一段");
+      check("发送带预览的写回回合", sentDiff === true, String(sentDiff));
+      check("带预览的审批卡出现", await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".agent-approval .agent-changes"))`), 10000, 150));
+      const diffCard = await cdp.eval(`(() => {
+        const card = document.querySelector(".agent-approval");
+        if (!card) return null;
+        const diff = card.querySelector(".agent-diff-inline");
+        const lines = diff ? [...diff.querySelectorAll(".agent-diff-line")].map((el) => el.textContent || "") : [];
+        return { doc: (card.querySelector(".agent-changes-doc")?.textContent || "").includes("夹具文档"),
+                 oldLine: lines[0] || "", newLine: lines[1] || "",
+                 delHit: Boolean(diff?.querySelector(".is-del")), addHit: Boolean(diff?.querySelector(".is-add")),
+                 params: Boolean(card.querySelector(".agent-params")) };
+      })()`);
+      check("声明 changePreview 后审批卡出前后对比", diffCard && diffCard.doc
+        && diffCard.oldLine.includes("旧的一段文字") && diffCard.newLine.includes("新的一段文字，改过了")
+        && diffCard.delHit && diffCard.addHit && !diffCard.params, JSON.stringify(diffCard));
+      await cdp.eval(`[...document.querySelectorAll(".agent-approval .agent-approval-actions .bn-btn")].find((el) => (el.textContent || "").includes("允许"))?.click()`);
+      check("带预览的卡片点允许收起", await waitFor(async () => await cdp.eval(`!document.querySelector(".agent-approval") && !document.querySelector(".agent-msg.streaming")`), 15000, 150));
+      await api(appPort, "POST", `${base}/features`, { features: ["approvals"] });
+
       // 命令面板入口
       check("命令「打开助手」已注册", await cdp.eval(`window.__bnApp ? true : false`) === true);
 

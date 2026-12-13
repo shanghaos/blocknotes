@@ -3,6 +3,7 @@
 // 断言首个增量在完整响应之前到达、事件序列、工具调用、取消（客户端断开后夹具上游的
 // 连接被关闭）、非流式、未配置时的错误码、任何网关响应都不含 Key。
 // M4.4 起追加 llm 缝替换段（provides:["llm"] 的夹具服务）。
+// M7 起追加 R16（同名工具并行不串号）与 R17（审批预览与版本冲突不出卡）。
 // 用法：node smoke/smoke_llm.mjs
 
 import { spawn } from "node:child_process";
@@ -68,6 +69,7 @@ async function api(port, method, urlPath, body) {
 // closeEvents 记录每个请求连接关闭的时刻，供「客户端断开 → 上游连接被关闭」断言。
 function fixtureUpstream() {
   const connections = new Map(); // id -> { closed, finished }
+  const agentRequests = []; // agent 链路的每次模型请求（M7 R16/R17 断言用）
   let nextId = 0;
   const server = http.createServer((req, res) => {
     const id = ++nextId;
@@ -95,9 +97,11 @@ function fixtureUpstream() {
         const write = (frame) => res.write(`data: ${JSON.stringify(frame)}\n\n`);
         write({ choices: [{ delta: { role: "assistant" } }] });
         // R12 真实 agent 链路：按对话里 tool 消息数与输入标记（doc:/nb:）脚本化多步工具调用
-        if (parsed.tools?.length && /(?:doc|nb):[A-Za-z0-9-]+/.test(JSON.stringify(parsed.messages || []))) {
+        if (parsed.tools?.length && /(?:doc|nb|R1[67]):[A-Za-z0-9:-]*/.test(JSON.stringify(parsed.messages || []))) {
+          if (parsed.messages?.length) agentRequests.push({ at: Date.now(), messages: parsed.messages });
           const transcript = JSON.stringify(parsed.messages || []);
-          const toolCount = (parsed.messages || []).filter((m) => m.role === "tool").length;
+          const toolMessages = (parsed.messages || []).filter((m) => m.role === "tool");
+          const toolCount = toolMessages.length;
           const docId = (transcript.match(/doc:([A-Za-z0-9-]{8,40})/) || [])[1];
           const notebookId = (transcript.match(/nb:([A-Za-z0-9-]{8,40})/) || [])[1];
           const emitTool = (name, args) => {
@@ -109,6 +113,53 @@ function fixtureUpstream() {
             record.finished = true;
             res.end();
           };
+          // R16 串号守卫（M7 §3.3.1）：同一回复里两个同名 notes_read_doc，各自 id 与文档
+          if (transcript.includes("R16:")) {
+            if (toolCount === 0) {
+              const d1 = (transcript.match(/R16:d1:([A-Za-z0-9-]{8,40})/) || [])[1];
+              const d2 = (transcript.match(/ d2:([A-Za-z0-9-]{8,40})/) || [])[1];
+              const emitTwo = (pairs) => {
+                pairs.forEach(([callId, name, args], index) => {
+                  const argsText = JSON.stringify(args);
+                  const half = Math.ceil(argsText.length / 2);
+                  write({ choices: [{ delta: { tool_calls: [{ index, id: callId, function: { name, arguments: argsText.slice(0, half) } }] } }] });
+                  write({ choices: [{ delta: { tool_calls: [{ index, function: { arguments: argsText.slice(half) } }] } }] });
+                });
+                write({ choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+                record.finished = true;
+                res.end();
+              };
+              emitTwo([["call_p1", "notes_read_doc", { docId: d1 }], ["call_p2", "notes_read_doc", { docId: d2 }]]);
+              return;
+            }
+            // 收尾：把两条结果的标题报回来（脚本据记录的请求断言对应关系）
+            const titles = toolMessages.map((m) => { try { return JSON.parse(m.content || "{}").title || "?"; } catch { return "?"; } });
+            write({ choices: [{ delta: { content: "R16 done " + titles.join("|") } }] });
+            write({ choices: [{ delta: {}, finish_reason: "stop" }] });
+            write({ usage: { prompt_tokens: 21, completion_tokens: 8 } });
+            res.write("data: [DONE]\n\n");
+            record.finished = true;
+            res.end();
+            return;
+          }
+          // R17 预览与版本门（M7 §3.3.3）：ask 出卡带前后对比；stale 版本不出卡直回冲突
+          if (transcript.includes("R17:")) {
+            if (toolCount === 0) {
+              const target = (transcript.match(/R17:doc:([A-Za-z0-9-]{8,40})/) || [])[1];
+              const blockId = (transcript.match(/blk:([A-Za-z0-9-]{8,40})/) || [])[1];
+              const version = Number((transcript.match(/ver:(\d+)/) || [])[1] || 1);
+              emitTool("notes_update_block", { docId: target, blockId, expectedVersion: version, patch: { content: "R17 改后的正文。" } });
+              return;
+            }
+            const conflict = toolMessages.some((m) => (m.content || "").includes("VERSION_CONFLICT"));
+            write({ choices: [{ delta: { content: conflict ? "R17 stale 收到 VERSION_CONFLICT" : "R17 done" } }] });
+            write({ choices: [{ delta: {}, finish_reason: "stop" }] });
+            write({ usage: { prompt_tokens: 21, completion_tokens: 8 } });
+            res.write("data: [DONE]\n\n");
+            record.finished = true;
+            res.end();
+            return;
+          }
           if (toolCount === 0 && docId) { emitTool("notes_read_doc", { docId }); return; }
           // ask 标记的轮次（第二轮）：恰在第 3 条 tool 消息前出写工具一次，随后收尾
           const wantsCreate = notebookId && (transcript.includes("ask:") ? toolCount === 2 : toolCount === 1);
@@ -179,7 +230,7 @@ function fixtureUpstream() {
       void auth;
     });
   });
-  return { server, connections };
+  return { server, connections, agentRequests };
 }
 
 // ---------- 主流程 ----------
@@ -520,6 +571,133 @@ server.listen(port, "127.0.0.1");
     const resolved = await waitFor(() => r12Events.some((e) => e.type === "approval.resolved"), 10000, 200);
     const turn2Done = await waitFor(() => (r12Events.filter((e) => e.type === "turn.completed").length >= 2), 30000, 200);
     check("批准后执行并完成（resolved + 第二轮 completed）", resolved && turn2Done);
+
+    // ---------- R16 串号（M7 §3.3.1）：同名工具并行，call id 全程一致 ----------
+    console.log("[R16] 同名工具并行不串号");
+    rr = await api(appPort, "POST", "/api/docs-import", { notebookId, title: "R16 甲文档", markdown: "甲的正文。" });
+    const r16d1 = rr.data?.doc?.id || rr.data?.id;
+    rr = await api(appPort, "POST", "/api/docs-import", { notebookId, title: "R16 乙文档", markdown: "乙的正文。" });
+    const r16d2 = rr.data?.doc?.id || rr.data?.id;
+    check("R16 两篇文档就绪", Boolean(r16d1) && Boolean(r16d2), JSON.stringify({ r16d1, r16d2 }));
+    const r16Events = [];
+    const r16Controller = new AbortController();
+    rr = await api(appPort, "POST", `${agentBase}/agent/sessions`, { title: "R16" });
+    const r16Session = rr.data?.id;
+    fetch(`http://127.0.0.1:${appPort}${agentBase}/agent/sessions/${r16Session}/events`, {
+      signal: r16Controller.signal, headers: { accept: "text/event-stream" },
+    }).then(async (res) => {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let at;
+        while ((at = buffer.indexOf("\n\n")) >= 0) {
+          const frame = buffer.slice(0, at);
+          buffer = buffer.slice(at + 2);
+          const dataLine = frame.split("\n").find((l) => l.startsWith("data: "));
+          if (dataLine) r16Events.push(JSON.parse(dataLine.slice(6)));
+        }
+      }
+    }).catch(() => {});
+    await waitFor(() => r16Events.length >= 1, 5000, 50);
+    rr = await api(appPort, "POST", `${agentBase}/agent/sessions/${r16Session}/turns`, {
+      input: `R16:d1:${r16d1} d2:${r16d2} 并行读这两篇`, permissionMode: "acceptEdits",
+    });
+    check("R16 发一轮", rr.status === 202);
+    check("R16 轮次完成", await waitFor(() => r16Events.some((e) => e.type === "turn.completed" && e.finishReason === "stop"), 30000, 200));
+    const r16Starts = r16Events.filter((e) => e.type === "tool.started").map((e) => e.callId);
+    const r16Messages = ((await api(appPort, "GET", `${agentBase}/agent/sessions/${r16Session}`)).data?.messages || [])
+      .filter((m) => m.role === "tool");
+    check("R16 两条工具消息各挂各的调用 id", r16Starts.includes("call_p1") && r16Starts.includes("call_p2")
+      && [...r16Messages.map((m) => m.toolCallId)].sort().join() === "call_p1,call_p2"
+      && r16Messages.every((m) => Boolean(m.summary)), JSON.stringify({ starts: r16Starts, ids: r16Messages.map((m) => m.toolCallId) }));
+    // 下一次模型请求带两条结果，且 call_id ↔ 文档一一对应
+    const r16Request = [...openaiUpstream.agentRequests].reverse().find((req) =>
+      (req.messages || []).some((m) => m.role === "user" && (typeof m.content === "string" ? m.content : "").includes("R16:")));
+    const r16Tools = (r16Request?.messages || []).filter((m) => m.role === "tool");
+    const titleOf = (callId) => {
+      const raw = r16Tools.find((m) => m.tool_call_id === callId)?.content || "";
+      try { const parsed = JSON.parse(raw); return parsed.title || "?"; } catch { return "?"; }
+    };
+    check("R16 下一次请求带两条结果且一一对应", r16Tools.length === 2
+      && titleOf("call_p1") === "R16 甲文档" && titleOf("call_p2") === "R16 乙文档",
+      JSON.stringify(r16Tools.map((m) => [m.tool_call_id, titleOf(m.tool_call_id)])));
+    r16Controller.abort();
+
+    // ---------- R17 预览与版本门（M7 §3.3.3）：ask 出卡带前后对比；stale 不出卡 ----------
+    console.log("[R17] 改动预览与版本冲突不出卡");
+    rr = await api(appPort, "POST", "/api/docs-import", { notebookId, title: "R17 文档", markdown: "R17 原文。" });
+    const r17Doc = rr.data?.doc?.id || rr.data?.id;
+    const r17DocData = (await api(appPort, "GET", `/api/docs/${r17Doc}`)).data;
+    const r17BlockId = r17DocData?.blocks?.[0]?.id;
+    const r17Version = r17DocData?.version;
+    check("R17 文档与块就绪", Boolean(r17Doc) && Boolean(r17BlockId) && Number.isFinite(r17Version), JSON.stringify({ r17Doc, r17BlockId, r17Version }));
+    const mkR17 = async (title, marker, version) => {
+      const events = [];
+      const controller = new AbortController();
+      const created = await api(appPort, "POST", `${agentBase}/agent/sessions`, { title });
+      const sessionId = created.data?.id;
+      fetch(`http://127.0.0.1:${appPort}${agentBase}/agent/sessions/${sessionId}/events`, {
+        signal: controller.signal, headers: { accept: "text/event-stream" },
+      }).then(async (res) => {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let at;
+          while ((at = buffer.indexOf("\n\n")) >= 0) {
+            const frame = buffer.slice(0, at);
+            buffer = buffer.slice(at + 2);
+            const dataLine = frame.split("\n").find((l) => l.startsWith("data: "));
+            if (dataLine) events.push(JSON.parse(dataLine.slice(6)));
+          }
+        }
+      }).catch(() => {});
+      await waitFor(() => events.length >= 1, 5000, 50);
+      await api(appPort, "POST", `${agentBase}/agent/sessions/${sessionId}/turns`, {
+        input: `R17:doc:${r17Doc} blk:${r17BlockId} ver:${version} ${marker}`, permissionMode: "ask",
+      });
+      return { events, controller, sessionId };
+    };
+    // a) 版本相符：出卡，preview.changes[0] 的 before/after 与文档内容相符；批准后落盘
+    const r17a = await mkR17("R17a", "预览", r17Version);
+    const r17Approval = await (async () => {
+      const deadline = Date.now() + 20000;
+      while (Date.now() < deadline) {
+        const found = r17a.events.find((e) => e.type === "approval.required");
+        if (found) return found;
+        await sleep(200);
+      }
+      return null;
+    })();
+    const r17Change = r17Approval?.preview?.changes?.[0];
+    check("R17a ask 出卡且 preview.before/after 与文档相符", Boolean(r17Approval)
+      && r17Change?.op === "update" && (r17Change?.before || "").includes("R17 原文")
+      && (r17Change?.after || "").includes("R17 改后的正文")
+      && r17Approval?.preview?.docVersion === r17Version, JSON.stringify(r17Approval?.preview));
+    await api(appPort, "POST", `${agentBase}/agent/approvals/${r17Approval.approvalId}`, { decision: "allow" });
+    check("R17a 批准后落盘", await waitFor(async () => {
+      const doc = (await api(appPort, "GET", `/api/docs/${r17Doc}`)).data;
+      return (doc?.blocks?.[0]?.content || "").includes("R17 改后的正文");
+    }, 20000, 200));
+    check("R17a 完成", await waitFor(() => r17a.events.some((e) => e.type === "turn.completed" && e.finishReason === "stop"), 30000, 200));
+    r17a.controller.abort();
+    // b) 版本过期：不出卡，模型侧收到 VERSION_CONFLICT，轮次照常收尾
+    const r17b = await mkR17("R17b", "预览", 999999);
+    await waitFor(() => r17b.events.some((e) => e.type === "turn.completed"), 30000, 200);
+    check("R17b 版本过期不出卡", !r17b.events.some((e) => e.type === "approval.required"), JSON.stringify(r17b.events.map((e) => e.type)));
+    const r17bRequest = [...openaiUpstream.agentRequests].reverse().find((req) =>
+      (req.messages || []).some((m) => m.role === "user" && (typeof m.content === "string" ? m.content : "").includes("999999")));
+    check("R17b 模型收到 VERSION_CONFLICT", (r17bRequest?.messages || []).filter((m) => m.role === "tool")
+      .some((m) => (m.content || "").includes("VERSION_CONFLICT")), JSON.stringify((r17bRequest?.messages || []).filter((m) => m.role === "tool").map((m) => (m.content || "").slice(0, 120))));
+    check("R17b 完成（模型改走收尾）", r17b.events.some((e) => e.type === "turn.completed" && e.finishReason === "stop"));
+    r17b.controller.abort();
     r12Controller.abort();
   }
 } finally {
