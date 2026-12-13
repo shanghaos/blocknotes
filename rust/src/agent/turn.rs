@@ -401,7 +401,9 @@ pub async fn run_turn(
                 // 记忆工具的目标文档是记忆笔记（M7 §3.5.1）
                 if !read_only {
                     let snapshot_doc = if call.name == "remember" || call.name == "forget" {
-                        ctx.space_config.lock().await.memory_doc_id.clone()
+                        // 下架后拒绝执行（execute_one 顶部短路），也不建快照
+                        let cfg = ctx.space_config.lock().await;
+                        if super::memory::tools_enabled(&cfg) { cfg.memory_doc_id.clone() } else { None }
                     } else {
                         call.arguments.get("docId").and_then(Value::as_str).filter(|d| !d.is_empty()).map(str::to_string)
                     };
@@ -492,6 +494,22 @@ async fn execute_one(
     let external = name.contains("__");
     let read_only = if external { catalog_read_only(catalog, name) } else { tools::tool_is_read_only(name) };
     let doc_id = args.get("docId").and_then(Value::as_str).unwrap_or("").to_string();
+
+    // —— 记忆工具下架（M7 §3.5.1）：开关关闭即拒绝执行（不出钩子/审批卡），笔记保留 ——
+    if name == "remember" || name == "forget" {
+        let enabled = {
+            let cfg = ctx.space_config.lock().await;
+            super::memory::tools_enabled(&cfg)
+        };
+        if !enabled {
+            return ToolOutcome {
+                ok: false,
+                content: serde_json::to_string(&json!({ "ok": false, "error": { "code": "DISABLED", "message": "记忆功能已关闭，remember / forget 不可用" } })).unwrap_or_default(),
+                summary: "记忆功能已关闭".to_string(),
+                docs: vec![], block_ids: vec![], decided_by: "mode",
+            };
+        }
+    }
 
     // —— 决断钩子（只读工具也不例外：只读同样可能把内容带去外部服务，§3.6）——
     let hook = {
