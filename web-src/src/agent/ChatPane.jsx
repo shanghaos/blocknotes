@@ -342,7 +342,9 @@ export function ChatPane({ app, docId }) {
     let used = 0;
     for (const result of results) {
       if (!result?.text) continue;
-      const budget = Math.min(CONTEXT_BUDGET - used, 4000);
+      // 预算按贡献者声明的 budgetChars 分配（M7 §3.4.3；注册表已钳在 200–24000），
+      // 未声明的沿用 4000
+      const budget = Math.min(CONTEXT_BUDGET - used, entry.budgetChars || 4000);
       if (budget <= 0) break;
       const text = String(result.text).slice(0, budget);
       used += text.length;
