@@ -3,7 +3,7 @@
 //! `mcp::invoke`。本地工具 `open_doc`（跳转）与 `ask_user`（提问卡）由循环特殊处理。
 //! 输出治理：单条结果上限 50 KB / 2000 行，头截断并提示用更具体的参数再读。
 
-use super::{random_id, TOOL_OUTPUT_MAX_BYTES, TOOL_OUTPUT_MAX_LINES};
+use super::{TOOL_OUTPUT_MAX_BYTES, TOOL_OUTPUT_MAX_LINES};
 use crate::error::AppError;
 use serde_json::{json, Value};
 
@@ -88,8 +88,7 @@ pub fn parse_ask_user(args: &Value) -> Option<AskUserInput> {
     Some(AskUserInput { question, options })
 }
 
-/// 新的 callId（事件里用）。
-pub fn new_call_id() -> String { random_id("c") }
+/// 新的 callId 已废弃（M7 §3.3.1）：call id 由模型调用全程携带，事件与工具消息都用它。
 
 #[cfg(test)]
 mod tests {

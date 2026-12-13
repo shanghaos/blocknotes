@@ -27,11 +27,19 @@ pub struct TurnContext {
     pub external: Arc<super::mcp_client::Registry>,
 }
 
+/// 模型的一次工具调用（M7 §3.3.1）：id 从模型回复全程带到工具消息，
+/// 不再按工具名回查——同名工具并行时两条结果各挂各的 id，不再串号。
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
+}
+
 /// 一轮的模型回复（网关归一后的形态）。
 struct ModelReply {
     text: String,
     thinking: String,
-    tool_calls: Vec<Value>, // { id, name, arguments: Value }
+    tool_calls: Vec<ToolCall>,
     input_tokens: u64,
     output_tokens: u64,
     finish_reason: String,
@@ -116,7 +124,7 @@ async fn call_model(
     }
     for (_, (id, name, arguments)) in pending_calls {
         let arguments = if arguments.trim().is_empty() { json!({}) } else { serde_json::from_str(&arguments).unwrap_or(json!({})) };
-        reply.tool_calls.push(json!({ "id": id, "name": name, "arguments": arguments }));
+        reply.tool_calls.push(ToolCall { id, name, arguments });
     }
     Ok(reply)
 }
@@ -293,7 +301,10 @@ pub async fn run_turn(
             let message = json!({
                 "id": random_id("m"), "role": "assistant",
                 "text": reply.text, "thinking": reply.thinking,
-                "toolCalls": reply.tool_calls, "finishReason": reply.finish_reason, "at": now_millis(),
+                "toolCalls": reply.tool_calls.iter().map(|call| json!({
+                    "id": call.id, "name": call.name, "arguments": call.arguments,
+                })).collect::<Vec<_>>(),
+                "finishReason": reply.finish_reason, "at": now_millis(),
             });
             session.messages.push(message.clone());
             session.emit(json!({ "type": "message.completed", "message": message }));
@@ -313,35 +324,29 @@ pub async fn run_turn(
         }
 
         // —— 工具执行（只读并行、写串行；§3.8）——
-        let is_read_of = |call: &Value| {
-            let name = call["name"].as_str().unwrap_or("");
-            if name.contains("__") { catalog_read_only(&catalog, name) } else { tools::tool_is_read_only(name) }
+        let is_read_of = |call: &ToolCall| {
+            if call.name.contains("__") { catalog_read_only(&catalog, &call.name) } else { tools::tool_is_read_only(&call.name) }
         };
-        let all_read_only = reply.tool_calls.iter().all(|call| is_read_of(call));
+        let all_read_only = reply.tool_calls.iter().all(is_read_of);
         if all_read_only {
-            let reads: Vec<(String, Value)> = reply.tool_calls.iter()
-                .map(|call| (call["name"].as_str().unwrap_or("").to_string(), call["arguments"].clone())).collect();
-            let outcomes = futures::future::join_all(reads.iter().map(|(name, args)| {
+            let outcomes = futures::future::join_all(reply.tool_calls.iter().map(|call| {
                 let ctx = ctx.clone();
                 let session_arc = session_arc.clone();
                 let cancel = cancel.clone();
                 let turn_id = turn_id.clone();
                 let catalog = catalog.clone();
-                let name = name.clone();
-                async move { execute_one(&ctx, &session_arc, &turn_id, &cancel, &catalog, mode, &name, args).await }
+                async move { execute_one(&ctx, &session_arc, &turn_id, &cancel, &catalog, mode, call).await }
             })).await;
-            for ((name, args), outcome) in reads.iter().zip(outcomes) {
-                record_tool_result(ctx.clone(), session_arc.clone(), &reply.tool_calls, name, args, outcome).await;
+            for (call, outcome) in reply.tool_calls.iter().zip(outcomes) {
+                record_tool_result(ctx.clone(), session_arc.clone(), &catalog, call, outcome).await;
             }
         } else {
             for call in &reply.tool_calls {
                 if cancel.is_cancelled() { finish_reason = "cancelled".to_string(); break; }
-                let name = call["name"].as_str().unwrap_or("").to_string();
-                let args = call["arguments"].clone();
                 let read_only = is_read_of(call);
                 // 一轮里首次改写某篇文档之前先建「Agent 修改前」快照（§3.8）
                 if !read_only {
-                    if let Some(doc_id) = args.get("docId").and_then(Value::as_str).filter(|d| !d.is_empty()) {
+                    if let Some(doc_id) = call.arguments.get("docId").and_then(Value::as_str).filter(|d| !d.is_empty()) {
                         if snapshot_done_docs.insert(doc_id.to_string()) {
                             let _ = reqwest::Client::new()
                                 .post(format!("{}/api/docs/{}/history", ctx.config.kernel_base(), doc_id))
@@ -351,9 +356,9 @@ pub async fn run_turn(
                         }
                     }
                 }
-                let outcome = execute_one(&ctx, &session_arc, &turn_id, &cancel, &catalog, mode, &name, &args).await;
+                let outcome = execute_one(&ctx, &session_arc, &turn_id, &cancel, &catalog, mode, call).await;
                 for doc in &outcome.docs { changed_docs.insert(doc.clone()); }
-                record_tool_result(ctx.clone(), session_arc.clone(), &reply.tool_calls, &name, &args, outcome).await;
+                record_tool_result(ctx.clone(), session_arc.clone(), &catalog, call, outcome).await;
             }
         }
     }
@@ -395,6 +400,7 @@ pub async fn run_turn(
 }
 
 /// 执行单个工具：钩子 → 模式门 → 审批 → 执行（§3.7 决断顺序）。
+/// 事件的 callId 用模型的调用 id（M7 §3.3.1），不再新生成。
 async fn execute_one(
     ctx: &Arc<TurnContext>,
     session_arc: &Arc<AsyncMutex<Session>>,
@@ -402,12 +408,13 @@ async fn execute_one(
     _cancel: &Arc<CancelToken>,
     catalog: &[Value],
     mode: Mode,
-    name: &str,
-    args: &Value,
+    call: &ToolCall,
 ) -> ToolOutcome {
+    let name: &str = &call.name;
+    let args: &Value = &call.arguments;
+    let call_id: &str = &call.id;
     let external = name.contains("__");
     let read_only = if external { catalog_read_only(catalog, name) } else { tools::tool_is_read_only(name) };
-    let call_id = tools::new_call_id();
     let doc_id = args.get("docId").and_then(Value::as_str).unwrap_or("").to_string();
 
     // —— 决断钩子（只读工具也不例外：只读同样可能把内容带去外部服务，§3.6）——
@@ -563,32 +570,36 @@ async fn execute_one(
     outcome
 }
 
+/// 工具消息的构造（M7 §3.3.1 抽成纯函数供单测）：toolCallId 是模型的调用 id，
+/// 同名并行调用各得各的，不再按名字回查。
+fn tool_message(call: &ToolCall, outcome: &ToolOutcome) -> Value {
+    json!({
+        "id": random_id("m"), "role": "tool", "toolCallId": call.id, "name": call.name,
+        "ok": outcome.ok, "content": outcome.content, "at": now_millis(),
+    })
+}
+
 /// tool.started / tool.finished 事件 + 结果作为 role:"tool" 消息落会话。
+/// readOnly 与执行判定同源：聚合工具取目录里的 readOnlyHint（M7 §3.3.1）。
 async fn record_tool_result(
     ctx: Arc<TurnContext>,
     session_arc: Arc<AsyncMutex<Session>>,
-    calls: &[Value],
-    name: &str,
-    args: &Value,
+    catalog: &[Value],
+    call: &ToolCall,
     outcome: ToolOutcome,
 ) {
-    let call_id = calls.iter().find(|call| call["name"] == json!(name))
-        .and_then(|call| call["id"].as_str()).unwrap_or("").to_string();
-    let read_only = tools::tool_is_read_only(name) && !name.contains("__");
+    let read_only = if call.name.contains("__") { catalog_read_only(catalog, &call.name) } else { tools::tool_is_read_only(&call.name) };
     let mut session = session_arc.lock().await;
     session.emit(json!({
-        "type": "tool.started", "callId": call_id, "name": name,
-        "source": tools::tool_source(name), "input": args,
+        "type": "tool.started", "callId": call.id, "name": call.name,
+        "source": tools::tool_source(&call.name), "input": call.arguments,
         "readOnly": read_only, "decidedBy": outcome.decided_by,
     }));
     session.emit(json!({
-        "type": "tool.finished", "callId": call_id, "ok": outcome.ok,
+        "type": "tool.finished", "callId": call.id, "ok": outcome.ok,
         "summary": outcome.summary, "docs": outcome.docs,
     }));
-    let message = json!({
-        "id": random_id("m"), "role": "tool", "toolCallId": call_id, "name": name,
-        "ok": outcome.ok, "content": outcome.content, "at": now_millis(),
-    });
+    let message = tool_message(call, &outcome);
     session.messages.push(message.clone());
     session.emit(json!({ "type": "message.completed", "message": message }));
     let _ = ctx.sessions.persist_session(&session);
@@ -652,4 +663,29 @@ async fn maybe_compact(ctx: &Arc<TurnContext>, session_arc: &Arc<AsyncMutex<Sess
     rebuilt.extend(session.messages[next.min(session.messages.len())..].iter().cloned());
     session.messages = rebuilt;
     let _ = ctx.sessions.persist_session(&session);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_messages_keep_distinct_call_ids_for_same_name() {
+        // M7 §3.3.1：同名工具并行时两条工具消息各挂各的模型调用 id（不再按名字回查串号）
+        let call = |id: &str| ToolCall {
+            id: id.to_string(),
+            name: "notes_read_doc".to_string(),
+            arguments: json!({ "docId": "d1" }),
+        };
+        let outcome = ToolOutcome {
+            ok: true, content: "…".to_string(), summary: "已读《夹具》".to_string(),
+            docs: vec![], decided_by: "mode",
+        };
+        let first = tool_message(&call("call-a"), &outcome);
+        let second = tool_message(&call("call-b"), &outcome);
+        assert_eq!(first["role"], json!("tool"));
+        assert_eq!(first["toolCallId"], json!("call-a"));
+        assert_eq!(second["toolCallId"], json!("call-b"));
+        assert_ne!(first["toolCallId"], second["toolCallId"]);
+    }
 }
