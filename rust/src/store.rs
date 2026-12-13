@@ -557,6 +557,16 @@ impl NotesStore {
         Ok(json!({ "id": file["id"], "title": file["title"], "version": file["version"], "updatedAt": file["updated"], "result": result }))
     }
 
+    /// 干跑（M7 §3.3.3）：在内存副本上应用变更并返回整篇文档；不写盘、不快照、不递增版本。
+    /// 与 mutate_doc 同一读取路径，只省掉收尾——审批卡据此渲染改动前后对比。
+    pub fn dry_run_doc<F>(&self, id: &str, mutator: F) -> Result<Value, AppError>
+    where F: FnOnce(&mut Value) -> Result<Value, AppError> {
+        assert_id(id, "文档 id")?;
+        let mut file = self.get_doc(id)?;
+        mutator(&mut file)?;
+        Ok(file)
+    }
+
     pub fn put_doc_tree(&self, id: &str, expected_version: Option<i64>, blocks: &Value) -> Result<Value, AppError> {
         self.mutate_doc(id, expected_version, |file| {
             file["blocks"] = Value::Array(sanitize_blocks(blocks, 0));
@@ -666,86 +676,19 @@ impl NotesStore {
     }
 
     pub fn insert_doc_blocks(&self, id: &str, expected_version: Option<i64>, body: &Value) -> Result<Value, AppError> {
-        self.mutate_doc(id, expected_version, |file| {
-            let items = sanitize_blocks(body.get("blocks").unwrap_or(&Value::Null), 0);
-            let parent_id = body.get("parentId").and_then(Value::as_str).filter(|v| !v.is_empty());
-            let index = body.get("index").and_then(Value::as_u64).map(|v| v as usize);
-            let blocks = file.get_mut("blocks").and_then(Value::as_array_mut).unwrap();
-            let at = insert_blocks(blocks, parent_id, index, items.clone())?;
-            Ok(json!({ "inserted": items.iter().filter_map(|block| block["id"].as_str()).collect::<Vec<_>>(), "index": at }))
-        })
+        self.mutate_doc(id, expected_version, |file| apply_insert_blocks(file, body))
     }
 
     pub fn patch_doc_block(&self, id: &str, expected_version: Option<i64>, block_id: &str, patch: &Value) -> Result<Value, AppError> {
-        self.mutate_doc(id, expected_version, |file| {
-            let blocks = file.get_mut("blocks").and_then(Value::as_array_mut).unwrap();
-            let path = find_block(blocks, block_id).ok_or_else(|| AppError::not_found(format!("块不存在：{block_id}")))?;
-            let block = get_block(blocks, &path).unwrap();
-            let block_type = block["type"].as_str().unwrap_or("paragraph").to_string();
-            let subtype = block["subtype"].as_str().unwrap_or("").to_string();
-            let content = block["content"].as_str().unwrap_or("").to_string();
-            let attrs = block.get("attrs").cloned().unwrap_or(json!({}));
-            let created = block["created"].as_str().unwrap_or("").to_string();
-            let updated = block["updated"].as_str().unwrap_or("").to_string();
-            let children = block.get("children").cloned().unwrap_or(json!([]));
-            let mut data = block.get("data").cloned().unwrap_or(Value::Null);
-            let mut next_subtype = subtype.clone();
-            let mut next_content = content.clone();
-            if let Some(value) = patch.get("subtype").and_then(Value::as_str) {
-                if (block_type == "heading" && regex(r"^h[1-6]$").is_match(value)) || (matches!(block_type.as_str(), "list" | "list_item") && ["u", "o", "t"].contains(&value)) {
-                    next_subtype = value.to_string();
-                }
-            }
-            if let Some(value) = patch.get("content").and_then(Value::as_str) { next_content = truncate_chars(value, 200_000); }
-            if let Some(patch_data) = patch.get("data").filter(|v| v.is_object()) {
-                let base = data.as_object().cloned().unwrap_or_default();
-                let mut merged = base;
-                for (key, value) in patch_data.as_object().unwrap() { merged.insert(key.clone(), value.clone()); }
-                data = Value::Object(merged);
-            }
-            let mut next_attrs = attrs.as_object().cloned().unwrap_or_default();
-            if let Some(patch_attrs) = patch.get("attrs").and_then(Value::as_object) {
-                for (key, value) in patch_attrs {
-                    if value.is_null() { next_attrs.remove(key); }
-                    else if let Some(text) = value.as_str() { next_attrs.insert(key.clone(), json!(text)); }
-                    else if let Some(number) = value.as_f64() { next_attrs.insert(key.clone(), json!(number.to_string())); }
-                }
-            }
-            let mut rebuilt = create_block(&block_type, &json!({ "id": block_id, "subtype": next_subtype, "content": next_content, "data": data, "attrs": next_attrs, "created": created, "updated": updated, "children": children }));
-            rebuilt["updated"] = json!(stamp());
-            *get_block_mut(blocks, &path).unwrap() = rebuilt;
-            Ok(json!({ "updated": block_id }))
-        })
+        self.mutate_doc(id, expected_version, |file| apply_patch_block(file, block_id, patch))
     }
 
     pub fn delete_doc_blocks(&self, id: &str, expected_version: Option<i64>, ids: &Value) -> Result<Value, AppError> {
-        self.mutate_doc(id, expected_version, |file| {
-            let set: HashSet<String> = ids.as_array().map(|v| v.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-            let blocks = file.get_mut("blocks").and_then(Value::as_array_mut).unwrap();
-            let before = count_blocks(blocks);
-            remove_ids(blocks, &set);
-            Ok(json!({ "deleted": before - count_blocks(blocks) }))
-        })
+        self.mutate_doc(id, expected_version, |file| apply_delete_blocks(file, ids))
     }
 
     pub fn move_doc_block(&self, id: &str, expected_version: Option<i64>, body: &Value) -> Result<Value, AppError> {
-        self.mutate_doc(id, expected_version, |file| {
-            let block_id = body.get("blockId").and_then(Value::as_str).unwrap_or("");
-            let parent_id = body.get("parentId").and_then(Value::as_str).filter(|v| !v.is_empty());
-            let index = body.get("index").and_then(Value::as_u64).map(|v| v as usize);
-            let blocks = file.get_mut("blocks").and_then(Value::as_array_mut).unwrap();
-            if find_block(blocks, block_id).is_none() { return Err(AppError::not_found(format!("块不存在：{block_id}"))); }
-            if let Some(parent_id) = parent_id {
-                let path = find_block(blocks, parent_id).ok_or_else(|| AppError::not_found(format!("目标父块不存在：{parent_id}")))?;
-                for depth in 0..path.len() {
-                    let ancestor = get_block(blocks, &path[..=depth]).unwrap();
-                    if ancestor["id"].as_str() == Some(block_id) { return Err(AppError::invalid("不能把块移动到它自己的子树里")); }
-                }
-            }
-            let moved = remove_block(blocks, block_id).ok_or_else(|| AppError::not_found(format!("块不存在：{block_id}")))?;
-            let at = insert_blocks(blocks, parent_id, index, vec![moved.clone()])?;
-            Ok(json!({ "moved": block_id, "index": at }))
-        })
+        self.mutate_doc(id, expected_version, |file| apply_move_block(file, body))
     }
 
     pub fn update_doc_meta(&self, id: &str, patch: &Value) -> Result<Value, AppError> {
@@ -1866,6 +1809,85 @@ fn replace_at_path(blocks: &mut Vec<Value>, path: &[usize], items: Vec<Value>) -
     Ok(())
 }
 
+// ---------- 块写操作的纯函数（M7 §3.3.3） ----------
+// 从 mutate_doc 闭包里抽出：真实写入与审批前的干跑（dry_run_doc）共用同一段变更函数，
+// 保证「批准前看到的」与「批准后写入的」一致。行为与抽出前逐字段相同。
+
+fn apply_insert_blocks(file: &mut Value, body: &Value) -> Result<Value, AppError> {
+    let items = sanitize_blocks(body.get("blocks").unwrap_or(&Value::Null), 0);
+    let parent_id = body.get("parentId").and_then(Value::as_str).filter(|v| !v.is_empty());
+    let index = body.get("index").and_then(Value::as_u64).map(|v| v as usize);
+    let blocks = file.get_mut("blocks").and_then(Value::as_array_mut).unwrap();
+    let at = insert_blocks(blocks, parent_id, index, items.clone())?;
+    Ok(json!({ "inserted": items.iter().filter_map(|block| block["id"].as_str()).collect::<Vec<_>>(), "index": at }))
+}
+
+fn apply_patch_block(file: &mut Value, block_id: &str, patch: &Value) -> Result<Value, AppError> {
+    let blocks = file.get_mut("blocks").and_then(Value::as_array_mut).unwrap();
+    let path = find_block(blocks, block_id).ok_or_else(|| AppError::not_found(format!("块不存在：{block_id}")))?;
+    let block = get_block(blocks, &path).unwrap();
+    let block_type = block["type"].as_str().unwrap_or("paragraph").to_string();
+    let subtype = block["subtype"].as_str().unwrap_or("").to_string();
+    let content = block["content"].as_str().unwrap_or("").to_string();
+    let attrs = block.get("attrs").cloned().unwrap_or(json!({}));
+    let created = block["created"].as_str().unwrap_or("").to_string();
+    let updated = block["updated"].as_str().unwrap_or("").to_string();
+    let children = block.get("children").cloned().unwrap_or(json!([]));
+    let mut data = block.get("data").cloned().unwrap_or(Value::Null);
+    let mut next_subtype = subtype.clone();
+    let mut next_content = content.clone();
+    if let Some(value) = patch.get("subtype").and_then(Value::as_str) {
+        if (block_type == "heading" && regex(r"^h[1-6]$").is_match(value)) || (matches!(block_type.as_str(), "list" | "list_item") && ["u", "o", "t"].contains(&value)) {
+            next_subtype = value.to_string();
+        }
+    }
+    if let Some(value) = patch.get("content").and_then(Value::as_str) { next_content = truncate_chars(value, 200_000); }
+    if let Some(patch_data) = patch.get("data").filter(|v| v.is_object()) {
+        let base = data.as_object().cloned().unwrap_or_default();
+        let mut merged = base;
+        for (key, value) in patch_data.as_object().unwrap() { merged.insert(key.clone(), value.clone()); }
+        data = Value::Object(merged);
+    }
+    let mut next_attrs = attrs.as_object().cloned().unwrap_or_default();
+    if let Some(patch_attrs) = patch.get("attrs").and_then(Value::as_object) {
+        for (key, value) in patch_attrs {
+            if value.is_null() { next_attrs.remove(key); }
+            else if let Some(text) = value.as_str() { next_attrs.insert(key.clone(), json!(text)); }
+            else if let Some(number) = value.as_f64() { next_attrs.insert(key.clone(), json!(number.to_string())); }
+        }
+    }
+    let mut rebuilt = create_block(&block_type, &json!({ "id": block_id, "subtype": next_subtype, "content": next_content, "data": data, "attrs": next_attrs, "created": created, "updated": updated, "children": children }));
+    rebuilt["updated"] = json!(stamp());
+    *get_block_mut(blocks, &path).unwrap() = rebuilt;
+    Ok(json!({ "updated": block_id }))
+}
+
+fn apply_delete_blocks(file: &mut Value, ids: &Value) -> Result<Value, AppError> {
+    let set: HashSet<String> = ids.as_array().map(|v| v.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+    let blocks = file.get_mut("blocks").and_then(Value::as_array_mut).unwrap();
+    let before = count_blocks(blocks);
+    remove_ids(blocks, &set);
+    Ok(json!({ "deleted": before - count_blocks(blocks) }))
+}
+
+fn apply_move_block(file: &mut Value, body: &Value) -> Result<Value, AppError> {
+    let block_id = body.get("blockId").and_then(Value::as_str).unwrap_or("");
+    let parent_id = body.get("parentId").and_then(Value::as_str).filter(|v| !v.is_empty());
+    let index = body.get("index").and_then(Value::as_u64).map(|v| v as usize);
+    let blocks = file.get_mut("blocks").and_then(Value::as_array_mut).unwrap();
+    if find_block(blocks, block_id).is_none() { return Err(AppError::not_found(format!("块不存在：{block_id}"))); }
+    if let Some(parent_id) = parent_id {
+        let path = find_block(blocks, parent_id).ok_or_else(|| AppError::not_found(format!("目标父块不存在：{parent_id}")))?;
+        for depth in 0..path.len() {
+            let ancestor = get_block(blocks, &path[..=depth]).unwrap();
+            if ancestor["id"].as_str() == Some(block_id) { return Err(AppError::invalid("不能把块移动到它自己的子树里")); }
+        }
+    }
+    let moved = remove_block(blocks, block_id).ok_or_else(|| AppError::not_found(format!("块不存在：{block_id}")))?;
+    let at = insert_blocks(blocks, parent_id, index, vec![moved.clone()])?;
+    Ok(json!({ "moved": block_id, "index": at }))
+}
+
 #[cfg(test)]
 mod cache_tests {
     use super::*;
@@ -1917,6 +1939,46 @@ mod cache_tests {
         let legacy = store.read_doc_file("20260101000000-cc0001").unwrap();
         assert_eq!(legacy["title"], json!("旧格式"));
         assert_eq!(store.list_docs(None).unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&store.data_dir);
+    }
+}
+
+#[cfg(test)]
+mod dry_run_tests {
+    use super::*;
+
+    fn temp_store(tag: &str) -> NotesStore {
+        let dir = std::env::temp_dir().join(format!("bn-store-dry-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        NotesStore::new(&dir, false).unwrap()
+    }
+
+    #[test]
+    fn dry_run_applies_in_memory_without_touching_disk() {
+        // M7 §3.3.3：干跑返回改后的整篇文档，但文件、版本、历史快照都不动
+        let store = temp_store("apply");
+        let notebook = store.create_notebook(&json!({ "name": "干跑笔记本" })).unwrap();
+        let created = store.create_doc(&json!({
+            "notebookId": notebook["id"], "title": "干跑样例",
+            "blocks": [create_block("paragraph", &json!({ "content": "第一段" })), create_block("paragraph", &json!({ "content": "第二段" }))],
+        })).unwrap();
+        let id = created["id"].as_str().unwrap().to_string();
+        let version_before = created["version"].as_i64().unwrap();
+        let history_before = store.list_history(&id).unwrap().len();
+
+        let previewed = store.dry_run_doc(&id, |file| apply_patch_block(file, created["blocks"][0]["id"].as_str().unwrap(), &json!({ "content": "改后的第一段" }))).unwrap();
+        let patched = previewed["blocks"].as_array().unwrap();
+        assert_eq!(patched[0]["content"], json!("改后的第一段"), "干跑结果带改后的块");
+        assert_eq!(patched[1]["content"], json!("第二段"), "其余块不受影响");
+        assert_eq!(previewed["version"].as_i64(), Some(version_before), "版本不递增");
+
+        let after = store.get_doc(&id).unwrap();
+        assert_eq!(after["blocks"][0]["content"], json!("第一段"), "文档文件未被写");
+        assert_eq!(after["version"].as_i64(), Some(version_before), "落盘版本不变");
+        assert_eq!(store.list_history(&id).unwrap().len(), history_before, "历史目录没有新快照");
+
+        // 版本校验留给调用方（preview 先对版本再干跑）；这里只验证不存在文档按读取路径报错
+        assert!(store.dry_run_doc("20990101000000-zz9999", |_f| Ok(json!({}))).is_err());
         let _ = fs::remove_dir_all(&store.data_dir);
     }
 }
