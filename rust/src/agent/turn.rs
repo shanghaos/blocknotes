@@ -147,10 +147,20 @@ async fn complete_once(ctx: &TurnContext, model: &str, messages: &[Value]) -> Re
 }
 
 /// 把会话消息渲染成网关消息数组（OpenAI 归一形态；§3.8：每轮重渲染）。
-/// `context_once` 只在本轮第一次调用时给（面板贡献的上下文不重复计费）。
-fn render_model_messages(session: &Session, context_once: Option<&Value>) -> Vec<Value> {
+/// `turn_user_id` + `context`（M7 §3.4.2）：本轮的上下文消息插在本轮用户消息之前，
+/// 本轮每次模型调用都带（工具往返之后文档内容不再从提示里消失）；压缩把本轮用户
+/// 消息并进摘要时按 id 找不到位置，上下文随之丢弃。历史消息里遗留的 `context`
+/// 字段（旧版写进用户消息）读出来忽略。
+fn render_model_messages(session: &Session, turn_user_id: Option<&str>, context: Option<&Value>) -> Vec<Value> {
     let mut out = vec![prompt::system_message()];
     for message in &session.messages {
+        if let Some(user_id) = turn_user_id {
+            if message.get("id").and_then(Value::as_str) == Some(user_id) {
+                if let Some(context) = context {
+                    if let Some(context_message) = prompt::context_message(context) { out.push(context_message); }
+                }
+            }
+        }
         match message.get("role").and_then(Value::as_str).unwrap_or("") {
             "user" => out.push(json!({ "role": "user", "content": message["text"].as_str().unwrap_or("") })),
             "summary" => out.push(json!({ "role": "user", "content": format!("[历史摘要]\n{}", message["text"].as_str().unwrap_or("")) })),
@@ -169,9 +179,6 @@ fn render_model_messages(session: &Session, context_once: Option<&Value>) -> Vec
             "tool" => out.push(json!({ "role": "tool", "tool_call_id": message["toolCallId"], "content": message["content"].as_str().unwrap_or("") })),
             _ => {}
         }
-    }
-    if let Some(context) = context_once {
-        if let Some(message) = prompt::context_message(context) { out.push(message); }
     }
     out
 }
@@ -226,14 +233,16 @@ pub async fn run_turn(
     let turn_id = turn_id.to_string();
     let attachments: Vec<Value> = body.get("attachments").and_then(Value::as_array).cloned().unwrap_or_default();
 
-    // 用户消息落会话（附件名记入面板可见形态；上下文只在第一轮渲染时带上）
-    {
+    // 用户消息落会话（附件名记入面板可见形态）。上下文不再写进用户消息
+    // （M7 §3.4.2）：旧会话里遗留的 context 字段读出来忽略；会话文件随轮数
+    // 膨胀的主因（整份文档快照跟着会话走）就此去掉
+    let user_id = {
         let mut session = session_arc.lock().await;
         let mut user_message = json!({ "id": random_id("m"), "role": "user", "text": input, "at": now_millis() });
         if !attachments.is_empty() {
             user_message["attachments"] = json!(attachments.iter().map(|a| a.get("name").cloned().unwrap_or_default()).collect::<Vec<_>>());
         }
-        if !context.is_null() { user_message["context"] = context.clone(); }
+        let user_id = user_message["id"].as_str().unwrap_or_default().to_string();
         session.messages.push(user_message.clone());
         session.emit(json!({ "type": "message.completed", "message": user_message }));
         session.meta["status"] = json!("running");
@@ -244,7 +253,8 @@ pub async fn run_turn(
             session.running = None;
             return Err(error);
         }
-    }
+        user_id
+    };
 
     let mut catalog = {
         let mut spaces = ctx.spaces.lock().await;
@@ -257,21 +267,21 @@ pub async fn run_turn(
     let mut changed_docs: HashSet<String> = HashSet::new();
     let mut finish_reason = "stop".to_string();
     let mut turn_error = String::new();
-    let mut context_once: Option<&Value> = Some(&context);
     let mut continuations = 0usize;
 
     for _iteration in 0..MAX_TOOL_ITERATIONS {
         if cancel.is_cancelled() { finish_reason = "cancelled".to_string(); break; }
-        // 每轮重新渲染（§3.8）：压缩可能已改写历史
+        // 每轮重新渲染（§3.8）：压缩可能已改写历史。上下文本轮每次调用都在
+        // （M7 §3.4.2），压缩把本轮用户消息并进摘要时按 id 找不到位置，随摘要丢弃
         let messages = {
             let session = session_arc.lock().await;
-            render_model_messages(&session, context_once.take())
+            render_model_messages(&session, Some(&user_id), Some(&context))
         };
-        maybe_compact(&ctx, &session_arc, &model, &messages).await;
+        maybe_compact(&ctx, &session_arc, &model).await;
         let messages = {
             // 压缩后重渲染一次（压缩改写了历史）
             let session = session_arc.lock().await;
-            render_model_messages(&session, None)
+            render_model_messages(&session, Some(&user_id), Some(&context))
         };
 
         // —— 模型调用（流式；增量转发 message.delta）——
@@ -290,13 +300,13 @@ pub async fn run_turn(
         usage_total.0 += reply.input_tokens;
         usage_total.1 += reply.output_tokens;
 
-        // 空响应重试（§3.8：最多 2 次）
+        // 空响应重试（§3.8：最多 2 次）——重试同样带着本轮上下文
         let mut retries = 0;
         while reply.text.trim().is_empty() && reply.tool_calls.is_empty() && retries < EMPTY_RESPONSE_RETRIES {
             retries += 1;
             let rendered = {
                 let session = session_arc.lock().await;
-                render_model_messages(&session, None)
+                render_model_messages(&session, Some(&user_id), Some(&context))
             };
             reply = match call_model(&ctx, &model, &rendered, &catalog, |_, _| {}).await {
                 Ok(reply) => reply,
@@ -664,7 +674,12 @@ fn summarize_ok(name: &str, value: &Value) -> String {
 
 /// 上下文压缩（§3.8）：估算超过阈值时把较早的轮次压成一段摘要存进会话。
 /// 保留最后一段完整轮次（以 user 消息为界）不动；摘要经同一模型（非流式）生成。
-async fn maybe_compact(ctx: &Arc<TurnContext>, session_arc: &Arc<AsyncMutex<Session>>, model: &str, messages: &[Value]) {
+/// 估算只算历史消息（M7 §3.4.2）——本轮上下文消息不进来，长轮次不因此频繁压缩。
+async fn maybe_compact(ctx: &Arc<TurnContext>, session_arc: &Arc<AsyncMutex<Session>>, model: &str) {
+    let messages = {
+        let session = session_arc.lock().await;
+        render_model_messages(&session, None, None)
+    };
     // 模型带发现的上下文窗口时按窗口六成定（§3.3/§3.8）
     let overview = match reqwest::Client::new()
         .get(format!("{}/api/llm/models", ctx.config.kernel_base()))
@@ -682,7 +697,7 @@ async fn maybe_compact(ctx: &Arc<TurnContext>, session_arc: &Arc<AsyncMutex<Sess
                 .and_then(|entry| entry.get("contextWindow").and_then(Value::as_u64))
         });
     let threshold = prompt::compaction_threshold(window);
-    let estimate = prompt::estimate_messages(messages);
+    let estimate = prompt::estimate_messages(&messages);
     if estimate <= threshold { return; }
     let candidates: Vec<&Value> = messages.iter()
         .filter(|message| matches!(message.get("role").and_then(Value::as_str), Some("user" | "assistant" | "tool")))
@@ -736,5 +751,39 @@ mod tests {
         assert_eq!(first["decidedBy"], json!("mode"));
         assert_eq!(first["docs"], json!([]));
         assert_eq!(first["blockIds"], json!([]));
+    }
+
+    #[test]
+    fn render_keeps_context_every_call_and_ignores_legacy() {
+        // M7 §3.4.2：上下文消息插在本轮用户消息之前、本轮每次渲染都在；
+        // 历史轮次写进用户消息的遗留 context 字段读出来忽略
+        let dir = std::env::temp_dir().join(format!("bn-agent-render-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = super::super::sessions::SessionStore::new(&dir, "agent", false);
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let session_arc = store.create(&json!({})).await;
+            {
+                let mut session = session_arc.lock().await;
+                session.messages.push(json!({ "id": "m-old", "role": "user", "text": "旧的一轮", "context": { "docId": "legacy" }, "at": 1 }));
+                session.messages.push(json!({ "id": "a-old", "role": "assistant", "text": "旧回复", "at": 2 }));
+                session.messages.push(json!({ "id": "m-turn", "role": "user", "text": "本轮的话", "at": 3 }));
+            }
+            let context = json!({ "docId": "d1", "docTitle": "当前文档" });
+            for _ in 0..2 {
+                let session = session_arc.lock().await;
+                let rendered = render_model_messages(&session, Some("m-turn"), Some(&context));
+                assert_eq!(rendered.len(), 5, "system + 上下文 + 旧user + 旧assistant + 本轮user");
+                let at = rendered.iter().position(|m| m["content"].as_str().map(|c| c.contains("当前文档")).unwrap_or(false)).unwrap();
+                assert_eq!(at, 3, "上下文在本轮用户消息（第 4 条）之前");
+                assert_eq!(rendered[at + 1]["content"], json!("本轮的话"), "上下文插在本轮用户消息之前");
+                assert!(!rendered.iter().any(|m| m["content"].as_str().map(|c| c.contains("legacy")).unwrap_or(false)), "遗留 context 字段忽略");
+            }
+            // 压缩估算口径（不带上下文）：没有上下文消息
+            let session = session_arc.lock().await;
+            let rendered = render_model_messages(&session, None, None);
+            assert_eq!(rendered.len(), 4, "无上下文消息");
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
