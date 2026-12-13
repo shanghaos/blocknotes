@@ -234,6 +234,10 @@ pub async fn run_turn(
     let context = body.get("context").cloned().unwrap_or(Value::Null);
     let turn_id = turn_id.to_string();
     let attachments: Vec<Value> = body.get("attachments").and_then(Value::as_array).cloned().unwrap_or_default();
+    // 无人值守（M7 §3.6.3）：只有触发起的轮次（origin:"trigger"）且带 unattended 才算——
+    // HTTP 路径在 start_turn 已拒 unattended，双保险
+    let origin = body.get("origin").and_then(Value::as_str).unwrap_or("user").to_string();
+    let unattended = body.get("unattended").and_then(Value::as_bool).unwrap_or(false) && origin == "trigger";
 
     // 用户消息落会话（附件名记入面板可见形态）。上下文不再写进用户消息
     // （M7 §3.4.2）：旧会话里遗留的 context 字段读出来忽略；会话文件随轮数
@@ -295,11 +299,12 @@ pub async fn run_turn(
     let mut finish_reason = "stop".to_string();
     let mut turn_error = String::new();
     let mut continuations = 0usize;
+    // 无人值守被拒的工具名（M7 §3.6.3）：turn.completed 带给面板提示
+    let mut denied_tools: Vec<String> = Vec::new();
 
     // —— turn:before 钩子（M7 §3.6.4）：首次调用模型之前问一次，deny 即取消，
-    // 不调模型。ask 对用户轮次视为未表态；触发轮次（M7.4.2 起 origin:"trigger"）按拒绝。
+    // 不调模型。ask 对用户轮次视为未表态；触发轮次按拒绝。
     {
-        let origin = body.get("origin").and_then(Value::as_str).unwrap_or("user").to_string();
         let hook = {
             let session = session_arc.lock().await;
             let payload = json!({
@@ -417,9 +422,10 @@ pub async fn run_turn(
                 let cancel = cancel.clone();
                 let turn_id = turn_id.clone();
                 let catalog = catalog.clone();
-                async move { execute_one(&ctx, &session_arc, &turn_id, &cancel, &catalog, mode, call).await }
+                async move { execute_one(&ctx, &session_arc, &turn_id, &cancel, &catalog, mode, unattended, call).await }
             })).await;
             for (call, outcome) in reply.tool_calls.iter().zip(outcomes) {
+                if outcome.decided_by == "unattended" && !denied_tools.contains(&call.name) { denied_tools.push(call.name.clone()); }
                 record_tool_result(ctx.clone(), session_arc.clone(), &catalog, call, outcome).await;
             }
         } else {
@@ -446,7 +452,8 @@ pub async fn run_turn(
                         }
                     }
                 }
-                let outcome = execute_one(&ctx, &session_arc, &turn_id, &cancel, &catalog, mode, call).await;
+                let outcome = execute_one(&ctx, &session_arc, &turn_id, &cancel, &catalog, mode, unattended, call).await;
+                if outcome.decided_by == "unattended" && !denied_tools.contains(&call.name) { denied_tools.push(call.name.clone()); }
                 for doc in &outcome.docs { changed_docs.insert(doc.clone()); }
                 record_tool_result(ctx.clone(), session_arc.clone(), &catalog, call, outcome).await;
             }
@@ -462,10 +469,18 @@ pub async fn run_turn(
     session.drain_pending_denied();
     session.emit(json!({ "type": "turn.usage", "inputTokens": usage_total.0, "outputTokens": usage_total.1, "cachedTokens": 0 }));
     if !changed.is_empty() { session.emit(json!({ "type": "docs.changed", "docIds": changed })); }
-    session.emit(json!({
+    let mut completed = json!({
         "type": "turn.completed", "turnId": turn_id, "finishReason": finish_reason,
         "error": if turn_error.is_empty() { Value::Null } else { json!(turn_error) },
-    }));
+    });
+    if unattended {
+        // 无人值守语义（M7 §3.6.3）：完成事件带 unattended 与被跳过的工具；
+        // 触发的轮次结束时给会话标 unread（§3.6.6）
+        completed["unattended"] = json!(true);
+        completed["deniedTools"] = json!(denied_tools);
+        session.meta["unread"] = json!(true);
+    }
+    session.emit(completed);
     let _ = ctx.sessions.persist_session(&session);
     // 桌面通知（二期 §6.4）：完成/失败才打扰（cancelled 不发）；best-effort 入队，
     // 壳轮询取件弹系统 toast。回合内改动过文档时附条数（与 docs.changed 事件一致）。
@@ -487,6 +502,17 @@ pub async fn run_turn(
         );
     }
     Ok(())
+}
+
+/// 无人值守轮次里需要审批的调用一律拒绝（M7 §3.6.3）：不出卡，工具错误回给
+/// 模型，decidedBy 为 unattended。
+fn unattended_outcome(reason: &str) -> ToolOutcome {
+    ToolOutcome {
+        ok: false,
+        content: format!("无人值守轮次不等待审批，本次调用被拒绝：{reason}"),
+        summary: format!("无人值守拒绝：{reason}"),
+        docs: vec![], block_ids: vec![], decided_by: "unattended",
+    }
 }
 
 /// turn:before 的裁决映射（M7 §3.6.4）：deny 一票否决；ask 对用户轮次视为未表态、
@@ -525,6 +551,7 @@ async fn execute_one(
     _cancel: &Arc<CancelToken>,
     catalog: &[Value],
     mode: Mode,
+    unattended: bool,
     call: &ToolCall,
 ) -> ToolOutcome {
     let name: &str = &call.name;
@@ -572,9 +599,14 @@ async fn execute_one(
     }
 
     // —— 审批卡（§3.7）：不持有会话锁等待回答 ——
+    // 无人值守轮次需要审批的调用不出卡，直接拒绝（M7 §3.6.3）：工具名记进
+    // 本轮 deniedTools，循环照常继续——模型会得知被拒并改走别的路或收尾
     let mut approval_rx = None;
     let mut approval_id = String::new();
     if let Decision::Approval { reason } = &decision {
+        if unattended {
+            return unattended_outcome(reason);
+        }
         // 版本必然冲突的写调用不出卡（M7 §3.3.3 决策 5）：批准后必定失败，直接回 VERSION_CONFLICT
         if !read_only {
             if let Some(outcome) = stale_write_outcome(ctx, args).await { return outcome; }
@@ -864,6 +896,16 @@ mod tests {
         // M7 §3.6.4：闭集含 turn:before（与扩展目录同源由 extcatalog 测试保证）
         assert!(crate::hooks::HOOK_EVENTS.contains(&"tool:before"));
         assert!(crate::hooks::HOOK_EVENTS.contains(&"turn:before"));
+    }
+
+    #[test]
+    fn unattended_refusal_shape() {
+        // M7 §3.6.3/§3.6.7：需要审批的调用在无人值守轮次一律拒绝，decidedBy 为 unattended
+        let outcome = unattended_outcome("写操作需确认");
+        assert!(!outcome.ok);
+        assert_eq!(outcome.decided_by, "unattended");
+        assert!(outcome.content.contains("无人值守轮次不等待审批"));
+        assert!(outcome.content.contains("写操作需确认"));
     }
 
     #[test]

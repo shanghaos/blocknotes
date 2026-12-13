@@ -12,6 +12,7 @@ pub mod memory;
 pub mod perm;
 pub mod preview;
 pub mod prompt;
+pub mod scheduler;
 pub mod sessions;
 pub mod space;
 pub mod tools;
@@ -139,7 +140,16 @@ pub async fn serve() -> crate::Result<()> {
         external: Arc::new(mcp_client::Registry::new(format!("http://127.0.0.1:{}", config.kernel_port))),
         space_config: space_config.clone(),
     });
-    let state = Arc::new(http::HttpState { config: Arc::new(config.clone()), sessions, ctx });
+    let state = Arc::new(http::HttpState {
+        config: Arc::new(config.clone()),
+        sessions,
+        ctx,
+        // 触发清单（M7 §3.6）：与 sessions 同目录（随空间同步），全局许可一次一个
+        triggers: Arc::new(std::sync::Mutex::new(scheduler::TriggerStore::load(scheduler::TriggerStore::path(&config.data_dir, &config.plugin_name)))),
+        trigger_permits: Arc::new(tokio::sync::Semaphore::new(1)),
+    });
+    // 调度任务（M7 §3.6.2）：每 20 秒对一次表
+    tokio::spawn(scheduler::run_loop(state.clone()));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port)).await?;
     axum::serve(listener, http::router(state)).await?;
     Ok(())

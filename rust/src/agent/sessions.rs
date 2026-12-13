@@ -126,6 +126,8 @@ impl SessionStore {
                 out.push(json!({
                     "id": session.meta["id"], "title": session.meta["title"], "docId": session.meta["docId"],
                     "createdAt": session.meta["createdAt"], "status": session.meta["status"],
+                    "origin": session.meta.get("origin").cloned().unwrap_or(Value::Null),
+                    "unread": session.meta.get("unread").cloned().unwrap_or(json!(false)),
                 }));
             }
         }
@@ -163,6 +165,10 @@ impl SessionStore {
         session.meta["createdAt"] = value["createdAt"].clone();
         session.meta["updatedAt"] = value["updatedAt"].clone();
         session.meta["docId"] = value["docId"].clone();
+        // 触发绑定字段（M7 §3.6.5/§3.6.6）：origin / triggerId / unread 落盘与读回
+        if let Some(origin) = value.get("origin") { session.meta["origin"] = origin.clone(); }
+        if let Some(trigger_id) = value.get("triggerId") { session.meta["triggerId"] = trigger_id.clone(); }
+        if let Some(unread) = value.get("unread") { session.meta["unread"] = unread.clone(); }
         // 进程重启后仍标 running 的轮次：改标被中断（§3.8 恢复语义）
         if session.meta["status"] == json!("running") { session.meta["status"] = json!("idle"); }
         let state = Arc::new(tokio::sync::Mutex::new(session));
@@ -170,12 +176,20 @@ impl SessionStore {
         Some(state)
     }
 
-    /// 新建会话：`{ title?, docId? }`。
+    /// 新建会话：`{ title?, docId?, origin?, triggerId? }`。触发的绑定会话带
+    /// origin:"trigger" 与 triggerId（M7 §3.6.5）。
     pub async fn create(&self, body: &Value) -> SessionHandle {
         let id = random_id("s");
         let title = body.get("title").and_then(Value::as_str).filter(|t| !t.trim().is_empty()).unwrap_or("新会话").to_string();
         let doc_id = body.get("docId").and_then(Value::as_str);
-        let state = Arc::new(tokio::sync::Mutex::new(Session::new(id.clone(), &title, doc_id)));
+        let mut session = Session::new(id.clone(), &title, doc_id);
+        if let Some(origin) = body.get("origin").and_then(Value::as_str).filter(|o| !o.is_empty()) {
+            session.meta["origin"] = json!(origin);
+        }
+        if let Some(trigger_id) = body.get("triggerId").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+            session.meta["triggerId"] = json!(trigger_id);
+        }
+        let state = Arc::new(tokio::sync::Mutex::new(session));
         self.sessions.lock().unwrap().insert(id, state.clone());
         if self.persist {
             let session = state.lock().await;
@@ -198,6 +212,9 @@ impl SessionStore {
             "version": 1,
             "id": session.meta["id"], "title": session.meta["title"], "docId": session.meta["docId"],
             "createdAt": session.meta["createdAt"], "updatedAt": session.meta["updatedAt"], "status": session.meta["status"],
+            "origin": session.meta.get("origin").cloned().unwrap_or(Value::Null),
+            "triggerId": session.meta.get("triggerId").cloned().unwrap_or(Value::Null),
+            "unread": session.meta.get("unread").cloned().unwrap_or(json!(false)),
             "seq": session.seq,
             "alwaysAllow": session.always_allow,
             "messages": session.messages,
@@ -244,6 +261,33 @@ mod tests {
         assert_eq!(session.messages[0]["role"], "user");
         assert_eq!(session.meta["status"], "idle", "running 轮次改标被中断");
         assert_eq!(session.seq, 1, "seq 恢复");
+    }
+
+    // 触发绑定字段：origin / triggerId / unread 落盘与读回（M7 §3.6.5/§3.6.7）
+    #[tokio::test]
+    async fn trigger_session_fields_persist_and_reload() {
+        eprintln!("probe:1");
+        let dir = temp_dir("trigger-session");
+        let store = SessionStore::new(&dir, "agent", true);
+        let state = store.create(&json!({ "title": "晨间简报", "origin": "trigger", "triggerId": "tr-1" })).await;
+        eprintln!("probe:2 created");
+        {
+            let mut session = state.lock().await;
+            session.meta["unread"] = json!(true);
+            store.persist_session(&session).unwrap();
+        }
+        eprintln!("probe:3 persisted");
+        let id = state.lock().await.meta["id"].as_str().unwrap().to_string();
+        let store2 = SessionStore::new(&dir, "agent", true);
+        let recovered = store2.get(&id).await.expect("读回会话");
+        let session = recovered.lock().await;
+        assert_eq!(session.meta["origin"], json!("trigger"));
+        assert_eq!(session.meta["triggerId"], json!("tr-1"));
+        assert_eq!(session.meta["unread"], json!(true));
+        drop(session); // 先放手再 list：list 对同一会话上锁（tokio Mutex 不可重入）
+        // 列表带 unread（面板未读圆点）
+        let listed = store2.list().await;
+        assert_eq!(listed[0]["unread"], json!(true));
     }
 
     // persist:false：会话只在内存，不落盘
