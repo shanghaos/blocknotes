@@ -28,6 +28,7 @@ import { splitChatFences } from "./jsonRender.js";
 import { ToolRow, reduceToolEvent } from "./ToolRows.jsx";
 import { ApprovalCard } from "./ApprovalCards.jsx";
 import { SpaceMenu } from "./SpaceMenu.jsx";
+import { TriggersDialog } from "./Triggers.jsx";
 import { commandsVersion, subscribeCommands, takeCommand } from "./commands.js";
 import { agentContextRegistry, settingsPagesRegistry } from "../plugins/registry.js";
 import { agentClient, subscribeEvents } from "./client.js";
@@ -151,6 +152,8 @@ export function ChatPane({ app, docId }) {
   // 定向改写的目标块（M7 §3.3.4）：块菜单「改写此块」入队后在这里显示标记，
   // 下一次发送带上 context.target，发出后清除。ref 供事件分支读取（避免 SSE 重订阅）
   const [targetBlock, setTargetBlock] = useState(null);
+  // 无人值守的触发轮次提示（M7 §3.6.6）：「本次定时运行有 N 项操作因需要确认而被跳过」
+  const [deniedNotice, setDeniedNotice] = useState("");
   const targetRef = useRef(null);
   const setTarget = (value) => { targetRef.current = value; setTargetBlock(value); };
   const streamRef = useRef("");
@@ -201,10 +204,17 @@ export function ChatPane({ app, docId }) {
     return () => clearInterval(timer);
   }, []);
 
-  // 会话列表；无会话自动建一个
+  // 会话列表；无会话自动建一个。面板打开期间每 10 秒拉一次（M7 §3.6.6）：
+  // 触发轮次可能在后台标 unread，内核到页面没有推送通道，结果是「十秒内出现」
   useEffect(() => {
-    if (!client) return;
+    if (!client) return undefined;
     let alive = true;
+    const load = async () => {
+      try {
+        const data = await client.sessions();
+        if (alive) setSessions(data?.sessions || []);
+      } catch { /* 下个周期再试 */ }
+    };
     (async () => {
       try {
         const data = await client.sessions();
@@ -220,8 +230,20 @@ export function ChatPane({ app, docId }) {
         }
       } catch (e) { if (alive) setError(e.message); }
     })();
-    return () => { alive = false; };
+    const timer = setInterval(load, 10000);
+    return () => { alive = false; clearInterval(timer); };
   }, [client]);
+
+  // 选中会话：未读圆点就地清掉并回写服务端（§3.6.6）
+  const pickSession = (id) => {
+    setSessionId(id);
+    setDeniedNotice("");
+    const target = sessions.find((session) => session.id === id);
+    if (target?.unread) {
+      setSessions((prev) => prev.map((session) => session.id === id ? { ...session, unread: false } : session));
+      void client?.patchSession(id, { unread: false }).catch(() => {});
+    }
+  };
 
   // 事件流：snapshot 覆盖本地；增量与审批卡实时进
   useEffect(() => {
@@ -239,6 +261,7 @@ export function ChatPane({ app, docId }) {
           setStreaming("");
           streamRef.current = "";
           setPendingTools([]); // 快照是唯一事实源：进行中的工具行清空，定稿的随消息回来
+          setDeniedNotice("");
           break;
         case "message.delta":
           if (event.part === "text") {
@@ -269,11 +292,19 @@ export function ChatPane({ app, docId }) {
         case "turn.started":
           setRunning(true);
           setTurnId(event.turnId || "");
+          setDeniedNotice("");
           break;
         case "turn.completed":
           setRunning(false);
           setStreaming("");
           if (event.finishReason === "error" && event.error) setError(event.error);
+          // 无人值守的触发轮次（M7 §3.6.3/§3.6.6）：提示被跳过的操作数
+          if (event.unattended) {
+            const denied = Array.isArray(event.deniedTools) ? event.deniedTools.length : 0;
+            setDeniedNotice(denied > 0
+              ? t("本次定时运行有 {count} 项操作因需要确认而被跳过", { count: denied })
+              : t("本次定时运行已结束"));
+          }
           void client.getSession(sessionId).then((data) => {
             setMessages(data?.messages || []);
           }).catch(() => {});
@@ -509,7 +540,7 @@ export function ChatPane({ app, docId }) {
       <div className="agent-toolbar agent-sessionbar">
         <Select
           value={sessionId}
-          onValueChange={setSessionId}
+          onValueChange={pickSession}
           items={Object.fromEntries(sessions.map((session) => [session.id, session.title || session.id]))}
         >
           <SelectTrigger className="cfg-select" size="sm" aria-label={t("会话")}>
@@ -517,13 +548,17 @@ export function ChatPane({ app, docId }) {
           </SelectTrigger>
           <SelectContent>
             {sessions.map((session) => (
-              <SelectItem key={session.id} value={session.id}>{session.title || session.id}</SelectItem>
+              <SelectItem key={session.id} value={session.id}>
+                {session.unread ? <span className="agent-unread-dot" aria-label={t("有未读的定时运行")} /> : null}
+                {session.title || session.id}
+              </SelectItem>
             ))}
           </SelectContent>
         </Select>
         <Button type="button" variant="outline" size="sm" className="agent-new" onClick={newSession} title={t("新会话")} aria-label={t("新会话")}>
           <Plus size={15} aria-hidden="true" /><span>{t("新会话")}</span>
         </Button>
+        <TriggersDialog client={client} app={app} t={t} features={info?.features || []} onSelectSession={pickSession} />
       </div>
 
       {noModel && (
@@ -534,6 +569,7 @@ export function ChatPane({ app, docId }) {
       )}
 
       <div className="agent-messages" ref={messagesRef} aria-label={t("助手")}>
+        {deniedNotice ? <div className="agent-unattended-hint" role="status" data-slot="agent-unattended">{deniedNotice}</div> : null}
         {!hasConversation ? <Welcome t={t} onPick={pickSuggestion} /> : null}
         {messages.map((message) => {
           if (message.role === "user") {

@@ -359,3 +359,41 @@
   /* 聚焦跑马灯是持续巡行的装饰动效：减少动态下不出，静态 focus 描边照旧 */
   .agent-input:focus-within::before { animation: none; opacity: 0; }
 }
+
+/* ---------- 定时触发（M7 §3.6.6）---------- */
+/* 触发按钮与会话选择同行；窄栏只留图标位 */
+.agent-triggers-btn { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.agent-triggers-dialog { max-width: min(420px, calc(100vw - 32px)); }
+.agent-triggers-global { padding: 6px 2px; border-bottom: 1px dashed var(--border); margin-bottom: 8px; }
+.agent-triggers-empty { color: var(--fg-mute); font-size: 12px; padding: 10px 2px; line-height: 1.6; }
+.agent-triggers-add { width: 100%; margin-top: 10px; }
+
+.agent-trigger-row { padding: 8px 2px; border-bottom: 1px dashed var(--border); display: flex; flex-direction: column; gap: 4px; }
+.agent-trigger-row[data-enabled="off"] .agent-trigger-name,
+.agent-trigger-row[data-enabled="off"] .agent-trigger-schedule { opacity: 0.55; }
+.agent-trigger-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.agent-trigger-name { font-weight: 600; font-size: 12.5px; color: var(--fg); }
+.agent-trigger-schedule { font-size: 11.5px; color: var(--fg-mute); }
+.agent-trigger-run { font-size: 11px; color: var(--fg-mute); }
+.agent-trigger-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.agent-trigger-actions .bn-btn { font-size: 11px; padding: 2px 8px; }
+
+/* 编辑表单 */
+.agent-triggers-form { display: flex; flex-direction: column; gap: 10px; padding-top: 4px; }
+.agent-form-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--fg-mute); }
+.agent-form-field > span { font-size: 11.5px; }
+.agent-form-weekdays { display: flex; flex-wrap: wrap; gap: 8px; }
+.agent-form-weekday { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--fg-mute); }
+.agent-form-prompt { font-size: 12px; }
+.agent-form-hint { font-size: 11px; color: var(--fg-mute); line-height: 1.5; }
+.agent-form-modes { display: flex; flex-direction: column; gap: 6px; }
+.agent-form-mode { display: flex; align-items: flex-start; gap: 6px; }
+.agent-form-mode-main { display: flex; flex-direction: column; gap: 1px; }
+.agent-form-mode-main strong { font-size: 12px; color: var(--fg); font-weight: 600; }
+.agent-form-mode-main em { font-style: normal; font-size: 11px; color: var(--fg-mute); }
+.agent-form-error { font-size: 11.5px; color: var(--warn); line-height: 1.5; }
+.agent-form-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* 触发会话的未读圆点与会话内提示（§3.6.6） */
+.agent-unread-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: middle; }
+.agent-unattended-hint { margin: 0 0 8px; padding: 7px 10px; border: 1px dashed var(--border); border-radius: 8px; font-size: 12px; color: var(--fg-mute); line-height: 1.5; }

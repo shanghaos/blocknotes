@@ -39,6 +39,13 @@ export function agentClient(base) {
     unsetConventions: () => request(base, "DELETE", "/agent/space/conventions"),
     ensureMemory: () => request(base, "POST", "/agent/space/memory/ensure"),
     setMemoryEnabled: (enabled) => request(base, "PATCH", "/agent/space/memory", { enabled }),
+    // 定时触发（M7 §3.6.5）
+    triggers: () => request(base, "GET", "/agent/triggers"),
+    createTrigger: (payload) => request(base, "POST", "/agent/triggers", payload),
+    patchTrigger: (id, payload) => request(base, "PATCH", `/agent/triggers/${encodeURIComponent(id)}`, payload),
+    deleteTrigger: (id) => request(base, "DELETE", `/agent/triggers/${encodeURIComponent(id)}`),
+    runTrigger: (id) => request(base, "POST", `/agent/triggers/${encodeURIComponent(id)}/run`),
+    setTriggersEnabled: (enabled) => request(base, "PATCH", "/agent/triggers", { enabled }),
   };
 }
 

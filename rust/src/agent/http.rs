@@ -58,11 +58,11 @@ async fn health() -> Json<Value> {
 
 async fn info(State(state): State<Arc<HttpState>>) -> Json<Value> {
     // features 协商（M7 §3.3.2）：面板逐项判断，缺哪个退回今天的行为。
-    // triggers 随 M7.4 落地补进闭集
+    // triggers 随 M7.4 落地（§3.6.5）
     Json(json!({
         "protocol": AGENT_PROTOCOL,
         "name": state.config.plugin_name,
-        "features": ["thinking", "compaction", "approvals", "ui.request", "toolEvents", "changePreview", "targetedEdit", "conventions", "memory"],
+        "features": ["thinking", "compaction", "approvals", "ui.request", "toolEvents", "changePreview", "targetedEdit", "conventions", "memory", "triggers"],
         "permissionModes": ["ask", "acceptEdits", "auto"],
         "maxToolIterations": MAX_TOOL_ITERATIONS,
     }))
