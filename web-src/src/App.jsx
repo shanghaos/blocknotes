@@ -685,21 +685,9 @@ export function App() {
         <TabsBar app={app} />
         <div className="topbar-right">
           <span id="save-state" className="save-state" data-state={saveState}>{saveText}</span>
-          <SyncControls />
-          {/* 插件顶栏按钮（ctx.ui.registerTopbar）：仅渲染带 onClick 的条目 */}
-          {[...pluginRegistry.topbar.all()].filter((item) => typeof item.onClick === "function").map((item) => (
-            <button
-              key={`${item.owner}:${item.id}`}
-              className="tb-btn"
-              title={item.title || item.id}
-              onClick={() => Promise.resolve(item.onClick(pluginHost.app))?.catch?.((e) => console.error(`[topbar] ${item.id}`, e))}
-            >
-              {item.icon && <SlotIcon slot={item.icon} />}
-              {!item.icon && (item.title || item.id)}
-            </button>
-          ))}
           {/* 面板顶栏切换键（panesRegistry 带 topbar 标记的条目，如内核助手）：
-              面板本体仍在右栏，这里只放开关——顶栏全视图常驻，设置/插件视图下也能开 */}
+              面板本体仍在右栏，这里只放开关——顶栏全视图常驻，设置/插件视图下也能开。
+              位置在同步控件左侧（用户指定），其后才是插件顶栏按钮 */}
           {[...panesRegistry.all()].filter((entry) => entry.topbar).sort((a, b) => (a.order ?? 100) - (b.order ?? 100)).map((entry) => (
             <button
               key={entry.id}
@@ -713,6 +701,19 @@ export function App() {
               disabled={Boolean(entry.docScoped) && !app.currentDocId}
               onClick={() => selectRightPane(`pane:${entry.id}`)}
             >{entry.icon}</button>
+          ))}
+          <SyncControls />
+          {/* 插件顶栏按钮（ctx.ui.registerTopbar）：仅渲染带 onClick 的条目 */}
+          {[...pluginRegistry.topbar.all()].filter((item) => typeof item.onClick === "function").map((item) => (
+            <button
+              key={`${item.owner}:${item.id}`}
+              className="tb-btn"
+              title={item.title || item.id}
+              onClick={() => Promise.resolve(item.onClick(pluginHost.app))?.catch?.((e) => console.error(`[topbar] ${item.id}`, e))}
+            >
+              {item.icon && <SlotIcon slot={item.icon} />}
+              {!item.icon && (item.title || item.id)}
+            </button>
           ))}
           {siyuanHost.hasSyncCommand() && !isMobile && (
             <button id="btn-sync-notes" className="tb-btn" title={t("同步笔记 (Ctrl+Shift+S)")}
@@ -733,12 +734,6 @@ export function App() {
                 <button key={entry.kind} id={`btn-new-${entry.kind}`} className="tb-btn" title={t(entry.label)}
                   onClick={() => app.newDocOfKind(entry.kind)}>{entry.icon}</button>
               ))}
-              <button id="btn-import" className="tb-btn" title={t("导入 Markdown")}
-                onClick={() => promptImport({ notebooks: app.boot.notebooks, onDone: async (doc) => {
-                  await app.refreshBoot();
-                  app.openDoc(doc.id);
-                } })}
-              ><SlotIcon slot="import" /></button>
               <button id="btn-save" className="tb-btn" title={t("立即保存 (Ctrl+S)")} onClick={() => app.saver?.flush()}><SlotIcon slot="save" /></button>
               <button id="btn-side-pane" className={`tb-btn${app.sideOpen ? " active" : ""}`} title={t(app.sideOpen ? "关闭右侧栏" : "打开右侧栏")}
                 aria-pressed={app.sideOpen} onClick={() => app.toggleSidePane()}><PanelRight size={16} strokeWidth={1.8} aria-hidden="true" /></button>

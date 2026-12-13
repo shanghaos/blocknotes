@@ -151,6 +151,12 @@ export function NotebookPane({ app, forceOpen = false }) {
       <div className="nb-head">
         <div className="sb-title">印记</div>
         <div className="nb-head-actions">
+          <button id="btn-import" className="sb-btn sb-btn-icon" title={t("导入 Markdown")} aria-label={t("导入 Markdown")}
+            onClick={() => promptImport({ notebooks: app.boot.notebooks, onDone: async (doc) => {
+              await app.refreshBoot();
+              app.openDoc(doc.id);
+            } })}
+          ><SlotIcon slot="import" /></button>
           <button id="sb-new-nb" className="sb-btn sb-btn-icon" title={t("新建笔记本")} aria-label={t("新建笔记本")}
             onClick={() => {
               const name = window.prompt(t("新笔记本名称"), t("新笔记本"));
