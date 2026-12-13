@@ -737,7 +737,18 @@ try {
       const sent = await sendFromPane("UI 你好");
       check("发送一轮", sent === true, String(sent));
       const echoed = await waitFor(async () => await cdp.eval(`(document.querySelector(".agent-messages")?.textContent || "").includes("回声")`), 12000);
-      check("面板收到回声消息（事件驱动）", echoed);
+      const echoDiag = await cdp.eval(`(() => {
+        const pane = document.querySelector(".agent-pane");
+        const messages = document.querySelector(".agent-messages");
+        return {
+          paneAlive: Boolean(pane),
+          messagesAlive: Boolean(messages),
+          text: (messages?.textContent || "").slice(0, 120),
+          session: document.querySelector(".agent-pane")?.getAttribute("data-agent-session") || "",
+          status: document.querySelector(".agent-status")?.className || "",
+        };
+      })()`);
+      check("面板收到回声消息（事件驱动）", echoed, JSON.stringify({ errors: errors.slice(0, 3), echoDiag }));
 
       // json-render 图表（夹具按触发词回放）。出图回合分两拍：先验流式期间——未闭合围栏是普通代码块、不出卡
       const lastReply = `([...document.querySelectorAll(".agent-msg.assistant:not(.streaming)")].at(-1))`;

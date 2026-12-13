@@ -368,19 +368,20 @@ export function ChatPane({ app, docId }) {
     if (!docId || !referenceDoc) return null;
     const entries = [...agentContextRegistry.all()].sort((a, b) => (a.order || 0) - (b.order || 0));
     const results = await Promise.all(entries.map(async (entry) => {
-      try { return await entry.collect({ app, docId }); } catch { return null; }
+      try { return { entry, value: await entry.collect({ app, docId }) }; } catch { return null; }
     }));
     const contributors = [];
     let used = 0;
     for (const result of results) {
-      if (!result?.text) continue;
+      const value = result?.value;
+      if (!value?.text) continue;
       // 预算按贡献者声明的 budgetChars 分配（M7 §3.4.3；注册表已钳在 200–24000），
       // 未声明的沿用 4000
-      const budget = Math.min(CONTEXT_BUDGET - used, entry.budgetChars || 4000);
+      const budget = Math.min(CONTEXT_BUDGET - used, result.entry.budgetChars || 4000);
       if (budget <= 0) break;
-      const text = String(result.text).slice(0, budget);
+      const text = String(value.text).slice(0, budget);
       used += text.length;
-      contributors.push({ label: result.label || "", text });
+      contributors.push({ label: value.label || "", text });
     }
     return { docId, contributors };
   };
