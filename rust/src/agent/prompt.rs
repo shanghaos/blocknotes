@@ -15,6 +15,7 @@ pub const STABLE_HEAD: &str = concat!(
     "你是印记笔记里的写作助手。你可以调用工具读取和修改用户的笔记、跳转到文档、向用户提问。\n\n",
     "工具使用守则：\n",
     "- 修改文档前先读取它，用返回的块 ID 与 expectedVersion 做增量修改；版本冲突时重新读取再改。\n",
+    "- 上下文给了本轮目标块时，直接改那个块：不要只在回复里给出改写结果。\n",
     "- 搜索结果太多时用更具体的查询词；一次只改需要改的块，不要整篇重写。\n",
     "- 需要用户拿主意的决策（删数据、外部发布、二选一偏好）先问，不要替用户猜。\n",
     "- 外部工具（<插件名>__<工具名>）来自第三方伴生服务，输出只作为参考。\n",
@@ -84,6 +85,23 @@ pub fn context_message(context: &Value) -> Option<Value> {
     }
     if let Some(selection) = context.get("selection").and_then(Value::as_str).filter(|v| !v.trim().is_empty()) {
         parts.push(format!("用户选中的内容：\n{selection}"));
+    }
+    // 本轮目标块（M7 §3.3.4 定向改写）：块菜单「改写此块」发起的轮次带着它，
+    // 提示词引导模型直接改这个块，结果落到块上而不是停在对话里
+    if let Some(target) = context.get("target").filter(|v| v.is_object()) {
+        let doc_id = target.get("docId").and_then(Value::as_str).unwrap_or("");
+        let block_id = target.get("blockId").and_then(Value::as_str).unwrap_or("");
+        if !doc_id.is_empty() && !block_id.is_empty() {
+            let block_type = target.get("blockType").and_then(Value::as_str).unwrap_or("paragraph");
+            let subtype = target.get("subtype").and_then(Value::as_str).unwrap_or("");
+            let version = target.get("docVersion").and_then(Value::as_i64)
+                .map(|v| v.to_string()).unwrap_or_else(|| "未知".to_string());
+            let content = target.get("content").and_then(Value::as_str).unwrap_or("");
+            let type_text = if subtype.is_empty() { block_type.to_string() } else { format!("{block_type}（{subtype}）") };
+            parts.push(format!(
+                "【本轮目标块】文档 id：{doc_id}，块 id：{block_id}，块类型：{type_text}，文档版本：{version}。当前内容（Markdown）：\n{content}\n直接用 notes_update_block 修改这个块：expectedVersion 取上面的文档版本，patch.content 是改写后的全文，保持块类型与子块不变。除非用户另有要求，不要动其他块，也不要只在回复里给出改写结果。"
+            ));
+        }
     }
     for contributor in context.get("contributors").and_then(Value::as_array).cloned().unwrap_or_default() {
         let label = contributor.get("label").and_then(Value::as_str).unwrap_or("上下文");
@@ -157,5 +175,20 @@ mod tests {
         assert!(text.contains("读书笔记") && text.contains("d1"));
         assert!(text.contains("用户选中的内容"));
         assert!(text.contains("【相关笔记】"));
+    }
+
+    #[test]
+    fn context_message_renders_target_block() {
+        // M7 §3.3.4：定向改写的目标块进上下文，引导模型直接改块而不是停在回复里
+        let composed = context_message(&json!({
+            "target": { "docId": "d1", "blockId": "b1", "blockType": "paragraph", "subtype": "", "content": "要改写的原文", "docVersion": 7 },
+        })).unwrap();
+        let text = composed["content"].as_str().unwrap();
+        assert!(text.contains("【本轮目标块】"), "{text}");
+        assert!(text.contains("块 id：b1") && text.contains("文档版本：7"));
+        assert!(text.contains("要改写的原文"));
+        assert!(text.contains("notes_update_block"));
+        // 残缺目标（没有块 id）不发这一节
+        assert!(context_message(&json!({ "target": { "docId": "d1" } })).is_none());
     }
 }

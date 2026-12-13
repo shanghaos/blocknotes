@@ -8,16 +8,18 @@
 // 品牌印记是一枚朱文方印，呼应全站「松烟墨 · 朱批」主题。此文件只管结构与状态，
 // 主题相关的颜色一律走 theme.css 令牌，见 ./agent.css。
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowUp,
   BookOpen,
+  Crosshair,
   LoaderCircle,
   Plus,
   Sparkles,
   Square,
+  X,
 } from "lucide-react";
-import { api } from "../api.js";
+import { api, toast } from "../api.js";
 import { useI18n } from "../i18n.js";
 import { MarkdownPreview } from "../MarkdownPreview.jsx";
 import { markdownToBlocks } from "../../../core.mjs";
@@ -25,6 +27,7 @@ import { JsonRenderCard } from "./JsonRenderCard.jsx";
 import { splitChatFences } from "./jsonRender.js";
 import { ToolRow, reduceToolEvent } from "./ToolRows.jsx";
 import { ApprovalCard } from "./ApprovalCards.jsx";
+import { commandsVersion, subscribeCommands, takeCommand } from "./commands.js";
 import { agentContextRegistry, settingsPagesRegistry } from "../plugins/registry.js";
 import { agentClient, subscribeEvents } from "./client.js";
 import { Button } from "../components/ui/button.jsx";
@@ -144,6 +147,11 @@ export function ChatPane({ app, docId }) {
   const [error, setError] = useState("");
   const [inputRows, setInputRows] = useState(readInputRows);
   const [rowDragging, setRowDragging] = useState(false);
+  // 定向改写的目标块（M7 §3.3.4）：块菜单「改写此块」入队后在这里显示标记，
+  // 下一次发送带上 context.target，发出后清除。ref 供事件分支读取（避免 SSE 重订阅）
+  const [targetBlock, setTargetBlock] = useState(null);
+  const targetRef = useRef(null);
+  const setTarget = (value) => { targetRef.current = value; setTargetBlock(value); };
   const streamRef = useRef("");
   const inputRef = useRef(null);
   const messagesRef = useRef(null);
@@ -275,8 +283,14 @@ export function ChatPane({ app, docId }) {
         case "docs.changed": {
           const ids = event.docIds || [];
           if (app?.currentDocId && ids.includes(app.currentDocId)) {
-            // 发送前已 flush；这里重开当前文档拿到 Agent 的改动（§3.8）
-            app?.openDoc?.(app.currentDocId, { fromHash: true });
+            // 发送前已 flush；这里重开当前文档拿到 Agent 的改动（§3.8）。
+            // 定向改写命中目标文档时落到目标块（M7 §3.3.4）
+            const target = targetRef.current;
+            if (target && ids.includes(target.docId)) {
+              app?.openDoc?.(app.currentDocId, { focusBlockId: target.blockId, fromHash: true });
+            } else {
+              app?.openDoc?.(app.currentDocId, { fromHash: true });
+            }
           }
           break;
         }
@@ -337,9 +351,12 @@ export function ChatPane({ app, docId }) {
     return { docId, contributors };
   };
 
-  const send = async () => {
-    const text = input.trim();
+  const send = async () => sendTurn(input.trim(), null);
+
+  // 发一轮：target 非空即定向改写（M7 §3.3.4）——输入框为空也发，目标块随 context.target 走
+  const sendTurn = async (text, target = null) => {
     if (!text || !client || !sessionId || running) return;
+    if (target) setTarget(null); // 发出后清除目标块标记
     setInput("");
     setError("");
     // 先置运行态再发请求：回合事件走另一条已打开的 SSE 流，回合很短时 turn.completed 会先于
@@ -348,10 +365,17 @@ export function ChatPane({ app, docId }) {
     try {
       // 先落当前编辑（§3.8：发送前 flush，挡住 DocSaver 整树覆盖外部修改的常见场景）
       await app?.saveNow?.();
-      const context = await collectContext();
+      const collected = (await collectContext()) ?? {};
+      if (target) {
+        // 目标块照带（关着「引用当前文档」也发）；saveNow 之后版本是准的，刷新一次
+        const fresh = target.docId && target.docId === app?.currentDocId
+          ? { docVersion: app?.currentDoc?.version, docTitle: app?.currentDoc?.title }
+          : {};
+        collected.target = { ...target, ...fresh };
+      }
       await client.startTurn(sessionId, {
         input: text,
-        context,
+        context: Object.keys(collected).length ? collected : null,
         permissionMode: mode,
         model: model === "default" ? undefined : model,
       });
@@ -361,6 +385,29 @@ export function ChatPane({ app, docId }) {
       setInput(text);
     }
   };
+
+  // 块菜单指令（M7 §3.3.4）：面板就绪后取出执行；不在前台或会话未就绪时留在队列里等
+  const commandVersion = useSyncExternalStore(subscribeCommands, commandsVersion);
+  useEffect(() => {
+    if (!client || !sessionId) return;
+    for (let cmd = takeCommand(); cmd; cmd = takeCommand()) {
+      if (cmd.type === "prefill") {
+        setInput(cmd.input);
+        inputRef.current?.focus();
+        continue;
+      }
+      if (cmd.type !== "turn") continue;
+      if (running) {
+        // 正在作答不发第二轮：降级为目标块标记 + 预填，提示稍后发送
+        setTarget(cmd.target || null);
+        setInput(cmd.input);
+        toast(t("助手正在作答，已预填改写内容，稍后发送"));
+        continue;
+      }
+      void sendTurn(cmd.input, cmd.target || null);
+    }
+    // eslint 只按需触发：commandVersion 变化（新指令入队）即重跑
+  }, [client, sessionId, running, commandVersion]);
 
   const stop = async () => {
     if (!client || !turnId) return;
@@ -536,6 +583,20 @@ export function ChatPane({ app, docId }) {
         ))}
         {error ? <div className="agent-error" role="alert">{error}</div> : null}
       </div>
+
+      {/* 定向改写的目标块标记（M7 §3.3.4）：下一轮发送带上，可移除 */}
+      {targetBlock ? (
+        <div className="agent-target" data-slot="agent-target">
+          <Crosshair size={12} aria-hidden="true" />
+          <span className="truncate agent-target-text">
+            {t("目标块")}{targetBlock.docTitle ? ` · 《${targetBlock.docTitle}》` : ""}
+            {targetBlock.content ? ` · ${String(targetBlock.content).slice(0, 30)}` : ""}
+          </span>
+          <button type="button" className="agent-target-clear" onClick={() => setTarget(null)} aria-label={t("移除目标块")} title={t("移除目标块")}>
+            <X size={12} aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
 
       {/* 输入区：磨砂圆角外壳（对齐 buddy ComposerShell）——顶缘高度把手 + 无边框 textarea 在上，
           底部工具行放下：左侧模式/模型/引用文档，右侧圆形发送键。

@@ -7,6 +7,7 @@ import { blockPlainText } from "../../../core.mjs";
 import { api } from "../api.js";
 import { t } from "../i18n.js";
 import { agentContextRegistry, blockMenuRegistry, commandsRegistry, paneUi, panesRegistry } from "../plugins/registry.js";
+import { pushCommand } from "./commands.js";
 import { ChatPane } from "./ChatPane.jsx";
 
 // ---- 入口 1：右栏面板（无文档也可用）；切换键在顶部工具栏（topbar 标记）----
@@ -28,28 +29,37 @@ commandsRegistry.register({
   run: () => paneUi.openPane("kernel/agent"),
 });
 
-// ---- 入口 3：块菜单「问助手」组（解释 / 总结 / 改写选中内容）----
+// ---- 入口 3：块菜单「问助手」组（解释 / 总结预填；改写走定向轮次，M7 §3.3.4）----
+// 交接走 ./commands.js 队列，不再找 textarea 改值派事件；面板就绪后取出执行。
 blockMenuRegistry.register({
   id: "kernel-ask-agent",
   items: (editor, block) => {
-    const ask = (action, extra = "") => {
+    const blockText = blockPlainText(block) || "";
+    const prefill = (action) => {
       paneUi.openPane("kernel/agent");
-      // 面板自己读选区/贡献者；这里把块文本作为问题的一部分带上
-      const text = blockPlainText(block) || "";
-      const input = `${t(action)}：\n${text.slice(0, 2000)}${extra}`;
-      window.setTimeout(() => {
-        const textarea = document.querySelector(".agent-input textarea");
-        if (textarea) {
-          const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
-          setter.call(textarea, input);
-          textarea.dispatchEvent(new Event("input", { bubbles: true }));
-        }
-      }, 300);
+      pushCommand({ type: "prefill", input: `${t(action)}：\n${blockText.slice(0, 2000)}` });
+    };
+    // 改写此块：直接发起定向轮次——目标块随 context.target 走（ask 模式由审批卡确认），
+    // 改完落到块上。docVersion/docTitle 由面板发送时取 saveNow 后的当前文档（那里才是准的）
+    const rewrite = () => {
+      paneUi.openPane("kernel/agent");
+      pushCommand({
+        type: "turn",
+        input: t("请改写这个块：保持原意、表达更清晰，不改变块类型与子块。"),
+        target: {
+          docId: editor.file?.id || "",
+          blockId: block.id,
+          blockType: block.type || "paragraph",
+          subtype: block.subtype || "",
+          content: blockText.slice(0, 8000), // Markdown 原文，上限 8000 字符
+          docTitle: editor.file?.title || "",
+        },
+      });
     };
     return [
-      { label: t("问助手：解释此块"), action: () => ask("请解释以下内容") },
-      { label: t("问助手：总结此块"), action: () => ask("请总结以下内容") },
-      { label: t("问助手：改写此块"), action: () => ask("请改写以下内容，保持原意、表达更清晰") },
+      { label: t("问助手：解释此块"), action: () => prefill("请解释以下内容") },
+      { label: t("问助手：总结此块"), action: () => prefill("请总结以下内容") },
+      { label: t("问助手：改写此块"), action: rewrite },
     ];
   },
 });

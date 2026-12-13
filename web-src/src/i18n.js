@@ -1525,6 +1525,11 @@ const EN_MESSAGES = {
   "含 {count} 个子块": "{count} child blocks",
   "改动预览已截断": "Preview truncated",
   "展开其余 {count} 行": "Show {count} more lines",
+  // 定向改写（M7 §3.3.4）
+  "请改写这个块：保持原意、表达更清晰，不改变块类型与子块。": "Rewrite this block: keep the meaning, express it more clearly, and do not change the block type or its children.",
+  "目标块": "Target block",
+  "移除目标块": "Remove target block",
+  "助手正在作答，已预填改写内容，稍后发送": "The assistant is still answering — the rewrite has been pre-filled, send it later",
   // 桌面壳 / 加密文档的欠账词条（check:i18n 补齐）
   "丢失主密码将无法恢复加密文档。": "Without the master password, encrypted notes cannot be recovered.",
   "已解锁": "Unlocked",

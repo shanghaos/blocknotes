@@ -196,6 +196,12 @@
 .agent-raw-toggle:hover { color: var(--accent); }
 .agent-raw-toggle svg { transition: transform 0.15s; }
 .agent-raw-toggle svg.is-open { transform: rotate(180deg); }
+/* 定向改写的目标块标记（M7 §3.3.4）：输入区上方一枚可移除的小条 */
+.agent-target { display: flex; align-items: center; gap: 5px; margin: 0 10px 4px; padding: 4px 8px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); border-radius: 8px; background: var(--accent-soft); font-size: 11.5px; color: var(--fg); }
+.agent-target svg { flex: none; color: var(--accent); }
+.agent-target-text { min-width: 0; }
+.agent-target-clear { flex: none; display: inline-flex; padding: 2px; border: none; border-radius: 5px; background: none; cursor: pointer; color: var(--fg-mute); }
+.agent-target-clear:hover { color: var(--danger); }
 .agent-approval-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .agent-approval-actions .bn-btn { display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; }
 .agent-error { color: var(--danger); font-size: 12px; padding: 7px 9px; border: 1px solid var(--accent-ring); border-radius: 8px; background: var(--accent-soft); line-height: 1.5; }
