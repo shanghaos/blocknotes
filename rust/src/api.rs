@@ -1657,12 +1657,14 @@ async fn dispatch_api(state: &mut AppState, method: &Method, uri: &Uri, path: &s
         }
     }
 
-    // M5 决断钩子总线（§3.6）：GET 看提供方与熔断/审计，POST 由 Agent 在决断点调用
+    // M5 决断钩子总线（§3.6）：GET 看提供方与熔断/审计，POST 由 Agent 在决断点调用。
+    // 代理端点按文档是 POST /api/hooks/evaluate（M4-M6 §3.6）；POST /api/hooks 兼容保留
     if parts.get(1).map(String::as_str) == Some("hooks") {
         if parts.len() == 2 && method == Method::GET {
             return Ok(json_response(StatusCode::OK, crate::hooks::status_payload(state)));
         }
-        if parts.len() == 2 && method == Method::POST {
+        let is_evaluate = (parts.len() == 2 || (parts.len() == 3 && parts[2] == "evaluate")) && method == Method::POST;
+        if is_evaluate {
             let body = json_body(bytes)?;
             let event = body.get("event").and_then(Value::as_str).unwrap_or("").trim().to_string();
             if !crate::hooks::HOOK_EVENTS.contains(&event.as_str()) {
