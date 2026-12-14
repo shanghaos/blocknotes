@@ -1,0 +1,16 @@
+/* 小红书收藏设置页：布局复用全局 cfg-* 类，这里只补本插件特有的排布 */
+.xhs-favorites .cfg-input {
+  width: min(100%, 420px);
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text);
+  font: inherit;
+}
+.xhs-favorites .cfg-ctrl { gap: 8px; align-items: center; }
+.xhs-favorites .cfg-actions { display: flex; gap: 10px; margin: 14px 0 12px; flex-wrap: wrap; }
+.xhs-favorites .bn-status { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); }
+.xhs-favorites .bn-status.ok { color: var(--accent); }
+.xhs-favorites .bn-status.ok::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
