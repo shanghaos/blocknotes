@@ -1,13 +1,19 @@
 // HTTP 客户端 + 文档保存队列（乐观锁防抖全量保存）+ Toast + 主题。
 
 import { getLocale, t } from "./i18n.js";
+import { themesRegistry } from "./plugins/registry.js";
 
 // ---------- 基础请求 ----------
 
 export async function api(method, urlPath, body) {
+  // 桌面接口写操作须带门禁头（内核 /api/desktop/* 的 PUT/POST 校验，缺头 403）。
+  // 本请求与内核同源，带自定义头不触发预检；跨源网页带不了自定义头——
+  // drive-by 闸门保持完整。按前缀自动附，新增桌面调用不会再漏。
+  const headers = body !== undefined ? { "content-type": "application/json" } : {};
+  if (urlPath.startsWith("/api/desktop/")) headers["X-Blocknotes-Desktop"] = "1";
   const res = await fetch(urlPath, {
     method,
-    headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+    headers: Object.keys(headers).length ? headers : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => null);
@@ -203,12 +209,76 @@ export function initTheme() {
   return theme;
 }
 
+// ---------- 主题插件合成层（§6） ----------
+// bn.theme 是基模式（亮/暗，内置 theme.css 永远兜底）；bn.themePlugin 是选中的主题
+// 插件名（空 = 内置）。主题绑定基模式：主题不含当前基模式（如 mode=light 的主题在
+// 暗色基模式下）、或插件停用/卸载（themesRegistry 查不到）时自动回落内置——回落只是
+// 撤离它的 link，选择保留，切回基模式或重新启用即恢复。link 在 head 尾部，同特异性
+// 下覆盖内置令牌，§0 别名桥派生的语义色自动跟随；个性化主题色是内联 --primary，
+// 优先级最高，不被主题插件破坏。
+
+const THEME_PLUGIN_KEY = "bn.themePlugin";
+// 有效主题的 cssHref 缓存：index.html body 末尾的内联脚本据此赶在入口模块前注入
+// 主题样式（防闪）。失效缓存 404 无害，宿主就绪后的 applyThemePlugin 会纠正或清除。
+const THEME_PLUGIN_HREF_KEY = "bn.themePluginHref";
+let themePluginLink = null;
+
+export function getThemePlugin() {
+  try { return localStorage.getItem(THEME_PLUGIN_KEY) || ""; } catch { return ""; }
+}
+
+function themeLink() {
+  if (!themePluginLink || !themePluginLink.isConnected) {
+    themePluginLink = document.getElementById("bn-theme-plugin-style");
+    if (!themePluginLink) {
+      themePluginLink = document.createElement("link");
+      themePluginLink.id = "bn-theme-plugin-style";
+      themePluginLink.rel = "stylesheet";
+    }
+  }
+  return themePluginLink;
+}
+
+// 合成层唯一的 DOM 副作用：对照「当前基模式 × 已登记主题」决定主题插件 link 的在位
+// 与指向，返回当前实际生效的主题插件名（无则空串）。宿主在主题登记/撤销与基模式切换
+// 后调用；initTheme 不调——插件宿主尚未运行，不能撤掉首帧脚本注入的 link（会重新
+// 引入闪变），首次权威对账发生在 loadAll 收尾。
+export function applyThemePlugin() {
+  const base = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+  const selected = getThemePlugin();
+  const entry = selected
+    ? themesRegistry.all().find((item) => item.name === selected && item.mode === base)
+    : null;
+  const link = themeLink();
+  if (entry) {
+    if (link.getAttribute("href") !== entry.cssHref) link.setAttribute("href", entry.cssHref);
+    if (!link.isConnected) document.head.appendChild(link);
+    try { localStorage.setItem(THEME_PLUGIN_HREF_KEY, entry.cssHref); } catch { /* 存储可选 */ }
+  } else {
+    link.remove();
+    try { localStorage.removeItem(THEME_PLUGIN_HREF_KEY); } catch { /* 存储可选 */ }
+  }
+  return entry ? entry.name : "";
+}
+
+export function setThemePlugin(name) {
+  const next = String(name || "").trim();
+  try {
+    if (next) localStorage.setItem(THEME_PLUGIN_KEY, next);
+    else localStorage.removeItem(THEME_PLUGIN_KEY);
+  } catch { /* 存储可选 */ }
+  applyThemePlugin();
+  return next;
+}
+
 export function setTheme(theme) {
   const next = normalizeTheme(theme);
   if (!next) throw new Error(t("未知主题：{value}", { value: theme }));
   document.documentElement.dataset.theme = next;
   document.documentElement.dataset.colorScheme = next === "dark" ? "dark" : "light";
   localStorage.setItem("bn.theme", next);
+  // 基模式换了，主题插件对不对得上要重新对账（mode 不含新模式即回落内置）
+  applyThemePlugin();
   return next;
 }
 

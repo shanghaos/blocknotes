@@ -18,6 +18,12 @@ tauri-plugin-notification = "2"
 tauri-plugin-deep-link = "2"
 tauri-plugin-autostart = "2"
 serde_json = "1"
+# 外部 .md 文件解码（UTF-8 优先，GBK 回退——与前端 decodeText 同口径）
+encoding_rs = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+# 直接以壳 AUMID 发布 toast（插件的 app_id 只在「非 target 目录」设置，开发态回落 PowerShell）
+tauri-winrt-notification = "0.8"
 
 [profile.release]
 codegen-units = 1

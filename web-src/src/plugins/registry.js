@@ -1,4 +1,4 @@
-// 印记插件贡献点注册表（八张表）：内核内置贡献与插件贡献同池登记，
+// 印记插件贡献点注册表（十一张表）：内核内置贡献与插件贡献同池登记，
 // 消费方（编辑器、controller、App 壳）只读表不写死清单。
 // 每次登记返回撤销函数——插件宿主在卸载/重载某个插件时统一撤销其全部登记。
 // M0：只有内核自己登记（不改用户可见行为，这是检验注册表够不够用的第一步）；
@@ -57,7 +57,7 @@ function createRegistry(name) {
   return registry;
 }
 
-// ---------- 九张表 ----------
+// ---------- 十一张表 ----------
 
 // 斜杠菜单条目：{ key, label, icon, keys, action(editor) }（action 收 editor 以脱离实例闭包）
 export const slashRegistry = createRegistry("slash");
@@ -113,6 +113,12 @@ panesRegistry.get = function (id) {
   return this.all().find((entry) => entry.id === id) || null;
 };
 
+// 主题插件（§6，第十一张表）：{ id: "<插件名>/<mode>", name, displayName, mode, cssHref }
+// mode ∈ "light"|"dark"|"both"；both 按亮暗各登记一条（cssHref 相同）。主题绑定基模式：
+// 消费方（api.js 主题应用器与设置页选择器）按当前基模式过滤，不含该模式的条目不生效。
+// cssHref 指向内核静态伺服的插件 CSS，应用器拿它在 head 注入/撤离 <link>。
+export const themesRegistry = createRegistry("themes");
+
 // 右栏面板的开启状态（App 壳与 ctx.ui.openPane/closePane 共享的外部 store）。
 // 快照是单调 nonce：重复 openPane 同一面板也要驱动壳层重开（此前可能已被用户点掉），
 // current() 取当前请求的面板 id（"插件名/pane-id"）；内置三页签不走这里。
@@ -159,6 +165,7 @@ export const pluginRegistry = {
   commands: commandsRegistry,
   settingsPages: settingsPagesRegistry,
   panes: panesRegistry,
+  themes: themesRegistry,
 };
 
 // 插件自定义文档类型的 kind 格式（设计 §3.5）：^[a-z][a-z0-9-]{1,31}$

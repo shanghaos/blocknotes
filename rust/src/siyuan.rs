@@ -92,16 +92,22 @@ impl SiyuanCompat {
                     .map(|agent| json!({ "protocol": agent.protocol, "ui": agent.ui }))
                     .unwrap_or(Value::Null)
             } else { Value::Null };
+            // 主题插件（§6）：theme.mode 合法即算主题插件——是用户可见贡献，不标「后台插件」
+            let has_theme = plugin.manifest.get("theme").and_then(|theme| theme.get("mode")).and_then(Value::as_str)
+                .map(|mode| matches!(mode, "light" | "dark" | "both")).unwrap_or(false);
             json!({
                 "name": plugin.name, "displayName": display, "description": description, "author": author, "url": url, "version": version,
                 "iconOnly": plugin.icon_only, "enabled": !self.is_plugin_disabled(store, &plugin.name, plugin.icon_only),
                 "managed": origin.is_some(), "origin": origin,
                 "api": if is_native { "blocknotes" } else { "siyuan" },
-                // M5 无界面插件（§3.8）：无 main 的原生插件标注「后台插件」，main 为 null
-                "headless": is_native && !plugin.manifest.get("main").and_then(Value::as_str).map(|v| !v.trim().is_empty()).unwrap_or(false),
+                // M5 无界面插件（§3.8）：无 main 的原生插件标注「后台插件」，main 为 null；
+                // 主题插件（纯 CSS、无 main）除外——它有可见贡献与主题选择语义
+                "headless": is_native && !has_theme && !plugin.manifest.get("main").and_then(Value::as_str).map(|v| !v.trim().is_empty()).unwrap_or(false),
                 "engines": if is_native { plugin.manifest.get("engines").cloned().unwrap_or(Value::Null) } else { Value::Null },
                 "main": if is_native { plugin.manifest.get("main").and_then(Value::as_str).filter(|v| !v.trim().is_empty()) } else { None },
                 "css": if is_native { plugin.manifest.get("css").and_then(Value::as_str).unwrap_or("") } else { "" },
+                // 主题插件声明（§6）：管理页徽标与设置页主题选择器共用；与 /api/plugins 同形
+                "theme": if is_native && has_theme { plugin.manifest.get("theme").cloned().unwrap_or(Value::Null) } else { Value::Null },
                 "capabilities": if is_native { plugin.manifest.get("capabilities").cloned().unwrap_or(json!([])) } else { json!([]) },
                 "service": parsed_service.is_some(),
                 "serviceInfo": parsed_service.and_then(|parsed| parsed.ok()).map(|spec| spec.describe()).unwrap_or(Value::Null),
@@ -124,10 +130,15 @@ impl SiyuanCompat {
             if plugin.icon_only { return None; }
             if plugin.manifest.get("api").and_then(Value::as_str) != Some("blocknotes") { return None; }
             if self.is_plugin_disabled(store, &plugin.name, false) { return None; }
+            // 主题插件（§6 主题贡献点）：theme.mode 合法的原生插件允许无 main（纯 CSS
+            // 变量覆盖），照样进 /api/plugins；theme 非法或缺失的仍按无界面插件过滤
+            let theme_decl = plugin.manifest.get("theme").cloned().unwrap_or(Value::Null);
+            let has_theme = theme_decl.get("mode").and_then(Value::as_str)
+                .map(|mode| matches!(mode, "light" | "dark" | "both")).unwrap_or(false);
             // M5 无界面插件（§3.8）：清单没有 main 的原生插件只参与服务、缝与 MCP 聚合，
             // 不进 /api/plugins——前端不会去拉不存在的 index.js
             let has_main = plugin.manifest.get("main").and_then(Value::as_str).map(|v| !v.trim().is_empty()).unwrap_or(false);
-            if !has_main { return None; }
+            if !has_main && !has_theme { return None; }
             let name = plugin.manifest["name"].as_str().unwrap_or(&plugin.name).to_string();
             let mut i18n = json!({});
             if let Ok(entries) = fs::read_dir(plugin.dir.join("i18n")) {
@@ -164,8 +175,9 @@ impl SiyuanCompat {
                 "version": crate::bazaar::version_text(&plugin.manifest),
                 "description": manifest_text(plugin.manifest.get("description"), ""),
                 "api": "blocknotes",
-                "main": plugin.manifest.get("main").and_then(Value::as_str).unwrap_or("index.js"),
+                "main": if has_main { plugin.manifest.get("main").and_then(Value::as_str).filter(|v| !v.trim().is_empty()) } else { None },
                 "css": plugin.manifest.get("css").and_then(Value::as_str).unwrap_or(""),
+                "theme": if has_theme { theme_decl } else { Value::Null },
                 "capabilities": plugin.manifest.get("capabilities").cloned().unwrap_or(json!([])),
                 "engines": engines,
                 "provides": provides_payload,

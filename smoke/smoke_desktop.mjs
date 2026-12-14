@@ -148,5 +148,11 @@ try {
   fs.rmSync(dataDir, { recursive: true, force: true });
 }
 
+// 前端防漂移（2026-12-14 实测踩坑：设置页保存走 api() 未带门禁头，PUT 全 403）：
+// 构建产物必须携带桌面写头——前端丢了这一行，设置页所有开关都会静默保存失败。
+const bundlePath = path.join(__dirname, "..", "web", "assets", "main.js");
+const bundle = fs.existsSync(bundlePath) ? fs.readFileSync(bundlePath, "utf8") : "";
+check("前端产物携带桌面写头（api 自动附 X-Blocknotes-Desktop）", bundle.includes("X-Blocknotes-Desktop"));
+
 console.log(`\n通过 ${passed} 项${failed ? `，失败 ${failed} 项` : "，全绿 ✓"}`);
 process.exit(failed ? 1 : 0);

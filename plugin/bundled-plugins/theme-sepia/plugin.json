@@ -1,0 +1,21 @@
+{
+  "name": "theme-sepia",
+  "displayName": {
+    "default": "Sepia Paper",
+    "zh_CN": "羊皮纸",
+    "en_US": "Sepia Paper"
+  },
+  "description": {
+    "default": "Theme plugin demo: warm sepia paper in light mode and a deep coffee night in dark mode. Applies CSS variable overrides only; pick it in Settings → Appearance → Theme plugin.",
+    "zh_CN": "主题插件示例：亮色为暖调羊皮纸，暗色为深咖啡夜。只以 CSS 变量覆盖内置配色；到设置→外观→主题插件选择。",
+    "en_US": "Theme plugin demo: warm sepia paper in light mode, deep coffee night in dark mode. Applies CSS variable overrides only; pick it in Settings → Appearance → Theme plugin."
+  },
+  "version": "0.1.0",
+  "author": "blocknotes",
+  "api": "blocknotes",
+  "engines": { "blocknotes": ">=0.7.0" },
+  "css": "index.css",
+  "theme": { "mode": "both" },
+  "frontends": ["all"],
+  "backends": ["all"]
+}

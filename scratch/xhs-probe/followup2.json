@@ -1,0 +1,369 @@
+{
+  "startedAt": "2026-12-13T15:50:08.727Z",
+  "capProbe": {
+    "installed": true,
+    "entries": 57
+  },
+  "collectPages": [
+    {
+      "url": "//edith.xiaohongshu.com/api/sns/web/v2/note/collect/page?num=30&cursor=6826be68000000000f03398e&user_id=5ee2f8b3000000000101c343&image_formats=jpg,webp,avif&xsec_token=&xsec_source=",
+      "status": 200,
+      "kind": "xhr",
+      "code": 0,
+      "success": true,
+      "msg": "成功",
+      "cursor": "6b116e06000000000b0395ed",
+      "hasMore": true,
+      "noteCount": 10,
+      "dataKeys": [
+        "cursor",
+        "has_more",
+        "notes"
+      ],
+      "firstNote": {
+        "keys": [
+          "interact_info",
+          "xsec_token",
+          "note_id",
+          "display_title",
+          "type",
+          "cover",
+          "user"
+        ],
+        "noteId": "6b1917d3000000000f03308f",
+        "xsecToken": "AB963MNbXIAbqvDfKFOwYmnuc9mckYljBTVdWKiz78A1Y=",
+        "displayTitle": "把好看的设计，拆解成AI能照做的配方",
+        "type": "video",
+        "coverKeys": [
+          "url_pre",
+          "url_default",
+          "height",
+          "width",
+          "info_list"
+        ],
+        "coverUrlSample": "http://sns-webpic-qc.xhscdn.com/202612132350/24c2ff35f6d8b6a70aa8b5453b882940/1040g008328i47lfri8e04a3509fkr6g3snc3tao!n",
+        "user": {
+          "userId": "5a9e5f4d4eacab44d6db9a03",
+          "nick": "喂鯊魚",
+          "keys": [
+            "user_id",
+            "nickname",
+            "avatar",
+            "xsec_token"
+          ]
+        },
+        "interact": {
+          "liked": false,
+          "liked_count": "39"
+        },
+        "collectedTime": null,
+        "cornerTag": null
+      }
+    },
+    {
+      "url": "//edith.xiaohongshu.com/api/sns/web/v2/note/collect/page?num=30&cursor=6b116e06000000000b0395ed&user_id=5ee2f8b3000000000101c343&image_formats=jpg,webp,avif&xsec_token=&xsec_source=",
+      "status": 200,
+      "kind": "xhr",
+      "code": 0,
+      "success": true,
+      "msg": "成功",
+      "cursor": "6b17deef000000000f030def",
+      "hasMore": true,
+      "noteCount": 10,
+      "dataKeys": [
+        "cursor",
+        "has_more",
+        "notes"
+      ],
+      "firstNote": {
+        "keys": [
+          "user",
+          "interact_info",
+          "xsec_token",
+          "note_id",
+          "display_title",
+          "type",
+          "cover"
+        ],
+        "noteId": "6b0965d60000000025013e67",
+        "xsecToken": "AB2pbAR5uBi6oVcJlasmy5vI-T0McPUcGt9bvOeuyD1_8=",
+        "displayTitle": "不会设计也能做出简洁清爽的Agent前端",
+        "type": "video",
+        "coverKeys": [
+          "info_list",
+          "url_pre",
+          "url_default",
+          "height",
+          "width"
+        ],
+        "coverUrlSample": "http://sns-webpic-qc.xhscdn.com/202612132350/36d5102dd7810d659daa3be3b681410c/spectrum/1040g34o3282rprv7mc1048gueudvjeme",
+        "user": {
+          "userId": "576d5bf95e87e7034196bace",
+          "nick": "Akring",
+          "keys": [
+            "user_id",
+            "nickname",
+            "avatar",
+            "xsec_token"
+          ]
+        },
+        "interact": {
+          "liked": false,
+          "liked_count": "149"
+        },
+        "collectedTime": null,
+        "cornerTag": null
+      }
+    },
+    {
+      "url": "//edith.xiaohongshu.com/api/sns/web/v2/note/collect/page?num=30&cursor=6b17deef000000000f030def&user_id=5ee2f8b3000000000101c343&image_formats=jpg,webp,avif&xsec_token=&xsec_source=",
+      "status": 200,
+      "kind": "xhr",
+      "code": 0,
+      "success": true,
+      "msg": "成功",
+      "cursor": "6b0e67f1000000002c017ecb",
+      "hasMore": true,
+      "noteCount": 10,
+      "dataKeys": [
+        "has_more",
+        "notes",
+        "cursor"
+      ],
+      "firstNote": {
+        "keys": [
+          "display_title",
+          "type",
+          "cover",
+          "user",
+          "interact_info",
+          "xsec_token",
+          "note_id"
+        ],
+        "noteId": "6b13900c000000000e000829",
+        "xsecToken": "AB_wpiMwfG5OYCTKcs0jzGZRHABYqNp_9hMejdSZs5YRA=",
+        "displayTitle": "终于搞定了，五个 AI 协助我上班，我只负责点",
+        "type": "video",
+        "coverKeys": [
+          "height",
+          "width",
+          "info_list",
+          "url_pre",
+          "url_default"
+        ],
+        "coverUrlSample": "http://sns-webpic-qc.xhscdn.com/202612132350/ff45b4d33da45b4a6c14aad28cc727de/1040g2sg328cpf964n6704a14lfsrlosejf5c96o!n",
+        "user": {
+          "userId": "5a6db9ba4eacab3e9337e38e",
+          "nick": "九离 AI",
+          "keys": [
+            "user_id",
+            "nickname",
+            "avatar",
+            "xsec_token"
+          ]
+        },
+        "interact": {
+          "liked": false,
+          "liked_count": "698"
+        },
+        "collectedTime": null,
+        "cornerTag": null
+      }
+    }
+  ],
+  "detail": {
+    "url": "https://www.xiaohongshu.com/user/profile/5ee2f8b3000000000101c343/6b1917d3000000000f03308f?xsec_token=AB963MNbXIAbqvDfKFOwYmnuc9mckYljBTVdWKiz78A1Y=&xsec_source=pc_collect",
+    "evalProbe": {
+      "hasState": "object",
+      "noteKeys": [
+        "prevRouteData",
+        "prevRoute",
+        "commentTarget",
+        "isImgFullscreen",
+        "gotoPage",
+        "firstNoteId",
+        "autoOpenNote",
+        "topCommentId",
+        "highlightDescTexts",
+        "noteDetailMap",
+        "serverRequestInfo",
+        "volume",
+        "recommendVideoMap",
+        "videoFeedType",
+        "rate"
+      ],
+      "mapKeys": [
+        "6b1917d3000000000f03308f",
+        ""
+      ]
+    },
+    "dump": {
+      "notes": [
+        {
+          "id": "6b1917d3000000000f03308f",
+          "keys": [
+            "time",
+            "noteId",
+            "type",
+            "user",
+            "imageList",
+            "atUserList",
+            "lastUpdateTime",
+            "ipLocation",
+            "shareInfo",
+            "title",
+            "desc",
+            "interactInfo",
+            "video",
+            "tagList",
+            "xsecToken"
+          ],
+          "type": "video",
+          "title": "把好看的设计，拆解成AI能照做的配方",
+          "descLen": 546,
+          "descSample": "喜欢一个网站的设计，但说不出它好在哪？\nextract-taste 是一个免费开源的 AI skill：给它一个网址，它会用浏览器真的去量颜色、字体、字号、圆角，挑几条 AI 容易做错的写成规矩，做成一张风格画布，再一块块对着原网站改。\n以后让 AI 做页面时，多说一句「用这份风格」就行。\n\t\n#0",
+          "tagList": [
+            {
+              "name": "AI",
+              "type": "topic"
+            },
+            {
+              "name": "AI工具",
+              "type": "topic"
+            },
+            {
+              "name": "ClaudeCode",
+              "type": "topic"
+            },
+            {
+              "name": "网页设计",
+              "type": "topic"
+            },
+            {
+              "name": "UI设计",
+              "type": "topic"
+            }
+          ],
+          "imageCount": 1,
+          "imageKeys": [
+            "urlDefault",
+            "livePhoto",
+            "height",
+            "width",
+            "url",
+            "infoList",
+            "urlPre",
+            "stream",
+            "fileId",
+            "traceId"
+          ],
+          "imageUrls": [
+            "http://sns-webpic-qc.xhscdn.com/202612132350/e270cb7ae9a05cf428b43f062067ca18/1040g008328i47lfri8e04a3509fkr6g3snc3tao!nd_dft_wlteh_webp_3"
+          ],
+          "videoKeys": [
+            "media",
+            "image",
+            "capa",
+            "mediaV2"
+          ],
+          "videoUrl": "",
+          "interact": {
+            "commentCount": "4",
+            "shareCount": "10",
+            "followed": false,
+            "relation": "none",
+            "liked": false,
+            "collected": true,
+            "niceCount": "",
+            "likedCount": "39",
+            "collectedCount": "54"
+          },
+          "time": 1796806611000,
+          "ipLocation": "澳大利亚"
+        },
+        {
+          "id": "",
+          "keys": [],
+          "type": "",
+          "title": "",
+          "descLen": 0,
+          "descSample": "",
+          "tagList": "undefined",
+          "imageCount": -1,
+          "imageKeys": [],
+          "imageUrls": [],
+          "videoKeys": null,
+          "videoUrl": "",
+          "interact": null,
+          "time": null,
+          "ipLocation": ""
+        }
+      ]
+    },
+    "capturedApiCalls": [
+      {
+        "url": "//edith.xiaohongshu.com/api/sns/web/v1/note/metrics_report",
+        "status": 200,
+        "bodyLen": 61
+      },
+      {
+        "url": "//edith.xiaohongshu.com/api/sns/web/v2/comment/page?note_id=6b1917d3000000000f03308f&cursor=&top_comment_id=&image_formats=jpg,webp,avif&xsec_token=AB963MNbXIAbqvDfKFOwYmnuc9mckYljBTVdWKiz78A1Y%3D",
+        "status": 200,
+        "bodyLen": 3817
+      },
+      {
+        "url": "//edith.xiaohongshu.com/api/sns/web/v1/homefeed",
+        "status": 200,
+        "bodyLen": 59703
+      },
+      {
+        "url": "//edith.xiaohongshu.com/api/sns/web/v1/note/metrics_report",
+        "status": 200,
+        "bodyLen": 61
+      }
+    ]
+  },
+  "images": [
+    {
+      "url": "http://sns-webpic-qc.xhscdn.com/202612132350/e270cb7ae9a05cf428b43f062067ca18/1040g008328i47lfri8e04a3509fkr6g3snc3tao!nd_dft_wlteh_webp_3",
+      "pageCors": {
+        "ok": true,
+        "status": 200,
+        "type": "cors"
+      },
+      "nodeWithReferer": {
+        "status": 200,
+        "contentType": "image/webp",
+        "acao": "*",
+        "bytes": 244432
+      },
+      "nodeNoReferer": {
+        "status": 200,
+        "contentType": "image/webp",
+        "acao": "*",
+        "bytes": 244432
+      }
+    },
+    {
+      "url": "http://sns-webpic-qc.xhscdn.com/202612132350/24c2ff35f6d8b6a70aa8b5453b882940/1040g008328i47lfri8e04a3509fkr6g3snc3tao!n",
+      "pageCors": {
+        "ok": false,
+        "status": 403,
+        "type": "cors"
+      },
+      "nodeWithReferer": {
+        "status": 403,
+        "contentType": "",
+        "acao": "*",
+        "bytes": 0
+      },
+      "nodeNoReferer": {
+        "status": 403,
+        "contentType": "",
+        "acao": "*",
+        "bytes": 0
+      }
+    }
+  ],
+  "finishedAt": "2026-12-13T15:50:29.905Z"
+}

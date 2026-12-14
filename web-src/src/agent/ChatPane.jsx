@@ -115,7 +115,7 @@ function Welcome({ t, onPick }) {
     <div className="agent-welcome">
       <Seal />
       <p className="agent-welcome-title">{t("有什么可以帮你的？")}</p>
-      <p className="agent-welcome-sub">{t("把问题交给朱批，它会结合当前笔记作答。")}</p>
+      <p className="agent-welcome-sub">{t("把问题交给小印，它会结合当前笔记作答。")}</p>
       <div className="agent-suggests">
         <span className="agent-suggests-label">{t("试试这样问")}</span>
         {WELCOME_SUGGESTIONS.map(([prompt, label]) => (
@@ -530,7 +530,7 @@ export function ChatPane({ app, docId }) {
       <header className="agent-head">
         <Seal small />
         <div className="agent-head-titles">
-          <strong className="agent-head-title">{t("助手")}</strong>
+          <strong className="agent-head-title">{t("小印")}</strong>
           <span className="agent-head-provider">{info?.name || t("笔记助手")}</span>
         </div>
         <StatusDot running={running} t={t} />

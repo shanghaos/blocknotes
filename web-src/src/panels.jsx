@@ -1021,6 +1021,14 @@ const readRpWidthFor = (entry) => {
   } catch { return Math.min(max, Math.max(min, 260)); }
 };
 const rpScrollBehavior = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+// 浮卡拖动位置（非固定态）：一张浮卡共用一个位置；固定态贴边停靠不读此值
+const RP_POS_KEY = "bn:rightpane:pos";
+const readRpPos = () => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RP_POS_KEY) || "null");
+    return raw && Number.isFinite(raw.top) && Number.isFinite(raw.left) ? { top: raw.top, left: raw.left } : null;
+  } catch { return null; }
+};
 // 与 App 壳 isMobile 同口径（≤640px）：窄屏下工具条里只留文档相关动作
 function useNarrow() {
   const [isNarrow, setIsNarrow] = useState(() => matchMedia("(max-width: 640px)").matches);
@@ -1070,6 +1078,9 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
   const [collapsed, setCollapsed] = useState(false);
   const [width, setWidth] = useState(readRpWidth);
   const [resizing, setResizing] = useState(false);
+  const [floatPos, setFloatPos] = useState(readRpPos); // 浮卡拖动位置（null = 主题默认落点）
+  const [dragging, setDragging] = useState(false);
+  const dragRef = useRef(null);
   const [refreshing, setRefreshing] = useState(false);
   const [isNarrow, setIsNarrow] = useState(() => matchMedia("(max-width: 640px)").matches);
   const [backlinks, setBacklinks] = useState(null);
@@ -1193,6 +1204,18 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
       document.body.style.userSelect = prevSelect;
     };
   }, [resizing]);
+  // 拖动浮卡期间压制正文选中并给全局抓取光标（同 resizing 口径）
+  useEffect(() => {
+    if (!dragging) return;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = "grabbing";
+    document.body.style.userSelect = "none";
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+    };
+  }, [dragging]);
 
   const onResizeDown = (e) => {
     if (e.button !== 0) return;
@@ -1218,6 +1241,43 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
     e.preventDefault();
     const direction = e.key === "ArrowRight" ? 1 : -1;
     setWidth((value) => rpClamp(value + direction * (side === "left" ? 1 : -1) * 10));
+  };
+  // 浮卡拖动（仅非固定态）：按住头部空白处拖动换位，按钮/分隔条照常点击。
+  // 位置相对 offsetParent（.workarea）记录，钳在容器内 4px，持久化 bn:rightpane:pos。
+  const onHeadDragDown = (e) => {
+    if (pinned || e.button !== 0) return;
+    if (e.target.closest("button, a, input, textarea, select, [role='separator']")) return;
+    const pane = paneRef.current;
+    const parentRect = pane?.offsetParent?.getBoundingClientRect();
+    if (!pane || !parentRect) return;
+    e.preventDefault();
+    const paneRect = pane.getBoundingClientRect();
+    dragRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      top: paneRect.top - parentRect.top,
+      left: paneRect.left - parentRect.left,
+      maxTop: Math.max(4, parentRect.height - paneRect.height - 4),
+      maxLeft: Math.max(4, parentRect.width - paneRect.width - 4),
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragging(true);
+  };
+  const onHeadDragMove = (e) => {
+    const start = dragRef.current;
+    if (!start) return;
+    setFloatPos({
+      top: Math.min(start.maxTop, Math.max(4, start.top + e.clientY - start.y)),
+      left: Math.min(start.maxLeft, Math.max(4, start.left + e.clientX - start.x)),
+    });
+  };
+  const onHeadDragUp = (e) => {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    setDragging(false);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    // pointerup 时上一轮 move 的状态已提交，floatPos 即最终位置
+    try { if (floatPos) localStorage.setItem(RP_POS_KEY, JSON.stringify(floatPos)); } catch { /* 隐私模式下忽略持久化失败 */ }
   };
   const scrollDocTo = (bottom) => {
     const scroller = paneRef.current?.closest(".workarea")?.querySelector(".doc-area");
@@ -1288,15 +1348,28 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
     <aside
       ref={paneRef}
       id="rightpane"
-      className={`rightpane rp-open${pinned ? " rp-pinned" : ""}${resizing ? " rp-resizing" : ""}`}
+      className={`rightpane rp-open${pinned ? " rp-pinned" : ""}${resizing ? " rp-resizing" : ""}${dragging ? " rp-dragging" : ""}`}
       data-tab={tab}
       data-kind={paneEntry ? "pane" : isWhiteboard ? "whiteboard" : "doc"}
       data-side={side}
       data-collapsed={collapsed ? "true" : undefined}
-      style={{ "--rp-width": `${width}px` }}
+      style={{
+        "--rp-width": `${width}px`,
+        // 拖过的浮卡用行内落点盖过主题默认 top/right；固定态贴边停靠，行内值让位给 CSS
+        ...(floatPos && !pinned ? { top: `${floatPos.top}px`, left: `${floatPos.left}px`, right: "auto" } : null),
+      }}
       aria-label={paneEntry ? t(paneEntry.title || paneEntry.id) : t(tab === "outline" ? (isWhiteboard ? "元素面板" : "大纲面板") : tab === "backlinks" ? "反链面板" : "历史面板")}
     >
-      <div className="rp-head" role="toolbar" aria-label={t("面板工具")}>
+      <div
+        className="rp-head"
+        role="toolbar"
+        aria-label={t("面板工具")}
+        title={pinned ? undefined : t("按住拖动浮卡")}
+        onPointerDown={onHeadDragDown}
+        onPointerMove={onHeadDragMove}
+        onPointerUp={onHeadDragUp}
+        onPointerCancel={onHeadDragUp}
+      >
         <span className="rp-title">{paneTitle}</span>
         {tab === "outline" && !isWhiteboard && <span className="rp-count">{outline.length}</span>}
         {tab === "outline" && !isWhiteboard && app.editor?.focusId && <span className="rp-scope">{t("聚焦")}</span>}

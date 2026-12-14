@@ -17,7 +17,16 @@
     "active": true,
     "targets": ["nsis"],
     "icon": ["icons/icon.ico", "icons/icon.png"],
-    "resources": {}
+    "resources": {},
+    "fileAssociations": [
+      {
+        "ext": ["md", "markdown"],
+        "name": "BlockNotes.Markdown",
+        "description": "Markdown 文档（印记）",
+        "mimeType": "text/markdown",
+        "role": "Editor"
+      }
+    ]
   },
   "plugins": {
     "deep-link": {

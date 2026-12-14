@@ -200,3 +200,21 @@ P3: 深链、开机自启（自启依赖 P1）
 ### 8.6 后续修复：点页签变成拖窗口（用户实测报障）
 
 拖拽面挂在**整个 topbar** 上，而页签栏（`TabsBar`）就在其中；页签与 dock 图标都是 `div` 形交互簇，不在让位清单（`button, a, input, …`）里 → 按下页签直接触发 `startDragging()` 模态循环吞掉 mouseup，click 不落地（切不了页签），双击关页签被自计时双击识别成最大化，dock 指针排序拖拽同受干扰。修法：`useShellDrag` 让位清单补 `.tab` 与 `.sy-dock-item`（空间切换器/笔记本切换器本就是 `<button>`，天然让位）。验证（CDP `Input.dispatchMouseEvent` 真实输入路径）：点非激活页签 → active 翻转 + `view` 切换；切回文档页签 ✓；dock 图标点击照常开页签；窗口未被最大化。教训：**拖拽面的让位判定要按「交互簇」划，不能只按元素标签划**——顶栏里 div 形的交互组件（页签、dock 项）是最容易漏的两类。
+
+### 8.7 系统级 Markdown 关联（2026-12-14）
+
+**语义定为「导入后跳转」**：资源管理器双击 .md → 壳读取文件 → `POST /api/docs-import` 落入当前空间第一个笔记本（与前端导入弹层的缺省一致）→ 主窗跳到新文档。外部文件**原位编辑不做**——印记的存储模型是空间内 `docs/<id>.md`（frontmatter + 块 id），任意路径的可写挂载是另一个量级的功能。
+
+**实现**：`tauri.conf.json` `bundle.fileAssociations`（`ext: [md, markdown]`、ProgId `BlockNotes.Markdown`、Editor）——仅安装版生效，NSIS 在装/升级时写注册；壳 `extract_file_args`（单实例转发与冷启动两路都接，跳过 `--quit`/深链参数）→ `decode_text`（UTF-8 优先、GBK 回退、剥 BOM，与前端 decodeText 同口径，encoding_rs）→ 标题语义与前端一致：正文有 H1 时不传 title（内核从 H1 提取），无 H1 传文件名 → `open_markdown_files` 批量导入（多选全落库）+ 跳第一个新文档（doc id 过字符集闸再进 eval）。壳单测 12→15（文件参数提取/解码回退/H1 检测）。
+
+**验证**（本机）：二次实例转发 UTF-8 样例 → 标题「测试导入」（H1 提取）、主窗跳 `#/d/<id>`；转发 GBK 样例（无 H1）→ 标题 `gbk-note`（文件名）、正文块「一段 GBK 编码的正文…」零乱码（内核侧字节核对）；冷启动带文件参数同链路 ✓。
+
+**已知边界**：① 关联仅在安装/升级时注册（NSIS），开发态用 `blocknotes-desktop.exe 路径.md` 直接测；② 是否成为 .md 的默认打开方式取决于 Windows 的 UserChoice 保护——已有默认编辑器（Typora 等）时不被抢，印记会出现在「打开方式」清单；③ 重复导入同一文件会产生重复文档（无源路径记账，演进项：frontmatter 记源路径做幂等）。
+
+### 8.8 后续修复：设置页「桌面」开关保存失败（用户实测报障，2026-12-14）
+
+前端 `api()` 只发 `content-type`，设置页的 `PUT /api/desktop/settings` 被内核写头门禁 403 拒掉 → 走 catch 弹「桌面设置保存失败」（`showTitleBar` 等 5 个开关全中）。二期冒烟只测了 API 直连带头的一侧，前端这一侧没断言。修法：`api()` 对 `/api/desktop/` 前缀**自动附** `X-Blocknotes-Desktop: 1`（同源请求带自定义头不触发预检，drive-by 闸门语义不变；按前缀自动附，新增桌面调用不会再漏）。防回归：`smoke_desktop.mjs` 加「前端产物携带桌面写头」断言（24 项）。验证：curl 双向对照（无头 403/带头 200）；设置对话框真实点击「融入式标题栏」开关（CDP `Input.dispatchMouseEvent`）→ 落库翻转、无失败 toast、复原正常。
+
+### 8.9 后续修复：通知横幅来源显示「Windows PowerShell」（用户实测报障，2026-12-14）
+
+WinRT toast 必须挂在系统注册过的 AppUserModelID（AUMID）下才显示正确来源名。两层叠加导致来源成了 PowerShell：① 通知插件（`tauri-plugin-notification` 2.8.1 `desktop.rs`）**只在 exe 不位于 `target\debug|release` 时**才设 app_id（拿目录当「已安装」的启发式）——开发态壳回落 PowerShell AppID；② 即便设了 AUMID，系统里没人注册它，横幅来源依旧不可信。修法：壳 setup 里做**纯注册表 toast 身份注册**（`HKCU\Software\Classes\AppUserModelId\app.blocknotes.desktop` 挂 DisplayName「印记」，Win10 1903+ 支持，幂等写）；Windows 下绕开插件、直接 `tauri_winrt_notification::Toast::new(<AUMID>)` 发布（0.8.1 API 是 `.title/.text1/.show`）；`notify_undelivered`/`notify_busy_kept` 统一走 `show_toast()`。验证：注册表键实况（DisplayName=印记）→ test 端点入队 → 壳 4s 轮询弹出 → 右下角截图横幅来源为「印记」。**注册是全局按 AUMID 生效的**——安装位旧壳（插件路径设同一 identifier）不发新代码横幅也立即正确；release 产物随后补编。

@@ -9,3 +9,7 @@ desktop/gen/
 node_modules/
 .codegraph/
 %SystemDrive%/
+
+# 小红书探针（一次性实验）：报告可留，浏览器 profile 含登录 cookie，绝不入库
+scratch/xhs-probe/.profile/
+scratch/xhs-probe/report.json

@@ -373,6 +373,62 @@ ctx.docKinds.register({
 11. **内置原生插件零构建。** `plugin/bundled-plugins/` 的原生插件靠手写 `createElement`，语法错误只在浏览器冒烟才暴露（飞书采集首版多写了一个右括号，就是这样被发现的）。建议每写完跑一次 `node --check`，或引入构建。
 12. ~~**buddy 宿主对聚合工具名的解析未实测。**~~ **已关闭（2026-12-08，读 buddy 源码定性）**：buddy 的路由解析是 `mcp_tool` 里的 `rest.split_once("__")`（只按第一个 `__` 切分，剩余为不透明工具名），注释明确支持工具名含双下划线——`mcp__plugin-blocknotes__feishu-collector__collector_status` 解析为服务器 `plugin-blocknotes` + 工具 `feishu-collector__collector_status`，无风险。通用宿主（workbuddy 等）无前缀拼接，直接见原始名。
 
+## 6. 主题插件贡献点（2026-12-13）
+
+主题作为插件贡献点落地（仿图标包的「资源型」+ 注册表「贡献型」先例，第十一张表）。
+核心判断：配色单一事实源 `theme.css` 的分层（§0 别名桥 → §1 亮色全量 → §2 墨夜差量）
+意味着「换主题 = 换令牌值」，主题插件只需以更高层叠的 `<link>` 覆盖变量，下游语义色
+由别名桥派生自动跟随——机制全部是新增，不碰内置两套主题的任何色值。
+
+### 6.1 清单约定
+
+`plugin.json` 新增 `theme: { mode: "light" | "dark" | "both" }`；主题插件允许无
+`main`（纯 CSS），`css` 字段即主题本体。CSS 约定只写变量覆盖：`--cinnabar` 等原色
+与表面令牌按 `:root`（亮色）与 `:root[data-theme="dark"]`（暗色）写差量，别名桥派生
+其余；不写结构性规则、不用 `!important`（约定写进插件文档，内核不做校验）。
+
+### 6.2 内核放行（siyuan.rs）
+
+`native_plugins()` 对「`theme.mode` 合法」的无 `main` 插件放行进 `/api/plugins`，
+payload 透出 `theme` 字段（声明非法按无界面插件旧规过滤）；`list_installed()` 同形
+透出 `theme`，且这类插件不标 `headless`（有可见贡献）。有 `main` 的插件声明
+`theme` 照常执行 JS，其 css 按主题选择在位。
+
+### 6.3 前端合成层
+
+- 注册表：`registry.js` 第十一张表 `themesRegistry`，条目
+  `{ id: "<插件名>/<mode>", name, displayName, mode, cssHref }`，`both` 按亮暗各登记
+  一条（cssHref 相同）。
+- 宿主：`host.js` `mountNative` 按 `theme.mode` 登记进主题表（撤销随 `trackUndo`
+  走既有卸载链路），`main` 变为可选——纯 CSS 主题插件登记即完成；主题 css 不走通用
+  css 注入（主题只在被选中时在位，未选中的插件不得悄悄覆盖令牌）。
+- 应用器：`api.js` 新增 `bn.themePlugin`（选中的主题插件名，空 = 内置），与 `bn.theme`
+  基模式正交。`applyThemePlugin()` 是唯一的 DOM 副作用：对照「当前基模式 × 已登记
+  主题」决定 `#bn-theme-plugin-style` link 的在位与指向。**主题绑定基模式**：mode 不
+  含当前基模式（如 mode=light 的主题在暗色下）或插件停用/卸载（注册表查不到）时自动
+  回落内置——回落只是撤 link，选择保留，切回即恢复。对账点：`loadAll` 收尾（首次
+  权威对账；`initTheme` 刻意不对账）、基模式切换、`destroyAll`（立即回落）。
+- 防 FOUC：`index.html` body 末尾的内联脚本（先于入口模块执行）读 `bn.themePlugin`
+  + `bn.themePluginHref`（应用器在对账成功时维护的 cssHref 缓存）注入主题 link。
+  位置有讲究：构建后的主样式表 link 由 vite 落在 head 末尾，主题 link 必须 appendChild
+  到 head 末尾（排在主样式表之后）才能按层叠覆盖令牌——head 中段注入会被压住。
+  缓存失效 404 无害，宿主就绪后纠正。
+- 设置页：外观页签「主题模式」下方出「主题插件」选择器（内置配色 + 各主题插件按当前
+  基模式过滤；无主题插件时不渲染该项）；管理页出「主题插件」徽标。
+
+### 6.4 示例与分发
+
+示例插件 `plugin/bundled-plugins/theme-sepia`（羊皮纸，mode=both）进内置集市清单与
+默认安装名单（老空间经 M5 §3.8 补装机制获得一次）。主题插件就是普通插件包：集市/
+工坊草稿预览零新通道（`mountDraft` 照旧注入 css 预览）。
+
+### 6.5 落地记录（2026-12-13）
+
+内核 `siyuan.rs` 两处；前端 `registry.js` / `host.js` / `api.js` / `index.html` /
+`controller.js` / `settings.jsx` / `plugin-manager.jsx` / `i18n.js`；冒烟
+`smoke/smoke_theme_plugin.mjs`。个性化主题色（设置页「主题色」）是内联 `--primary`，
+优先级高于任何样式表，主题插件天然不破坏它；锁定 accent 的可选声明留待有需求再做。
+
 ## 附录 A：核对时发现的既有缺陷（已修复）
 
 **发现（2026-12-07）**：多维表格的 sidecar 目录 `databases/` 不在数据快照与空间迁移的目录清单内，与当时 README「同步、快照、空间迁移自动覆盖」的说法不符。同步是排除法，不受影响（按代码判断，未实测）。
