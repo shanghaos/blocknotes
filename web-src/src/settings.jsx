@@ -582,6 +582,18 @@ function AppearanceTab({ app }) {
   };
   const currentAccent = app.accent || DEFAULT_ACCENTS[app.theme] || DEFAULT_ACCENTS.light;
 
+  // 主题插件候选（§6）：按当前基模式过滤（mode=both 双模都出），同插件去重；
+  // 注册表版本号驱动重渲染（主题插件启停/空间切换重载后候选增减）
+  useSyncExternalStore(pluginRegistry.themes.subscribe, () => pluginRegistry.themes.version);
+  const themeOptions = [];
+  for (const item of pluginRegistry.themes.all()) {
+    if (item.mode !== app.theme && item.mode !== "both") continue;
+    if (!themeOptions.some((exist) => exist.name === item.name)) themeOptions.push(item);
+  }
+  // 当前基模式下实际生效的选择：选中的主题不含该基模式时显示内置（合成层已回落）
+  const effectiveThemePlugin = themeOptions.some((item) => item.name === app.themePlugin)
+    ? app.themePlugin : "";
+
   return (
     <>
       <div className="cfg-panel">
@@ -617,6 +629,30 @@ function AppearanceTab({ app }) {
             <button className={app.theme === "dark" ? "active" : ""} onClick={() => setTheme("dark")}><SlotIcon slot="moon" />{t("深色")}</button>
           </div>
         </div>
+        {themeOptions.length > 0 && (
+          <div className="cfg-item" data-theme-plugin-options="true">
+            <div className="cfg-meta">
+              <div className="cfg-label">{t("主题插件")}</div>
+              <div className="cfg-desc">{t("以 CSS 变量覆盖内置配色的主题；不含当前亮暗模式的主题自动回落内置")}</div>
+            </div>
+            <div className="cfg-ctrl">
+              <Select
+                value={effectiveThemePlugin}
+                onValueChange={(value) => app.setThemePlugin(value)}
+              >
+                <SelectTrigger id="theme-plugin" className="cfg-select" aria-label={t("主题插件")}>
+                  <SelectValue placeholder={t("内置配色")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="">{t("内置配色")}</SelectItem>
+                  {themeOptions.map((item) => (
+                    <SelectItem key={item.id} value={item.name}>{item.displayName}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        )}
         <div className="cfg-item">
           <div className="cfg-meta">
             <div className="cfg-label">{t("主题色")}</div>

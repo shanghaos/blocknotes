@@ -3,7 +3,7 @@
 // 命令式内核（contenteditable）与受控渲染相克，这里刻意不把 editor 放进
 // React 状态——同步点只有 emit() 一个。
 
-import { DocSaver, api, debounce, decryptDoc, encryptDoc, getAccent, getTabAccentLine, initTheme, initUiFont, setAccent as applyAccent, setTabAccentLine as applyTabAccentLine, setTheme as applyTheme, setUiFont as applyUiFont, setUiFontSize as applyUiFontSize, toast, toggleTheme, vaultLock, vaultStatus } from "./api.js";
+import { DocSaver, api, debounce, decryptDoc, encryptDoc, getAccent, getTabAccentLine, getThemePlugin, initTheme, initUiFont, setAccent as applyAccent, setTabAccentLine as applyTabAccentLine, setTheme as applyTheme, setThemePlugin as applyThemePluginSelection, setUiFont as applyUiFont, setUiFontSize as applyUiFontSize, toast, toggleTheme, vaultLock, vaultStatus } from "./api.js";
 import { t } from "./i18n.js";
 import { SIDE_PANE_EXIT_MS } from "./ui-motion.js";
 import { Editor } from "./editor/editor.js";
@@ -968,6 +968,7 @@ export class AppController {
   async init({ container }) {
     this.container = container;
     this.theme = initTheme();
+    this.themePlugin = getThemePlugin(); // 主题插件选择（§6；实际生效与否由合成层对账）
     this.accent = getAccent();
     this.tabAccentLine = applyTabAccentLine(getTabAccentLine());
     const uiFont = initUiFont();
@@ -1548,6 +1549,14 @@ export class AppController {
   };
 
   toggleTheme = () => this.setTheme(toggleTheme());
+
+  // 主题插件选择（§6）：空串回落内置。选择与生效解耦——mode 不含当前基模式或
+  // 插件停用时合成层只撤 link，选择保留
+  setThemePlugin = (name) => {
+    this.themePlugin = applyThemePluginSelection(name);
+    this.emit();
+    return this.themePlugin;
+  };
 
   setAccent = (accent) => {
     this.accent = applyAccent(accent);

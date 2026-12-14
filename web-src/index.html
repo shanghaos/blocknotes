@@ -71,6 +71,25 @@
       }, 500);
     }, 3000);
   </script>
+  <script>
+    // 主题插件合成层（api.js applyThemePlugin 同口径，键名同口径）：赶在入口模块
+    // 之前按缓存注入选中的主题插件样式。必须放 body 末尾、且 appendChild 到 head
+    // 末尾——构建后的主样式表 link 由 vite 落在 head 最后，主题插件 link 只有排在
+    // 它之后才能按层叠覆盖内置令牌（head 中段注入会被主样式表压住）。href 取上次
+    // 有效对账的缓存（api.js 维护）；失效 404 无害，宿主就绪后的 applyThemePlugin
+    // 会纠正或撤离。这里只注入缓存里的 href，不校验有效性。
+    try {
+      const themePlugin = localStorage.getItem("bn.themePlugin");
+      const themePluginHref = localStorage.getItem("bn.themePluginHref");
+      if (themePlugin && themePluginHref) {
+        const link = document.createElement("link");
+        link.id = "bn-theme-plugin-style";
+        link.rel = "stylesheet";
+        link.href = themePluginHref;
+        document.head.appendChild(link);
+      }
+    } catch { /* 存储可选 */ }
+  </script>
   <script type="module" src="/src/main.jsx"></script>
 </body>
 </html>

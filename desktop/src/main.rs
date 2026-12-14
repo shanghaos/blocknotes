@@ -52,6 +52,51 @@ static PAGE_RELOADS: AtomicU32 = AtomicU32::new(0);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Windows toast 的 AppUserModelID（= 壳 identifier）。Win10 1903+ 支持纯注册表
+/// toast 注册：`HKCU\Software\Classes\AppUserModelId\<AUMID>` 挂上 DisplayName 后，
+/// 横幅来源显示注册名；不注册时底层 crate/插件回落 PowerShell——横幅来源就成了
+/// 「Windows PowerShell」（用户实测报障的根因）。
+#[cfg(windows)]
+const TOAST_AUMID: &str = "app.blocknotes.desktop";
+
+/// 纯注册表 toast 身份注册（幂等）：键上挂 DisplayName，跟随托盘语言。失败只记
+/// 日志——没注册上时横幅来源回落原始 AUMID/系统兜底，标题与正文不受影响。
+/// IconUri 不设（图标需独立文件，后续随安装目录补）。
+#[cfg(windows)]
+fn register_toast_identity() {
+    use std::os::windows::process::CommandExt;
+    let display = if ZH.load(Ordering::SeqCst) { "印记" } else { "BlockNotes" };
+    let key = format!("HKCU\\Software\\Classes\\AppUserModelId\\{TOAST_AUMID}");
+    let result = std::process::Command::new("reg")
+        .args(["add", &key, "/v", "DisplayName", "/t", "REG_SZ", "/d", display, "/f"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    match result {
+        Ok(status) if status.success() => {}
+        Ok(status) => eprintln!("blocknotes desktop: toast 身份注册未成功（reg 退出码 {:?}）", status.code()),
+        Err(e) => eprintln!("blocknotes desktop: toast 身份注册失败：{e}"),
+    }
+}
+
+/// 系统 toast 统一出口。Windows：直接以壳 AUMID 发布——绕开通知插件「仅安装态
+///（exe 不在 target 目录下）才设 app_id」的目录启发式，开发态不再回落 PowerShell；
+/// 注册表身份在 setup 注册。非 Windows：插件 builder（notify-rust）。
+fn show_toast(app: &tauri::AppHandle, title: &str, body: &str) {
+    #[cfg(windows)]
+    {
+        let _ = app; // 插件面不用了；保留形参让两平台调用点同形
+        let _ = tauri_winrt_notification::Toast::new(TOAST_AUMID)
+            .title(title)
+            .text1(body)
+            .show();
+    }
+    #[cfg(not(windows))]
+    {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = app.notification().builder().title(title).body(body).show();
+    }
+}
+
 fn set_address(address: &str) {
     *ADDRESS.write().unwrap() = Some(address.to_string());
 }
@@ -440,7 +485,6 @@ fn reconcile_stale_page(app: &tauri::AppHandle) {
 /// 通知轮询（4s，照 buddy notify_undelivered）：取未投递项 → 系统 toast → ack。
 /// 开关关时只 ack 不弹（队列不积压）。
 fn notify_undelivered(app: &tauri::AppHandle) {
-    use tauri_plugin_notification::NotificationExt;
     let Some(address) = address_string() else { return };
     let Some(status) = http::get_json(&format!("http://{address}"), "/api/desktop/notifications") else {
         return;
@@ -459,7 +503,7 @@ fn notify_undelivered(app: &tauri::AppHandle) {
         }
         let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("印记");
         let body = item.get("body").and_then(|v| v.as_str()).unwrap_or("");
-        let _ = app.notification().builder().title(title).body(body).show();
+        show_toast(app, title, body);
     }
     if !ids.is_empty() {
         let _ = http::post_json(&format!("http://{address}"), "/api/desktop/notifications/delivered", &serde_json::json!({ "ids": ids }));
@@ -527,6 +571,91 @@ fn register_deep_link(app: &tauri::AppHandle) {
     }
 }
 
+// ---------- 系统级 Markdown 关联（§8.7）：双击 .md → 导入当前空间 → 跳转新文档 ----------
+
+/// argv 里的 .md/.markdown 文件参数（跳过程序名；`--quit` 等开关在调用方已消费）。
+/// 只收实际存在的文件——「打开方式」会传绝对路径，写错的参数静默忽略。
+fn extract_file_args(args: &[String]) -> Vec<PathBuf> {
+    args.iter()
+        .skip(1)
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
+/// 文本解码：UTF-8 优先（含 BOM 剥除），GBK 回退——与前端导入弹层的 decodeText 同口径。
+fn decode_text(bytes: &[u8]) -> Result<String, String> {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(bytes);
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Ok(text.to_string());
+    }
+    let (text, _, had_errors) = encoding_rs::GBK.decode(bytes);
+    if had_errors {
+        return Err("文件既不是 UTF-8 也不是 GBK 编码".into());
+    }
+    Ok(text.into_owned())
+}
+
+/// 正文有无一级标题：有则让内核从 H1 提取标题（不传 title），无则用文件名兜底——
+/// 与前端导入弹层「无 H1 才用文件名预填」同一语义（kernel 的 title 参数非空会压过 H1）。
+fn markdown_has_h1(markdown: &str) -> bool {
+    markdown.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed.starts_with("# ") || trimmed == "#"
+    })
+}
+
+/// 读一个外部 .md 并导入当前空间的第一个笔记本（与前端导入弹层的缺省选择一致）。
+/// 返回新文档 id。
+fn import_markdown_file(address: &str, path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("读取失败：{e}"))?;
+    let markdown = decode_text(&bytes)?;
+    let notebook_id = http::get_json(&format!("http://{address}"), "/api/notebooks")
+        .and_then(|value| value.get("notebooks").and_then(|v| v.as_array()).cloned())
+        .and_then(|items| items.first().cloned())
+        .and_then(|nb| nb.get("id").and_then(|v| v.as_str()).map(str::to_string))
+        .ok_or_else(|| "当前空间没有可用笔记本".to_string())?;
+    let mut body = serde_json::json!({ "notebookId": notebook_id, "markdown": markdown });
+    if !markdown_has_h1(&markdown) {
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("导入的文档");
+        body["title"] = serde_json::json!(stem);
+    }
+    let doc = http::post_json(&format!("http://{address}"), "/api/docs-import", &body)
+        .ok_or_else(|| "导入接口失败（内核忙或不可达）".to_string())?;
+    doc.get("id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| "导入接口未返回文档 id".to_string())
+}
+
+/// 批量导入并跳转：逐个导入（多选打开的全部落库），主窗跳到第一个新文档；
+/// 全部失败时只把窗口唤回（错误细节在 stderr）。
+fn open_markdown_files(app: &tauri::AppHandle, paths: &[PathBuf]) {
+    let Some(address) = address_string() else { return };
+    let mut first_doc: Option<String> = None;
+    for path in paths {
+        match import_markdown_file(&address, path) {
+            Ok(doc_id) => {
+                first_doc.get_or_insert(doc_id);
+            }
+            Err(e) => eprintln!("blocknotes desktop: 导入 {} 失败：{e}", path.display()),
+        }
+    }
+    show_main(app);
+    if let (Some(doc_id), Some(window)) = (first_doc, app.get_webview_window("main")) {
+        // 文档 id 由内核生成（字母数字），过一道字符集闸再进 eval，与深链同纪律
+        if doc_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            let _ = window.eval(&format!("location.replace('#/d/{doc_id}')"));
+        }
+    }
+}
+
 // ---------- 退出与监督 ----------
 
 /// 壳退出时结束本壳拉起的内核（exitStopsKernel 偏好可关）：仅当发现文件里的 pid
@@ -568,13 +697,12 @@ fn kill_spawned_kernel(app: &tauri::AppHandle) {
 
 /// 409 保留的用户可见提示（托盘仍在，可从托盘再开窗口）。
 fn notify_busy_kept(app: &tauri::AppHandle) {
-    use tauri_plugin_notification::NotificationExt;
     let (title, body) = if ZH.load(Ordering::SeqCst) {
         ("印记", "内核仍有写入进行中，已保持运行")
     } else {
         ("BlockNotes", "Kernel is busy and keeps running")
     };
-    let _ = app.notification().builder().title(title).body(body).show();
+    show_toast(app, title, body);
 }
 
 #[cfg(windows)]
@@ -687,7 +815,13 @@ fn main() {
                     return;
                 }
             }
-            show_main(app);
+            // 系统级 Markdown 关联（§8.7）：「打开方式 → 印记」时文件路径随 argv 转发进来
+            let files = extract_file_args(&args);
+            if files.is_empty() {
+                show_main(app);
+            } else {
+                open_markdown_files(app, &files);
+            }
         }))
         // 系统通知（P2）：Rust 侧 builder 直调，不占 capability 面
         .plugin(tauri_plugin_notification::init())
@@ -714,6 +848,8 @@ fn main() {
                 std::env::var("BLOCKNOTES_SHELL_LANG").map(|v| v != "en").unwrap_or(true),
                 Ordering::SeqCst,
             );
+            #[cfg(windows)]
+            register_toast_identity(); // toast 身份注册（幂等）：横幅来源显示「印记」而非 PowerShell
             let dir = data_dir(&handle);
             let _ = std::fs::create_dir_all(&dir);
             *DATA_DIR.write().unwrap() = Some(dir.clone());
@@ -741,6 +877,12 @@ fn main() {
                     build_tray(&handle);
                     spawn_background_services(&handle);
                     register_deep_link(&handle);
+                    // 系统级 Markdown 关联（§8.7）：冷启动带 .md 文件参数（双击文件 /
+                    // 「打开方式」）——首实例路径，导入并跳转
+                    let file_args = extract_file_args(&std::env::args().collect::<Vec<String>>());
+                    if !file_args.is_empty() {
+                        open_markdown_files(&handle, &file_args);
+                    }
                     std::thread::spawn(move || supervise(handle, dir));
                     Ok(())
                 }
@@ -841,6 +983,49 @@ mod tests {
         let addr = mock_kernel(200, r#"{"settings":{"showTitleBar":false}}"#);
         apply_prefs(&addr, None);
         assert!(!SHOW_TITLE_BAR.load(Ordering::SeqCst), "内核确认融入式 → 无框");
+    }
+
+    #[test]
+    fn extract_file_args_filters_extensions_and_missing_files() {
+        let dir = temp_dir("fileargs");
+        let md = dir.join("笔记.md");
+        let gmk = dir.join("legacy.markdown");
+        let txt = dir.join("note.txt");
+        std::fs::write(&md, b"x").unwrap();
+        std::fs::write(&gmk, b"x").unwrap();
+        std::fs::write(&txt, b"x").unwrap();
+        let args = vec![
+            "blocknotes-desktop.exe".to_string(),
+            md.to_string_lossy().to_string(),
+            txt.to_string_lossy().to_string(),
+            "--quit".to_string(),
+            dir.join("不存在.md").to_string_lossy().to_string(),
+            gmk.to_string_lossy().to_string(),
+        ];
+        let picked = extract_file_args(&args);
+        assert_eq!(picked, vec![md, gmk], "只收存在的 .md/.markdown，开关与缺失文件忽略");
+    }
+
+    #[test]
+    fn decode_text_prefers_utf8_and_falls_back_to_gbk() {
+        assert_eq!(decode_text("中文正文".as_bytes()).unwrap(), "中文正文");
+        // UTF-8 BOM 剥除
+        assert_eq!(decode_text(&[0xEF, 0xBB, 0xBF]).unwrap(), "");
+        let bom = [0xEFu8, 0xBB, 0xBF].iter().copied().chain("有 BOM 的正文".as_bytes().iter().copied()).collect::<Vec<u8>>();
+        assert_eq!(decode_text(&bom).unwrap(), "有 BOM 的正文");
+        // GBK：0xD6 0xD0 0xCE 0xC4 = 「中文」
+        assert_eq!(decode_text(&[0xD6, 0xD0, 0xCE, 0xC4]).unwrap(), "中文");
+        // 两者都不是 → 报错而不是出乱码
+        assert!(decode_text(&[0xFF, 0xFE, 0x00, 0xD9]).is_err(), "UTF-16 一类字节流应报错");
+    }
+
+    #[test]
+    fn markdown_has_h1_detects_only_level_one() {
+        assert!(markdown_has_h1("# 标题\n正文"));
+        assert!(markdown_has_h1("\n\n  # 缩进的也算"));
+        assert!(!markdown_has_h1("## 二级不算\n正文也是"));
+        assert!(markdown_has_h1("#"), "裸 # 行是空一级标题，算有 H1");
+        assert!(!markdown_has_h1("普通段落"));
     }
 
     #[test]

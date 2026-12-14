@@ -973,6 +973,7 @@ export function PluginsTab({ app }) {
               <div className="cfg-space-name">
                 <span className="truncate">{plugin.displayName || plugin.name}</span>
                 {plugin.api === "blocknotes" && <span className="cfg-badge">{t("原生")}</span>}
+                {plugin.theme && <span className="cfg-badge" title={t("主题插件：以 CSS 变量覆盖内置配色，到设置→外观选择")}>{t("主题插件")}</span>}
                 {plugin.headless && <span className="cfg-badge" title={t("无界面插件：只参与后台服务、能力缝与 MCP 聚合，没有设置页")}>{t("后台插件")}</span>}
                 {plugin.service && <span className="cfg-badge" title={t("伴生服务：内核拉起的常驻进程，需要本机提供运行时")}>{t("伴生服务")}</span>}
                 <span className={`cfg-badge ${status.tone}`}>{t(status.label)}</span>

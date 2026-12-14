@@ -1,0 +1,38 @@
+{
+  "startedAt": "2026-12-13T15:46:04.178Z",
+  "attachedUrl": "https://www.xiaohongshu.com/explore/65b11892000000002d001c5e?xsec_token=ABZssbhP012ZookP2k_I7a6g3T4UYAvxbyROuHWYLWTn8=&xsec_source=pc_user",
+  "signer": {
+    "beforeNav": {
+      "webmsxyw": "function",
+      "enc": "undefined"
+    },
+    "onFavPage": {
+      "webmsxyw": "function"
+    }
+  },
+  "pages": [
+    {
+      "page": 1,
+      "status": 200,
+      "cursorSent": "",
+      "nextCursor": "",
+      "noteCount": 0,
+      "notesSample": [],
+      "topKeys": [
+        "code",
+        "success",
+        "msg",
+        "data"
+      ]
+    }
+  ],
+  "detail": {
+    "initialStatePresent": true
+  },
+  "images": [],
+  "unsignedReplay": {
+    "status": 406,
+    "sample": "{\"code\":-1,\"success\":false}"
+  },
+  "finishedAt": "2026-12-13T15:46:15.499Z"
+}

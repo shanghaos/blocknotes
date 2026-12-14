@@ -1,0 +1,14 @@
+[blocknotes][bazaar] 默认安装插件 "homepage"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "Lucide-icon"@"2.1"
+[blocknotes][bazaar] 默认安装插件 "material-file-icons"@"1.0.0"
+[blocknotes][bazaar] 默认安装插件 "siyuan-notehelper"@"1.8.59"
+[blocknotes][bazaar] 默认安装插件 "feishu-collector"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "model-center"@"0.4.0"
+[blocknotes][bazaar] 默认安装插件 "agent"@"0.1.0"
+[blocknotes][bazaar] 默认安装插件 "knowledge-graph"@"1.0.1"
+[blocknotes][bazaar] 默认安装插件 "theme-sepia"@"0.1.0"
+[blocknotes] http://127.0.0.1:24771 data=scratch/rp-drag-verify/data
+[2m2026-12-14T10:05:49.428621Z[0m [32m INFO[0m [2mblocknotes::services[0m[2m:[0m [services] agent 已拉起 port=6032 pid=8988: E:\workspace\Project\blocknotes\rust\target\release\blocknotes.exe agent-serve --port 6032 --kernel-port 24771 --kernel-pid 48380 --data E:\workspace\Project\blocknotes\scratch\rp-drag-verify\data --plugin-dir E:\workspace\Project\blocknotes\scratch\rp-drag-verify\data\siyuan-plugins\agent
+[agent] agent-serve 已启动 port=6032 kernel=24771
+[2m2026-12-14T10:05:49.780480Z[0m [32m INFO[0m [2mblocknotes::services[0m[2m:[0m [services] feishu-collector 已拉起 port=6035 pid=34996: node E:\workspace\Project\blocknotes\scratch\rp-drag-verify\data\siyuan-plugins\feishu-collector\service\index.mjs
+[feishu-collector] 伴生服务已就绪 http://127.0.0.1:6035

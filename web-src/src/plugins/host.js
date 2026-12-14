@@ -11,9 +11,9 @@ import {
   SiyuanPlugin, SiyuanDialog, SiyuanEventBus,
   showMessage, hideMessage, confirm,
 } from "../siyuan/shim.js";
-import { api } from "../api.js";
+import { api, applyThemePlugin } from "../api.js";
 import { contextShape, createPluginContext } from "./context.js";
-import { blockRenderRegistry, commandsRegistry, docKindsRegistry, docksRegistry, topbarRegistry, ENVELOPE_LANG } from "./registry.js";
+import { blockRenderRegistry, commandsRegistry, docKindsRegistry, docksRegistry, themesRegistry, topbarRegistry, ENVELOPE_LANG } from "./registry.js";
 
 const JSON_HEADERS = { "content-type": "application/json" };
 
@@ -170,6 +170,8 @@ class PluginHost {
         editor.render();
       }
       if (this.docks.length) this.activeDock = null; // 不自动展开，等用户点
+      // 主题登记完成后做首次权威对账（initTheme 刻意不对账，见 api.js 合成层注释）
+      applyThemePlugin();
       // 启停与空间切换的重载走到这里：清单已换新，开着但插件已不在的页签收掉
       this.closeStalePluginTabs();
     })();
@@ -226,19 +228,39 @@ class PluginHost {
     }
   }
 
-  // 原生方言：清单校验（版本门槛）→ css 注入 → import() → activate(ctx)。
+  // 原生方言：清单校验（版本门槛）→ css 注入 / 主题登记 → import() → activate(ctx)。
   // 失败只记进 errors（插件管理页显示原因），不影响其它插件。
   async mountNative(entry, generation = this.loadGeneration) {
     const name = entry?.name || "(unnamed)";
     try {
       if (!entry.loadable) throw new Error(entry.reason || "不满足 engines.blocknotes 版本要求");
-      if (entry.css) {
+      // 主题插件（§6）：theme.mode 合法且带 css 才登记进主题表。主题 css 不走下方
+      // 通用注入——主题只在被选中（api.js 合成层按 bn.themePlugin 对账）时才在位，
+      // 未选中的主题插件不得悄悄覆盖内置令牌。声明 theme 且带 main 的插件照常执行 JS，
+      // 其 css 同样按主题选择在位（主题插件的 css 即主题）。
+      const themeMode = entry.theme?.mode;
+      const isTheme = (themeMode === "light" || themeMode === "dark" || themeMode === "both") && entry.css;
+      if (isTheme) {
+        const cssHref = `/plugins/${encodeURIComponent(name)}/${entry.css}`;
+        for (const mode of themeMode === "both" ? ["light", "dark"] : [themeMode]) {
+          this.trackUndo(name, themesRegistry.register({
+            id: `${name}/${mode}`, name, displayName: entry.displayName || name, mode, cssHref,
+          }, name));
+        }
+      } else if (entry.css) {
         const link = document.createElement("link");
         link.id = `bn-plugin-style-${name}`;
         link.rel = "stylesheet";
         link.href = `/plugins/${encodeURIComponent(name)}/${entry.css}`;
         document.head.appendChild(link);
         this.pluginStyles.push(link);
+      }
+      if (!entry.main) {
+        // 纯 CSS 主题插件：登记即完成，没有 JS 可执行
+        this.petals.push({ name, displayName: entry.displayName || name, version: entry.version, native: true });
+        console.log(`[plugin-host] 主题插件已登记 ${name}@${entry.version}`);
+        this.emit();
+        return;
       }
       const ctx = createPluginContext({ host: this, entry });
       // import map 链路：入口默认导出插件对象；回退形态：默认导出工厂，收到 ctx
@@ -599,6 +621,8 @@ class PluginHost {
       for (const undo of undos) { try { undo(); } catch { /* 尽力而为 */ } }
     }
     this.pluginUndos.clear();
+    // 主题表已随撤销函数清空：同步撤离主题插件 link，立刻回落内置配色（不等重载完成）
+    applyThemePlugin();
     for (const style of this.pluginStyles) style.remove();
     this.plugins = [];
     this.natives = [];

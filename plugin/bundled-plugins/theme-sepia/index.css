@@ -1,0 +1,67 @@
+/* 羊皮纸主题（theme-sepia，主题插件示例）。主题插件约定（§6）：
+ * - 只写 :root（亮色）与 :root[data-theme="dark"]（暗色）的变量覆盖，不写结构性
+ *   规则、不用 !important；覆盖原色与表面即可，其余语义色由内置 theme.css §0 别名
+ *   桥派生自动跟随。这里只写与内置不同的令牌（同分层、同差量思路）。
+ * - 亮色：暖调羊皮纸 + 咖啡渐变画布；暗色：深咖啡夜。 */
+
+/* ---------- 亮色：羊皮纸 ---------- */
+:root {
+  /* 原色：赭石强调、橄榄与暖草绿，墨换成深咖啡 */
+  --cinnabar: #9a5b2e;
+  --moss: #6d6a3f;
+  --amber: #a06e1e;
+  --grass: #5e7a3a;
+  --ink: #33291e;
+
+  /* 表面：羊皮纸三层面 + 咖啡渐变画布 */
+  --background: #f3ecdd;
+  --canvas: #efe4cf;
+  --panel: #f3ecdd;
+  --card: #faf5ea;
+  --canvas-gradient: linear-gradient(to top, #f0e2cf 0%, #f6ead2 99%, #f6ead2 100%);
+
+  /* 文字与线 */
+  --muted-foreground: #7d6f5c;
+  --fg-faint: #a89a83;
+  --quote: #8a7c67;
+  --border: #e2d5bd;
+  --border-faint: #ece1cc;
+  --rp-track: rgba(51, 41, 30, 0.05);
+
+  /* 其余差量 */
+  --primary-foreground: #fdf9f0;
+  --mark: rgba(233, 196, 106, 0.55);
+  --callout-caution: #8f4a1f;
+  --wb-canvas-dark: #221a12;
+  --overlay: rgba(43, 33, 22, 0.4);
+  --shadow: 0 8px 28px rgba(51, 41, 30, 0.16);
+  --shadow-soft: 0 3px 14px rgba(51, 41, 30, 0.06);
+}
+
+/* ---------- 暗色：深咖啡夜 ---------- */
+:root[data-theme="dark"] {
+  --cinnabar: #d98e54;
+  --moss: #a8a06a;
+  --amber: #d3a24a;
+  --grass: #9dba6c;
+  --ink: #e8ddcc;
+
+  --background: #1a1511;
+  --canvas: #120e0b;
+  --panel: #201a15;
+  --card: #28211a;
+
+  --muted-foreground: #a3937d;
+  --fg-faint: #6f6252;
+  --quote: #7d7060;
+  --border: #352c22;
+  --border-faint: #2a221b;
+  --rp-track: rgba(0, 0, 0, 0.26);
+
+  --mark: rgba(233, 196, 106, 0.3);
+  --callout-caution: #e0975f;
+  --wb-canvas-dark: #120e0b;
+  --overlay: rgba(0, 0, 0, 0.45);
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  --shadow-soft: 0 3px 16px rgba(0, 0, 0, 0.24);
+}
