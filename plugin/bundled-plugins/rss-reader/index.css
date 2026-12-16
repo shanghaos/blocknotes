@@ -1,0 +1,524 @@
+/* rss-reader 样式：取色全部走宿主 theme.css 令牌（--foreground/--muted-foreground/
+ * --border/--card/--panel/--popover/--accent/--radius），不写主题色值，亮暗自动适配；
+ * .rss- 前缀避免与宿主冲突。按钮复用全局 .bn-btn。 */
+
+.rss-host {
+  /* 页签容器自己做容器查询基准：窄容器三栏降级纵向（json-render 同款手段） */
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.rss-app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  color: var(--foreground);
+}
+
+/* ---------- 顶栏 ---------- */
+
+.rss-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.rss-filters {
+  display: flex;
+  gap: 2px;
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  border-radius: var(--radius, 8px);
+  padding: 2px;
+}
+
+.rss-filter {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 12px;
+  border-radius: calc(var(--radius, 8px) - 2px);
+  cursor: pointer;
+}
+
+.rss-filter:hover {
+  color: var(--foreground);
+}
+
+.rss-filter.active {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+
+.rss-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.rss-sync-hint {
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  border-bottom: 1px solid var(--border-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rss-sync-hint.error {
+  color: var(--danger);
+}
+
+/* ---------- 三栏 ---------- */
+
+.rss-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+/* 左栏：源列表 */
+.rss-feeds {
+  width: 200px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+}
+
+.rss-feed {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius, 8px);
+  cursor: pointer;
+}
+
+.rss-feed:hover {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+
+.rss-feed.active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.rss-feed-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rss-feed-name.error {
+  text-decoration: line-through;
+  color: var(--muted-foreground);
+}
+
+.rss-badge {
+  flex: none;
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.rss-badge.zero {
+  background: transparent;
+  color: var(--fg-faint);
+}
+
+/* 中栏：条目列表 */
+.rss-list {
+  width: 340px;
+  flex: none;
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rss-entry {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius, 8px);
+  cursor: pointer;
+}
+
+.rss-entry:hover {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+
+.rss-entry.active {
+  background: var(--card);
+  border-color: var(--border);
+}
+
+.rss-entry.read {
+  opacity: 0.62;
+}
+
+.rss-entry-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.rss-entry.read .rss-entry-title {
+  font-weight: 400;
+}
+
+.rss-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  align-self: center;
+}
+
+.rss-entry-title-text {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.rss-star {
+  flex: none;
+  color: var(--amber);
+  font-size: 12px;
+}
+
+.rss-entry-meta {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.rss-entry-feed {
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rss-entry-summary {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 右栏：阅读视图 */
+.rss-reader {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 16px 20px 32px;
+  background: var(--card);
+}
+
+.rss-reader-head {
+  border-bottom: 1px solid var(--border-faint);
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+}
+
+.rss-reader-title {
+  margin: 0 0 6px;
+  font-size: 18px;
+  line-height: 1.4;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.rss-reader-meta {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  margin-bottom: 10px;
+}
+
+.rss-reader-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.rss-reader-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* 阅读正文（净化后的 HTML）：排版走墨的浓淡，链接走朱砂 */
+.rss-reader-content {
+  font-size: 14px;
+  line-height: 1.75;
+  color: var(--foreground);
+  word-break: break-word;
+}
+
+.rss-reader-content p {
+  margin: 0 0 12px;
+}
+
+.rss-reader-content h1,
+.rss-reader-content h2,
+.rss-reader-content h3,
+.rss-reader-content h4,
+.rss-reader-content h5,
+.rss-reader-content h6 {
+  margin: 20px 0 10px;
+  line-height: 1.4;
+}
+
+.rss-reader-content img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius, 8px);
+}
+
+.rss-reader-content a {
+  color: var(--accent);
+}
+
+.rss-reader-content blockquote {
+  margin: 12px 0;
+  padding: 4px 14px;
+  border-left: 3px solid var(--border);
+  color: var(--muted-foreground);
+}
+
+.rss-reader-content pre {
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  padding: 10px 12px;
+  border-radius: var(--radius, 8px);
+  overflow-x: auto;
+  font-size: 13px;
+}
+
+.rss-reader-content code {
+  font-size: 13px;
+}
+
+.rss-reader-content table {
+  border-collapse: collapse;
+  margin: 12px 0;
+}
+
+.rss-reader-content td,
+.rss-reader-content th {
+  border: 1px solid var(--border);
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
+.rss-reader-content hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 16px 0;
+}
+
+/* ---------- 空态 ---------- */
+
+.rss-empty {
+  padding: 32px 16px;
+  text-align: center;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+/* ---------- 订阅管理对话框 ---------- */
+
+.rss-dialog-mask {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--foreground) 32%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 90;
+}
+
+.rss-dialog {
+  width: min(560px, calc(100vw - 48px));
+  max-height: min(70vh, 640px);
+  display: flex;
+  flex-direction: column;
+  background: var(--popover);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 8px);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--foreground) 18%, transparent);
+  padding: 16px;
+}
+
+.rss-dialog-title {
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+
+.rss-dialog-add {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.rss-add-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.rss-dialog-error {
+  font-size: 12px;
+  color: var(--danger);
+  margin-bottom: 8px;
+}
+
+.rss-dialog-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rss-dialog-feed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-faint);
+  border-radius: var(--radius, 8px);
+}
+
+.rss-dialog-feed-main {
+  min-width: 0;
+}
+
+.rss-dialog-feed-title {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rss-dialog-feed-url {
+  font-size: 12px;
+  color: var(--fg-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rss-dialog-feed-error {
+  font-size: 12px;
+  color: var(--danger);
+  margin-top: 2px;
+}
+
+.rss-dialog-feed-ok {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  margin-top: 2px;
+}
+
+.rss-dialog-feed-actions {
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+
+.rss-dialog-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+/* ---------- 窄容器堆叠（主区页签宽度 < 900px 时三栏改纵向） ---------- */
+
+@container (max-width: 900px) {
+  .rss-body {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .rss-feeds {
+    width: auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    overflow: visible;
+  }
+
+  .rss-feed {
+    width: auto;
+  }
+
+  .rss-list {
+    width: auto;
+    flex: none;
+    max-height: 40%;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .rss-reader {
+    flex: 1;
+    min-height: 240px;
+  }
+}

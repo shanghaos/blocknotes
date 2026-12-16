@@ -363,6 +363,35 @@
         "type": "local",
         "path": "plugin/bundled-plugins/xhs-favorites"
       }
+    },
+    {
+      "name": "rss-reader",
+      "kind": "plugin",
+      "displayName": {
+        "default": "RSS Reader",
+        "zh_CN": "RSS 订阅",
+        "en_US": "RSS Reader"
+      },
+      "description": {
+        "default": "Subscribe to RSS/Atom feeds and read them in a dedicated tab: feed management, manual refresh, unread/starred state, in-app reading of embedded content, and one-click save of an article as a note. Fetching runs in a companion service (Node.js ≥ 22 required).",
+        "zh_CN": "订阅 RSS/Atom 源并在独立页签里阅读：订阅源管理、手动刷新、未读/星标、内嵌正文的面板内阅读、一键把文章存为笔记。抓取在伴生服务里进行，需要本机安装 Node.js（≥ 22）。",
+        "en_US": "Subscribe to RSS/Atom feeds and read them in a dedicated tab: feed management, manual refresh, unread/starred state, in-app reading of embedded content, and one-click save of an article as a note. Fetching runs in a companion service (Node.js ≥ 22 required)."
+      },
+      "version": "0.1.0",
+      "author": "blocknotes",
+      "category": "官方",
+      "keywords": [
+        "RSS",
+        "订阅",
+        "阅读器",
+        "Atom",
+        "rss"
+      ],
+      "compat": "verified",
+      "package": {
+        "type": "local",
+        "path": "plugin/bundled-plugins/rss-reader"
+      }
     }
   ]
 }
