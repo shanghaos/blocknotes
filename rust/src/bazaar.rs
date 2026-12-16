@@ -66,7 +66,7 @@ pub const STAGING_DIR: &str = ".bazaar-staging";
 pub const MARKER_FILE: &str = "blocknotes-market.json";
 /// 空间插件目录内的默认安装标记：首次挂载装好指定内置包后写入，之后不再自动补装。
 const DEFAULT_PLUGINS_MARKER: &str = ".blocknotes-default-plugins.json";
-const DEFAULT_PLUGIN_NAMES: [&str; 10] = ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent", "knowledge-graph", "theme-sepia", "xhs-favorites"];
+const DEFAULT_PLUGIN_NAMES: [&str; 11] = ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent", "knowledge-graph", "theme-sepia", "xhs-favorites", "rss-reader"];
 const REMOTE_TTL_MS: i64 = 6 * 3600 * 1000;
 const REMOTE_STALE_MS: i64 = 24 * 3600 * 1000;
 const REFRESH_RETRY_MS: i64 = 5 * 60 * 1000;
