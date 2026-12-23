@@ -65,7 +65,7 @@ fn error_response(error: AppError) -> Response {
         "NOT_FOUND" => StatusCode::NOT_FOUND,
         "FORBIDDEN" => StatusCode::FORBIDDEN,
         "INVALID_INPUT" | "INVALID_PATH" | "PATH_UNWRITABLE" | "VAULT_WRONG_PASSWORD" => StatusCode::BAD_REQUEST,
-        "VERSION_CONFLICT" | "HAS_DOCS" | "SYNC_BUSY" | "SPACE_BUSY" | "SNAPSHOT_BUSY" | "WORKSPACE_BUSY" | "TARGET_NOT_EMPTY" | "PATH_NOT_EMPTY" | "PATH_IN_USE" | "BAZAAR_BUSY" | "BAZAAR_LATEST" | "BAZAAR_FINISHED" | "FINGERPRINT_CHANGED" | "ALREADY_ENCRYPTED" | "NOT_ENCRYPTED" | "VAULT_NOT_CONFIGURED" | "VAULT_ALREADY_CONFIGURED" => StatusCode::CONFLICT,
+        "VERSION_CONFLICT" | "HAS_DOCS" | "SYNC_BUSY" | "SPACE_BUSY" | "SNAPSHOT_BUSY" | "WORKSPACE_BUSY" | "TARGET_NOT_EMPTY" | "PATH_NOT_EMPTY" | "PATH_IN_USE" | "BAZAAR_BUSY" | "BAZAAR_LATEST" | "BAZAAR_FINISHED" | "FINGERPRINT_CHANGED" | "ALREADY_ENCRYPTED" | "NOT_ENCRYPTED" | "VAULT_NOT_CONFIGURED" | "VAULT_ALREADY_CONFIGURED" | "UPDATE_BUSY" => StatusCode::CONFLICT,
         "VAULT_LOCKED" => StatusCode::LOCKED,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
@@ -192,6 +192,8 @@ pub async fn serve(args: Args, data_dir: PathBuf) -> crate::Result<()> {
     let bazaar = Arc::new(bazaar::Bazaar::with_base(&root, &spaces.root_dir, Some(&active))?);
     // 上次运行中断的安装会留下暂存目录：启动时清掉一小时以前的
     bazaar::sweep_staging(&store.data_dir);
+    // 桌面壳自动更新（三期 §6.6）：状态中枢初始化（数据目录 + 对外版本号），随后挂周期检查 ticker
+    crate::desktop_update::init(&data_dir, &version);
     let state = Arc::new(Mutex::new(AppState {
         root_dir: root.clone(),
         web_dir,
@@ -255,6 +257,8 @@ pub async fn serve(args: Args, data_dir: PathBuf) -> crate::Result<()> {
     });
     // 优雅停机（二期 /api/shutdown + Ctrl+C）：通道收到信号后在途请求跑完才退出；
     // 写入侧本有 workspace_lock 互斥，SQLite 崩溃安全只是兜底。
+    // 自动更新周期检查（三期 §6.6）：启动 30s 后首查、每 6h 一拍，偏好开关在 ticker 内消费
+    crate::desktop_update::spawn_ticker(state.clone());
     let shutdown = crate::desktop::shutdown_signal();
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
@@ -961,6 +965,47 @@ async fn handle_desktop_api(
         let mut state_guard = state.lock().await;
         let n = state_guard.desktop.notify("test", "印记", "这是一条测试通知（桌面壳通知链路验证）", Value::Null);
         return Some(json_response(StatusCode::CREATED, json!({ "notification": { "id": n.id } })));
+    }
+    // —— 自动更新（三期 §6.6，desktop_update.rs）：状态中枢在内核，壳与前端轮询同一份。
+    // check 始终 200（phase=failed 承载错误，前端按 phase 渲染）；download/install 的
+    // 状态冲突走错误码（UPDATE_BUSY → 409）。
+    if desktop_path == "update" && method == Method::GET {
+        return Some(match crate::desktop_update::get() {
+            Some(manager) => json_response(StatusCode::OK, json!({ "update": manager.status() })),
+            None => error_response(AppError::new("UPDATE_UNAVAILABLE", "更新服务未初始化（当前进程不伺服桌面壳）")),
+        });
+    }
+    if desktop_path == "update/check" && method == Method::POST {
+        if !authorized { return Some(error_response(forbidden())); }
+        return Some(match crate::desktop_update::get() {
+            Some(manager) => json_response(StatusCode::OK, json!({ "update": manager.check().await })),
+            None => error_response(AppError::new("UPDATE_UNAVAILABLE", "更新服务未初始化（当前进程不伺服桌面壳）")),
+        });
+    }
+    if desktop_path == "update/download" && method == Method::POST {
+        if !authorized { return Some(error_response(forbidden())); }
+        let Some(manager) = crate::desktop_update::get() else {
+            return Some(error_response(AppError::new("UPDATE_UNAVAILABLE", "更新服务未初始化（当前进程不伺服桌面壳）")));
+        };
+        // 前置检查与状态占位在锁内同步完成；网络 IO 交给独立任务（fetch_package 一步
+        // 完成下载 + SHA-256 校验，完成/失败写回状态，成功还入队通知弹系统 toast）
+        let pending = match manager.begin_download() {
+            Ok(pending) => pending,
+            Err(error) => return Some(error_response(error)),
+        };
+        let task_state = state.clone();
+        tokio::spawn(async move { manager.run_download(task_state, pending).await; });
+        return Some(json_response(StatusCode::OK, json!({ "update": manager.status() })));
+    }
+    if desktop_path == "update/install" && method == Method::POST {
+        if !authorized { return Some(error_response(forbidden())); }
+        return Some(match crate::desktop_update::get() {
+            Some(manager) => match manager.request_install() {
+                Ok(()) => json_response(StatusCode::OK, json!({ "update": manager.status() })),
+                Err(error) => error_response(error),
+            },
+            None => error_response(AppError::new("UPDATE_UNAVAILABLE", "更新服务未初始化（当前进程不伺服桌面壳）")),
+        });
     }
     None
 }

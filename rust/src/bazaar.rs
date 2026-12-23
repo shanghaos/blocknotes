@@ -162,7 +162,7 @@ fn base_is_loopback(base: &Base) -> bool {
 }
 
 /// 验签用的公钥：环境变量覆盖（测试钩子）优先，否则用编译期内嵌公钥。
-fn signing_pubkey() -> Result<[u8; 32], AppError> {
+pub(crate) fn signing_pubkey() -> Result<[u8; 32], AppError> {
     let text = std::env::var(ENV_SIGNING_PUBKEY).ok().map(|value| value.trim().to_string()).filter(|value| !value.is_empty()).unwrap_or_else(|| SIGNING_PUBKEY.to_string());
     let bytes = hex::decode(text).map_err(|_| AppError::invalid("集市签名公钥不是合法 hex"))?;
     let len = bytes.len();
@@ -199,7 +199,7 @@ fn github_api_base() -> String {
     }
 }
 
-fn short_error(error: reqwest::Error) -> String { error.without_url().to_string() }
+pub(crate) fn short_error(error: reqwest::Error) -> String { error.without_url().to_string() }
 
 pub fn http_client() -> Result<reqwest::Client, AppError> {
     reqwest::Client::builder()
@@ -212,7 +212,7 @@ pub fn http_client() -> Result<reqwest::Client, AppError> {
 }
 
 /// 流式读完响应体并卡体积上限（不信任 Content-Length）。
-async fn read_capped(mut response: reqwest::Response, max: usize, what: &str) -> Result<Vec<u8>, AppError> {
+pub(crate) async fn read_capped(mut response: reqwest::Response, max: usize, what: &str) -> Result<Vec<u8>, AppError> {
     if response.content_length().is_some_and(|length| length > max as u64) {
         return Err(AppError::new("BAZAAR_SIZE", format!("{what}超过体积上限")));
     }
@@ -519,6 +519,10 @@ impl Progress {
     pub fn set(&self, received: u64, total: u64) {
         self.received.store(received, Relaxed);
         if total > 0 { self.total.store(total, Relaxed); }
+    }
+    /// 当前读数（received, total）——desktop_update 的下载进度透出用。
+    pub fn counts(&self) -> (u64, u64) {
+        (self.received.load(Relaxed), self.total.load(Relaxed))
     }
 }
 
@@ -938,7 +942,7 @@ fn enforce_signature(base: &Base, state: SignatureState) -> Result<SignatureStat
 }
 
 /// 签名文件内容：一行 base64 的 64 字节 ed25519 签名（容忍首尾空白）。
-fn decode_signature(text: &str) -> Result<ed25519_dalek::Signature, AppError> {
+pub(crate) fn decode_signature(text: &str) -> Result<ed25519_dalek::Signature, AppError> {
     let line = text.trim();
     use base64::Engine as _;
     let bytes = base64::engine::general_purpose::STANDARD.decode(line)
@@ -1731,10 +1735,11 @@ mod tests {
         fs::write(existing.join("custom.txt"), b"keep").unwrap();
 
         let installed = ensure_default_plugins(&root, &siyuan).unwrap();
-        assert_eq!(installed.len(), 9, "十默认减去已存在的 homepage（M4 加入 model-center、M5 加入 agent、知识图谱 §3.11、主题插件 theme-sepia §6、xhs-favorites 2026-12-14）");
+        // 名单从常量推导（rss M1 提交把 rss-reader 加进常量但漏改了这里——2026-12-23 修复）
+        assert_eq!(installed.len(), DEFAULT_PLUGIN_NAMES.len() - 1, "默认清单减去已存在的 homepage");
         assert_eq!(siyuan.get_installed("homepage").unwrap().manifest["version"], "9.9.9");
         assert!(existing.join("custom.txt").exists());
-        for name in ["Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent", "knowledge-graph", "theme-sepia", "xhs-favorites"] {
+        for name in DEFAULT_PLUGIN_NAMES.iter().filter(|name| **name != "homepage") {
             assert!(siyuan.get_installed(name).is_some());
             assert_eq!(read_json(siyuan.plugins_dir.join(name).join(MARKER_FILE)).unwrap()["catalog"], "builtin");
         }

@@ -41,6 +41,9 @@ static ADDRESS: RwLock<Option<String>> = RwLock::new(None);
 /// 数据目录：退出钩子的归属判定要用。
 static DATA_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 static POPUP_SEQ: AtomicU32 = AtomicU32::new(0);
+/// 更新交接进行中（三期 §6.6）：置位后监督线程不再拉起内核——安装器正在替换文件，
+/// 旧内核再被拉起会跟安装器抢文件锁。
+static UPDATE_HANDOFF: AtomicBool = AtomicBool::new(false);
 /// 主窗页面最近一次「融入式就绪」心跳（前端每 5s 发 bn:shell-page-ready）。
 /// None = 从未就绪（页面还是旧构建，没有这段代码）。
 static LAST_PAGE_READY: Mutex<Option<std::time::Instant>> = Mutex::new(None);
@@ -531,6 +534,15 @@ fn spawn_background_services(app: &tauri::AppHandle) {
             notify_undelivered(&app);
         });
     }
+    // 更新交接轮询（5s，三期 §6.6）：状态中枢在内核，壳只认 installRequested。
+    // BLOCKNOTES_SHELL_URL（开发驱动壳）下整线程不启动——开发壳绝不交接安装。
+    if std::env::var("BLOCKNOTES_SHELL_URL").is_err() {
+        let app = app.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            poll_update_install(&app);
+        });
+    }
 }
 
 // ---------- 深链（P3 §6.5）：blocknotes://doc/<id>?f=<block> ----------
@@ -705,6 +717,120 @@ fn notify_busy_kept(app: &tauri::AppHandle) {
     show_toast(app, title, body);
 }
 
+// ---------- 更新交接（三期 §6.6，docs/2026-12-13-blocknotes-desktop-shell.zh-CN.md） ----------
+// 状态中枢在内核（desktop_update.rs）：壳 5s 轮询 GET /api/desktop/update，只认
+// installRequested 请求（前端「重启并安装」按钮在 isTauriShell 下才会点亮）。交接 =
+// 无条件停内核 → 延迟 2s 拉起安装器 → 退出壳。与退出钩子（kill_spawned_kernel，忙时
+// 可保留内核）语义不同：装包必须停内核——旧内核进程锁着 blocknotes.exe，装不进去。
+
+/// 从更新状态 JSON 判定是否该执行安装交接（纯函数，单测覆盖）：ready + installRequested
+/// + 安装器路径非空。文件存在性由调用方核（IO 不进纯函数）。
+fn update_install_target(status: &serde_json::Value) -> Option<String> {
+    if status.get("phase").and_then(serde_json::Value::as_str) != Some("ready") {
+        return None;
+    }
+    if !status.get("installRequested").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        return None;
+    }
+    status.get("installerPath").and_then(serde_json::Value::as_str).map(str::trim).filter(|path| !path.is_empty()).map(str::to_string)
+}
+
+fn poll_update_install(app: &tauri::AppHandle) {
+    let Some(address) = address_string() else { return };
+    let Some(status) = http::get_json(&format!("http://{address}"), "/api/desktop/update")
+        .and_then(|value| value.get("update").cloned())
+    else {
+        return;
+    };
+    let Some(installer) = update_install_target(&status) else { return };
+    if !Path::new(&installer).is_file() {
+        eprintln!("blocknotes desktop: 更新交接跳过：安装包不在了（{installer}）");
+        return;
+    }
+    install_update_and_exit(app, &installer);
+}
+
+/// 安装交接：置位 UPDATE_HANDOFF（先于停内核，防监督线程复活旧内核）→ 无条件停
+/// 内核 → 延迟拉起安装器 → 退出壳。延迟 2s 让本壳进程先死，NSIS 不撞壳 exe 文件锁；
+/// cmd wrapper 藏窗（CREATE_NO_WINDOW），安装器本体显示 UI。
+fn install_update_and_exit(app: &tauri::AppHandle, installer: &str) {
+    eprintln!("blocknotes desktop: 更新交接：停内核 → 安装器 {installer}");
+    UPDATE_HANDOFF.store(true, Ordering::SeqCst);
+    terminate_kernel_for_update(app);
+    if let Err(e) = spawn_delayed_installer(installer) {
+        // 拉起失败也要退：内核已停、监督已哑，留着只会是个没内核的空壳
+        eprintln!("blocknotes desktop: 安装器拉起失败（{e}），仍退出壳");
+    }
+    app.exit(0);
+}
+
+/// 更新交接的停内核：本壳拉起的用记录 pid，复用实例用发现文件里的 pid（健康可达才
+/// 动手）。409 忙时有界等待（每 1s 重试最长 8s）后 taskkill 强制——装包没有「保留」
+/// 语义，写入没排完就硬杀（SQLite 崩溃安全），知情权给一条 toast。
+fn terminate_kernel_for_update(app: &tauri::AppHandle) {
+    let Some(data_dir) = DATA_DIR.read().unwrap().clone() else { return };
+    let spawned = SPAWNED_KERNEL_PID.load(Ordering::SeqCst);
+    let pid = if spawned != 0 {
+        spawned
+    } else {
+        kernel_info(&data_dir).map(|(_, pid)| pid).unwrap_or(0)
+    };
+    if pid == 0 {
+        return;
+    }
+    let address = ADDRESS.read().unwrap().clone().unwrap_or_default();
+    let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        match http::shutdown_kernel(&format!("http://{address}")) {
+            Some(200..=299) => {
+                // 优雅受理后等消亡（Job Object 在进程死亡瞬间收割伴生服务），5s 未退视为排空卡住
+                let exit_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while kernel_healthy(&address) && std::time::Instant::now() < exit_deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                eprintln!("blocknotes desktop: 更新交接，内核停机完成（pid {pid}）");
+                return;
+            }
+            Some(409) => {
+                if std::time::Instant::now() >= wait_deadline {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            // 404（旧内核无端点）或其他状态/连接失败：转硬杀（内核已死时无害）
+            _ => break,
+        }
+    }
+    let (title, body) = if ZH.load(Ordering::SeqCst) {
+        ("印记", "内核仍有写入进行中，已强制结束（更新安装）")
+    } else {
+        ("BlockNotes", "Kernel was busy and has been stopped (update)")
+    };
+    show_toast(app, title, body);
+    let killed = kill_process(pid);
+    eprintln!("blocknotes desktop: 更新交接，结束内核 pid {pid}（killed={killed}）");
+}
+
+#[cfg(windows)]
+fn spawn_delayed_installer(installer: &str) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("cmd")
+        .args(["/C", "timeout", "/t", "2", "/nobreak", ">nul", "&&", installer])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+}
+
+#[cfg(not(windows))]
+fn spawn_delayed_installer(installer: &str) -> std::io::Result<()> {
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg("sleep 2; exec \"$0\"")
+        .arg(installer)
+        .spawn()
+        .map(|_| ())
+}
+
 #[cfg(windows)]
 fn kill_process(pid: u32) -> bool {
     use std::os::windows::process::CommandExt;
@@ -733,6 +859,10 @@ fn supervise(app: tauri::AppHandle, data_dir: PathBuf) {
     let mut attempt = 0u32;
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3));
+        // 更新交接进行中：安装器正在替换安装目录，旧内核绝不复活（壳马上就退出）
+        if UPDATE_HANDOFF.load(Ordering::SeqCst) {
+            return;
+        }
         let Some(address) = address_string() else { continue };
         if kernel_healthy(&address) {
             dead_streak = 0;
@@ -1078,5 +1208,33 @@ mod tests {
         assert_eq!(pick_download_name(Some("download"), Some("notes-export.md")), "notes-export.md");
         assert_eq!(pick_download_name(None, None), "export.md");
         assert_eq!(pick_download_name(Some(""), Some("a.txt")), "a.txt");
+    }
+
+    // ---- 更新交接决策（三期 §6.6，纯函数） ----
+
+    fn update_status(phase: &str, install_requested: bool, installer: &str) -> serde_json::Value {
+        serde_json::json!({
+            "phase": phase,
+            "installRequested": install_requested,
+            "installerPath": installer,
+        })
+    }
+
+    #[test]
+    fn update_install_target_needs_ready_requested_and_path() {
+        // 三条件齐备才交接
+        assert_eq!(
+            update_install_target(&update_status("ready", true, "C:\\inst\\setup.exe")).as_deref(),
+            Some("C:\\inst\\setup.exe")
+        );
+        // 未请求 / 未就绪 / 路径缺失或空白 → 不交接
+        assert_eq!(update_install_target(&update_status("ready", false, "C:\\inst\\setup.exe")), None);
+        assert_eq!(update_install_target(&update_status("downloading", true, "C:\\inst\\setup.exe")), None);
+        assert_eq!(update_install_target(&update_status("failed", true, "C:\\inst\\setup.exe")), None);
+        assert_eq!(update_install_target(&update_status("ready", true, "")), None);
+        assert_eq!(update_install_target(&update_status("ready", true, "  ")), None);
+        // 字段缺失（旧内核无端点形状）一律不交接
+        assert_eq!(update_install_target(&serde_json::json!({})), None);
+        assert_eq!(update_install_target(&serde_json::json!({ "phase": "ready", "installRequested": true })), None);
     }
 }

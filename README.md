@@ -811,18 +811,35 @@ bin/blocknotes.exe serve --port 4391 --data D:/notes --open   # 固定端口 + �
 笔记本并跳转新文档，UTF-8/GBK 自动识别、无 H1 用文件名做标题；开发态用
 `blocknotes-desktop.exe 路径.md` 直接测）。
 
-壳的形态偏好（融入式标题栏、关闭进托盘、退出停内核、系统通知、开机自启）
-存内核 `GET/PUT /api/desktop/settings`（设置页「桌面」分组），壳每 5s 轮询镜像；
-融入式标题栏隐藏系统标题栏、顶栏出窗口按钮与拖拽面（仅壳内生效，浏览器/冒烟
-不受影响）。`POST /api/shutdown`（带 `X-Blocknotes-Shutdown` 头门禁）做优雅停机。
-深链 `blocknotes://doc/<id>?f=<block>`（安装版自动注册，路由到 `#/d/<id>`）。
-Agent 回合完成/失败、等待审批经内核通知队列出系统 toast（agent-serve 直调入队）。
-设计文档与落地记录：`docs/2026-12-13-blocknotes-desktop-shell.zh-CN.md`。
+壳的形态偏好（融入式标题栏、关闭进托盘、退出停内核、系统通知、开机自启、
+自动检查更新）存内核 `GET/PUT /api/desktop/settings`（设置页「桌面」分组），壳
+每 5s 轮询镜像；融入式标题栏隐藏系统标题栏、顶栏出窗口按钮与拖拽面（仅壳内
+生效，浏览器/冒烟不受影响）。`POST /api/shutdown`（带 `X-Blocknotes-Shutdown`
+头门禁）做优雅停机。深链 `blocknotes://doc/<id>?f=<block>`（安装版自动注册，
+路由到 `#/d/<id>`）。Agent 回合完成/失败、等待审批经内核通知队列出系统 toast
+（agent-serve 直调入队）。设计文档与落地记录：
+`docs/2026-12-13-blocknotes-desktop-shell.zh-CN.md`。
+
+**自动更新**（壳+内核一体，NSIS 重装即整体换新）：状态中枢在内核
+`GET /api/desktop/update`（`POST …/check|download|install` 三个动作端点，写头
+门禁同桌面接口）。内核启动 30s 后与每 6h 拉更新清单 `latest.json`（默认源
+LAN Gitea raw `desktop-release/latest.json`，env `BLOCKNOTES_UPDATE_MANIFEST_URL`
+可换渠道），SHA-256 校验安装包，清单可选 ed25519 验签（专用公钥）；发现新版
+弹系统通知，设置「关于」页「软件更新」面板可手动检查/下载/「重启并安装」——
+安装由壳交接（停内核 → 延迟拉起 NSIS 安装包 → 退出壳），安装完成后重开即新版。
 
 ```bash
 bash scripts/start-desktop.sh        # 开发：复用 .dev-data 里 dev:all 的内核；壳窗口伺服 web/ 构建产物（无 HMR）
 cd desktop && cargo tauri build      # NSIS 安装包 → desktop/target/release/bundle/nsis/（resources 自动带 bin/blocknotes.exe、web/ 等）
 ```
+
+**发布新版本（CI/CD）**：推 tag `v*` 即自动发布——`.gitea/workflows/release.yml`
+在 Windows runner 上构建内核 + web + NSIS 安装包，建 Gitea release 上传安装包，
+生成 `desktop-release/latest.json`（sha256 + 可选 ed25519 签名，私钥在仓库
+secret `BLOCKNOTES_UPDATE_SIGNING_KEY`）并推送到 master 的 raw 路径（内核默认
+清单源）。手动生成清单用 `node scripts/make-update-manifest.mjs --installer
+<安装包> --url <下载直链> [--notes-zh … --min-version …]`。版本比较与
+`plugin.json` 的对外版本对齐（`/api/health` 的 `version`）。
 
 安装进 buddy：插件市场 → 本地目录安装，源填
 `local-dir:E:\workspace\Project\buddy\plugins\blocknotes`。安装后

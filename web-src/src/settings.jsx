@@ -6,7 +6,7 @@
 // 设置内容铺进页签（复用同一 SettingsSurface）；对话框本体仍可拖拽移动与右下角缩放。
 // 进出场由 App 的 AnimatePresence 驱动（motion）；退出期间 useIsPresent() 为 false，对话框置为不可交互。
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { motion, useIsPresent } from "motion/react";
 import { api, fmtTime, toast, UI_FONT_PRESETS, UI_FONT_SIZES, vaultChangePassword, vaultLock, vaultStatus } from "./api.js";
 import { vaultDialog } from "./vault-dialog.jsx";
@@ -1237,6 +1237,103 @@ function SyncTab() {
 
 // ---------- 关于 ----------
 
+// ---------- 软件更新（三期 §6.6，docs/2026-12-13-blocknotes-desktop-shell.zh-CN.md） ----------
+// 状态中枢在内核 /api/desktop/update（desktop_update.rs）；壳 5s 轮询同一份状态只认
+// installRequested——「重启并安装」→ POST update/install 置标志 → 壳轮询认走（停内核
+// → 延迟拉起 NSIS 安装器 → 退出壳）。浏览器直开时安装按钮置灰（交接必须由壳进程执行），
+// 检查/下载照常可用。checking/downloading 期间 2s 轮询刷新进度。
+
+function UpdatePanel() {
+  const { t } = useI18n();
+  const inShell = isTauriShell();
+  const locale = getLocale();
+  const [update, setUpdate] = useState(null); // null = 加载中；false = 旧内核无端点
+  const [busy, setBusy] = useState(false);
+  const refresh = useCallback(() => {
+    return api("GET", "/api/desktop/update")
+      .then((data) => setUpdate(data?.update || false))
+      .catch(() => setUpdate(false));
+  }, []);
+  useEffect(() => { refresh(); }, [refresh]);
+  const phase = update?.phase;
+  useEffect(() => {
+    if (phase !== "checking" && phase !== "downloading") return undefined;
+    const timer = setInterval(refresh, 2000);
+    return () => clearInterval(timer);
+  }, [phase, refresh]);
+  const act = async (action) => {
+    setBusy(true);
+    try {
+      const data = await api("POST", `/api/desktop/update/${action}`, {});
+      if (data?.update) setUpdate(data.update); else refresh();
+    } catch {
+      toast(t("操作失败，请稍后重试"), "error");
+      refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (update === false) return null; // 旧内核（无端点）：整个面板不出现，不挡既有「关于」
+  const notes = update?.notes;
+  const noteText = notes ? (notes[locale] || notes["zh-CN"] || notes.default) : null;
+  const progress = update?.progress;
+  const pct = progress?.total > 0 ? Math.round((progress.received / progress.total) * 100) : null;
+  const statusLine = (() => {
+    switch (phase) {
+      case "checking": return t("正在检查更新…");
+      case "available": return `${t("发现新版本")} v${update.latestVersion || ""}`;
+      case "downloading": return pct != null ? `${t("正在下载更新…")} ${pct}%` : t("正在下载更新…");
+      case "ready": return `${t("已下载就绪")} v${update.latestVersion || ""}`;
+      case "failed": return `${t("更新检查失败")}：${update.error || ""}`;
+      case "uptodate": return t("已是最新版本");
+      default: return t("尚未检查更新");
+    }
+  })();
+  return (
+    <div className="cfg-panel">
+      <div className="cfg-panel-title">{t("软件更新")}</div>
+      {update?.required && (phase === "available" || phase === "ready") && (
+        <div className="cfg-item">
+          <div className="cfg-desc" style={{ color: "var(--bn-danger, #d5455c)" }}>{t("当前版本低于清单最低版本门禁，建议立即更新")}</div>
+        </div>
+      )}
+      <div className="cfg-item">
+        <div className="cfg-meta">
+          <div className="cfg-label">{statusLine}</div>
+          {noteText && <div className="cfg-desc">{noteText}</div>}
+          {!inShell && <div className="cfg-desc">{t("浏览器直开：检查与下载可用，「重启并安装」需在桌面壳内进行")}</div>}
+        </div>
+        <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+          {phase !== "checking" && phase !== "downloading" && phase !== "ready" && (
+            <button className="bn-btn" disabled={busy} onClick={() => act("check")}>{t("检查更新")}</button>
+          )}
+          {phase === "available" && (
+            <button className="bn-btn" disabled={busy} onClick={() => act("download")}>{t("下载更新")}</button>
+          )}
+          {phase === "ready" && (
+            <button
+              className="bn-btn"
+              disabled={busy || !inShell}
+              title={inShell ? undefined : t("浏览器直开：检查与下载可用，「重启并安装」需在桌面壳内进行")}
+              onClick={() => act("install")}
+            >{t("重启并安装")}</button>
+          )}
+        </div>
+      </div>
+      {phase === "ready" && inShell && (
+        <div className="cfg-item">
+          <div className="cfg-desc">{t("点击后将停止内核、拉起安装包并退出印记；安装完成后重新打开即可")}</div>
+        </div>
+      )}
+      {update?.signed === "verified" && (
+        <div className="cfg-item">
+          <div className="cfg-desc">{t("清单已通过 ed25519 签名验证")}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AboutTab({ app }) {
   const { t } = useI18n();
   const health = app.health || {};
@@ -1256,6 +1353,7 @@ function AboutTab({ app }) {
           <span className="cfg-mono">{typeof location !== "undefined" ? location.host : ""}</span>
         </div>
       </div>
+      <UpdatePanel />
       <div className="cfg-panel">
         <div className="cfg-panel-title">印记</div>
         <div className="cfg-about">
@@ -1283,6 +1381,7 @@ const DESKTOP_TOGGLES = [
   { key: "exitStopsKernel", label: "退出时结束内核", desc: "退出印记时优雅停机本壳拉起的内核（复用的驻留实例一律不受影响）；关闭则内核保持运行" },
   { key: "notificationsEnabled", label: "系统通知", desc: "回合完成/失败、等待审批时弹系统通知；关闭则不再打扰（队列照常记录）" },
   { key: "launchAtLogin", label: "开机自启", desc: "登录系统后自动启动印记（托盘驻留）" },
+  { key: "autoUpdateCheck", label: "自动检查更新", desc: "定期检查新版本并在发现时弹系统通知；下载与安装可在「关于」页手动进行" },
 ];
 
 export function DesktopTab() {

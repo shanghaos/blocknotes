@@ -131,6 +131,15 @@ P3: 深链、开机自启（自启依赖 P1）
 - **自动更新**：发布通道（LAN Gitea `192.168.3.66:3000` / GitHub Pages）、更新清单 + SHA-256 校验、最低版本门禁页、安装器交接（壳退出前 spawn 安装包）。buddy 仅 updates.rs 就 37.5KB；当前无发布节奏，做了没东西可发。
 - **macOS/Linux**：壳代码已留 cfg 分支（`kill -TERM`、`open`/`xdg-open`），但内核 bin 只有 Windows（`plugin.json` 写死 `bin/blocknotes.exe`）——跨平台是内核构建的前置，不是壳的事。
 
+**自动更新落地记录（2026-12-23）**：按 §2 架构分工实施——网络归内核（壳刻意无 TLS 栈），进程交接归壳，状态中枢在内核（壳与前端轮询同一份状态）：
+
+- 内核 `rust/src/desktop_update.rs`：清单 `latest.json`（`version/url/sha256/size/notes/minVersion`，version 进安装包文件名故字符集收紧到点分数字）；同名 `.sig` 为 ed25519 分离签名（专用公钥 `UPDATE_SIGNING_PUBKEY`，与集市目录签名分开成对，私钥只进 Gitea secret `BLOCKNOTES_UPDATE_SIGNING_KEY` 与发布者本地；base64 一行同 `index.json.sig` 口径）——缺失放行记 `signed=unsigned`（bootstrap 期），验而不过一律拒收；端点 `GET /api/desktop/update` + `POST …/update/check|download|install`（写头门禁同 `/api/desktop/*`；check 恒 200 由 `phase=failed` 承载错误，状态冲突走 `UPDATE_BUSY`→409）；下载复用 `fetch_package`（流式 + SHA-256 校验，不符删残留报 `BAZAAR_HASH`），完成入队 `update.ready` 通知（壳 4s 轮询弹 toast，壳零改动）；持久化 `<data>/desktop-update.json`（重启后安装包文件在即 ready 直回；`installRequested` 仅内存态——壳不在线时无人能点安装，重启即清防误装）；自动检查 ticker 30s 首查 + 每 6h，偏好键 `autoUpdateCheck`（缺省开）；`minVersion` 低于当前透 `required=true`。
+- 壳 `desktop/src/main.rs`：5s 轮询同一状态、只认 `installRequested`（`update_install_target` 纯函数三条件：ready + requested + 路径非空）→ `UPDATE_HANDOFF` 置位（监督线程见位即收手，防安装期间复活旧内核）→ 无条件停内核（`terminate_kernel_for_update`：忙时有界等待 8s 后强制——装包没有「保留」语义，与退出钩子的 409 保留分开）→ cmd wrapper 延迟 2s 拉起安装器（本壳进程先死，NSIS 不撞壳 exe 文件锁）→ 退出壳；`BLOCKNOTES_SHELL_URL`（开发驱动壳）下整线程不启动，绝不交接安装。
+- 前端：设置「关于」页「软件更新」面板（检查/下载/重启安装三态按钮，checking/downloading 期间 2s 轮询；浏览器直开时安装钮置灰）+「桌面」页自动检查开关；`i18n.js` 补 en 词条。
+- 发布（CI/CD，2026-12-23 接线）：`.gitea/workflows/release.yml`——tag `v*` 触发，Windows runner（act_runner host 模式，标签 `bn-windows`）构建内核 + web + `cargo tauri build`，`scripts/publish-release.mjs` 建 Gitea release、传安装包、生成清单（私钥走 secret，未配则 unsigned）、把 `desktop-release/latest.json`（+ .sig）推到 master 的 raw 路径（内核默认清单源，渠道无关，env `BLOCKNOTES_UPDATE_MANIFEST_URL` 可换）。
+- 验证：`desktop_update` 5 组单测（清单解析/evaluate 三态/下载守卫/持久化恢复/通知去重）+ 壳交接决策单测 + `smoke/smoke_desktop_update.mjs`（签名 verified/tampered/unsigned 三态、409 互斥、篡改 sha256 → failed 且半截文件不残留、重启恢复、uptodate 不可下载）。
+- 遗留：全局阻断式最低版本门禁页（`required` 标志已透出）、自动下载与断点续传、macOS/Linux。
+
 ## 7. 落地记录（2026-12-13）
 
 **已实施，与设计的偏差**：① 单实例转发加了 `--quit`（§2，实施中为验证退出钩子补的脚本化退出通道）；② 图标目录只保留桌面用的 `icon.ico/png`、`32/64/128(.2x).png`、`icon.icns` 与生成源 `icon-src.png`（`cargo tauri icon` 顺带产出的 Appx/iOS/Android 变体已删）。

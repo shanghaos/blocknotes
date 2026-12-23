@@ -1,0 +1,53 @@
+# 桌面壳发布流水线（三期 §6.6 自动更新的供给侧）：
+# tag 推送 v* → Windows runner 构建（内核 + web + NSIS 安装包）→
+# scripts/publish-release.mjs 建 Gitea release、传安装包、生成并推送更新清单到
+# master 的 desktop-release/latest.json（内核默认清单源 = 该 raw 路径）。
+# runner 前置（本机 host 模式已具备）：Rust MSVC 工具链、Node + pnpm、cargo-tauri CLI、
+# NSIS 缓存（%LOCALAPPDATA%\tauri）。shell 一律 powershell：脚本保持 ASCII，
+# 中文文案都在 node 侧（publish-release / make-update-manifest），避开 PS5.1 码位坑。
+# secret：BLOCKNOTES_UPDATE_SIGNING_KEY（可选，ed25519 种子 hex；不配则清单 unsigned，
+# 安装端按清单 sha256 兜底校验）。
+name: desktop-release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    runs-on: bn-windows
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build kernel
+        shell: powershell
+        working-directory: rust
+        run: |
+          cargo build --release
+          Copy-Item target\release\blocknotes.exe ..\bin\blocknotes.exe -Force
+
+      - name: Build web
+        shell: powershell
+        working-directory: web-src
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Build installer (NSIS)
+        shell: powershell
+        working-directory: desktop
+        run: cargo tauri build
+
+      - name: Publish release + update manifest
+        shell: powershell
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BLOCKNOTES_UPDATE_SIGNING_KEY: ${{ secrets.BLOCKNOTES_UPDATE_SIGNING_KEY }}
+        run: node scripts/publish-release.mjs

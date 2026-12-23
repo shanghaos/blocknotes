@@ -5,6 +5,7 @@ mod block;
 mod services;
 mod database;
 mod desktop;
+mod desktop_update;
 mod error;
 mod extcatalog;
 mod graph;
