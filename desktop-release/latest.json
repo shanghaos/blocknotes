@@ -1,0 +1,9 @@
+{
+  "version": "0.8.0",
+  "url": "http://192.168.3.66:3000/attachments/22b12fc8-8d34-46a3-888b-fe44e9c772b0",
+  "sha256": "88a27da138639b9a190c6a9286dfbb07467c692d908a75c68631e02be6017257",
+  "size": 8996512,
+  "notes": {
+    "zh-CN": "feat(desktop): 桌面壳自动更新 + CI/CD 发布流水线（v0.8.0）\n- 自动更新：设置「关于」页可检查/下载/重启安装；发现新版本弹系统通知；\n  安装包经 SHA-256 校验、清单可选签名验证。\n- 发布走 Gitea Actions（tag 触发），更新清单自动推送到 desktop-release/latest.json。"
+  }
+}
