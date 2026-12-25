@@ -40,6 +40,7 @@ function git(args, options = {}) {
 
 async function callApi(method, urlPath, init = {}) {
   const response = await fetch(`${GITEA_URL}/api/v1/${urlPath}`, {
+    method,
     ...init,
     headers: { Authorization: `token ${TOKEN}`, ...(init.headers || {}) },
   });
