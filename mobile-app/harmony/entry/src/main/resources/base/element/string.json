@@ -1,0 +1,7 @@
+{
+  "string": [
+    { "name": "app_name", "value": "印记" },
+    { "name": "EntryAbility_label", "value": "印记" },
+    { "name": "internet_reason", "value": "联网时与 S3/WebDAV 远端双向同步笔记数据" }
+  ]
+}

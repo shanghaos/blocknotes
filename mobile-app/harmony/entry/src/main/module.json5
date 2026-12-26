@@ -1,0 +1,35 @@
+{
+  "module": {
+    "name": "entry",
+    "type": "entry",
+    "description": "印记：本地内核 + 离线优先 + 联网同步",
+    "mainElement": "EntryAbility",
+    "deviceTypes": ["phone"],
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "pages": "$profile:main_pages",
+    // 明文回环（127.0.0.1）放行：键名/粒度是 M1h 首验项（README），
+    // 若该键不生效，改走 network security 配置或在 Web 组件侧放行
+    "metadata": [
+      { "name": "ohos.arkweb.cleartext_traffic_permitted", "value": "true" }
+    ],
+    "requestPermissions": [
+      { "name": "ohos.permission.INTERNET", "reason": "$string:internet_reason", "usedScene": { "abilities": ["EntryAbility"], "when": "always" } }
+    ],
+    "abilities": [
+      {
+        "name": "EntryAbility",
+        "srcEntry": "./ets/entryability/EntryAbility.ets",
+        "description": "印记主界面",
+        "icon": "$media:icon",
+        "label": "$string:EntryAbility_label",
+        "startWindowIcon": "$media:icon",
+        "startWindowBackground": "$color:start_window_background",
+        "exported": true,
+        "skills": [
+          { "entities": ["entity.system.home"], "actions": ["action.system.home"] }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "app": {
+    "bundleName": "com.blocknotes.mobile",
+    "vendor": "blocknotes",
+    "versionCode": 10000,
+    "versionName": "0.1.0",
+    "label": "$string:app_name"
+  }
+}

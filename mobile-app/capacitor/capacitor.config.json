@@ -1,0 +1,11 @@
+{
+  "appId": "com.blocknotes.mobile",
+  "appName": "印记",
+  "webDir": "www-stub",
+  "server": {
+    "allowNavigation": ["127.0.0.1"]
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}

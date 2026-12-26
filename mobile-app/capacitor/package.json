@@ -1,0 +1,19 @@
+{
+  "name": "blocknotes-mobile-shell",
+  "private": "true",
+  "version": "0.1.0",
+  "description": "印记手机壳（Capacitor）：本地内核子进程 + WebView 加载内核伺服的 /m/",
+  "scripts": {
+    "assemble": "node scripts/assemble.mjs",
+    "android:build": "node scripts/assemble.mjs && cd android && gradlew.bat assembleDebug",
+    "android:smoke": "node scripts/smoke-app.mjs"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/cli": "^7.0.0",
+    "typescript": "^7.1.2"
+  },
+  "dependencies": {
+    "@capacitor/core": "^7.0.0"
+  }
+}

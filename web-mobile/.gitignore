@@ -1,0 +1,5 @@
+node_modules/
+test/.blocks-render.mjs
+
+# assemble.mjs 的 app 变体构建产物（M2 运行模式注入）
+.build-app/
