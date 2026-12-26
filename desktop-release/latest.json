@@ -1,9 +1,9 @@
 {
-  "version": "0.8.0",
-  "url": "http://192.168.3.66:3000/attachments/927d1297-3972-4bc7-b9df-063fbf01efd1",
-  "sha256": "90504d9aa10bc1ab7655781b280593347e6339a4af5b160949182f3c183bdd27",
-  "size": 8996688,
+  "version": "0.9.0",
+  "url": "http://192.168.3.66:3000/attachments/cf512a4c-66f1-467c-9e67-54ad1d8e121c",
+  "sha256": "524fec52d04bb9cd0a3743a38aca92fab553cf9e9d7f1ccbc531229ca11d6f3c",
+  "size": 9957094,
   "notes": {
-    "zh-CN": "fix(release): publish-release callApi 漏传 method——POST 实发 GET 带 body 抛 TypeError；此前仅 dry-run 验证、CI 未跑真流程，首次真跑暴露"
+    "zh-CN": "fix(release): publish-release 清单推 master 的 git add 加 -f——.gitignore 的 desktop-release/（为藏 signing-key.hex）会拒收清单，v0.9.0 首跑（run 11）失败于此"
   }
 }
