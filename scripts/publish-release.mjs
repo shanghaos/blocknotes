@@ -151,7 +151,9 @@ fs.mkdirSync(path.join(masterClone, "desktop-release"), { recursive: true });
 fs.copyFileSync(manifestPath, path.join(masterClone, "desktop-release", "latest.json"));
 if (fs.existsSync(manifestSigPath)) { fs.copyFileSync(manifestSigPath, path.join(masterClone, "desktop-release", "latest.json.sig")); }
 const author = ["-c", "user.name=blocknotes-ci", "-c", "user.email=ci@blocknotes.local"];
-git([...author, "add", "desktop-release"], { cwd: masterClone });
+// -f 必带：.gitignore 有 desktop-release/（为藏 signing-key.hex），不改 ignore 语义、
+// 强制加清单——run 11 首跑即因 add 被忽略文件拒绝而失败
+git([...author, "add", "-f", "desktop-release"], { cwd: masterClone });
 git([...author, "commit", "-m", `chore(release): ${REF} 更新桌面更新清单`], { cwd: masterClone });
 git(["push", "origin", "master"], { cwd: masterClone });
 log("清单已推送到 master（desktop-release/latest.json）——安装端默认源即刻可见新版本");
