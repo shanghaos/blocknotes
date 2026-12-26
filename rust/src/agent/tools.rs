@@ -1,6 +1,7 @@
 //! 工具目录与治理（§3.8）：笔记工具面零重复定义——直接用 `mcp::tool_catalog`
 //! （内置 notes_* + 聚合的伴生服务工具 `<插件名>__<工具名>`），执行统一走
-//! `mcp::invoke`。本地工具 `open_doc`（跳转）与 `ask_user`（提问卡）由循环特殊处理。
+//! `mcp::invoke`。本地工具 `open_doc`（跳转）、`ask_user`（提问卡）与
+//! `notes_plugin_draft_preview`（M6 §3.11 插件工坊的页面预览）由循环特殊处理。
 //! 输出治理：单条结果上限 50 KB / 2000 行，头截断并提示用更具体的参数再读。
 
 use super::{TOOL_OUTPUT_MAX_BYTES, TOOL_OUTPUT_MAX_LINES};
@@ -10,6 +11,9 @@ use serde_json::{json, Value};
 /// 本地工具名（不进 mcp::invoke）。
 pub const OPEN_DOC: &str = "open_doc";
 pub const ASK_USER: &str = "ask_user";
+/// 插件草稿页面预览（M6 §3.11）：不进 mcp.rs 目录——挂载是面板交互，
+/// 外部 MCP 客户端没有页面可挂。
+pub const PREVIEW_DRAFT: &str = "notes_plugin_draft_preview";
 
 /// Agent 工具目录 = 笔记工具（含聚合）+ 本地工具。
 pub async fn tool_catalog(spaces: &crate::spaces::SpaceManager) -> Vec<Value> {
@@ -26,12 +30,18 @@ pub async fn tool_catalog(spaces: &crate::spaces::SpaceManager) -> Vec<Value> {
         "inputSchema": json!({ "type": "object", "properties": { "question": { "type": "string" }, "options": { "type": "array", "items": { "type": "string" } } }, "required": ["question"] }),
         "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
     }));
+    tools.push(json!({
+        "name": PREVIEW_DRAFT,
+        "description": "请求用户批准后把插件草稿加载进页面实时预览，挂载结果（含语法错误）会回传；带伴生服务或决断钩子的草稿不可预览 / Load a plugin draft into the page for live preview after user approval",
+        "inputSchema": json!({ "type": "object", "properties": { "name": { "type": "string", "description": "草稿名（与 notes_plugin_draft_write 的 name 一致）" } }, "required": ["name"] }),
+        "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+    }));
     tools
 }
 
 /// 工具来源（§3.7 tool.started.source）：notes / plugin:<名> / mcp:<服务器>（外部，M5 后段）。
 pub fn tool_source(name: &str) -> &'static str {
-    if name == OPEN_DOC || name == ASK_USER || name == "remember" || name == "forget" || name.starts_with("notes_") { "notes" } else { "plugin" }
+    if name == OPEN_DOC || name == ASK_USER || name == "remember" || name == "forget" || name.starts_with("notes_") || name.starts_with("memory_") || name.starts_with("handoff_") { "notes" } else { "plugin" }
 }
 
 pub fn tool_is_read_only(name: &str) -> bool {

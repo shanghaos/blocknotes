@@ -321,6 +321,7 @@ mod process_job {
 }
 
 /// 原地杀掉整棵进程树，尸体留给监督循环的 try_wait 收割（绝不 child.take()）。
+/// 进程内形态没有进程树：abort agent 任务即等价语义（内核退出即宿主退出兜底）。
 fn kill_tree(inner: &mut RuntimeInner) {
     #[cfg(windows)]
     if let Some(job) = inner.job.as_ref() { job.terminate(); }
@@ -330,6 +331,7 @@ fn kill_tree(inner: &mut RuntimeInner) {
         unsafe { libc::killpg(-(pid as i32), libc::SIGKILL); }
     }
     if let Some(child) = inner.child.as_mut() { let _ = child.start_kill(); }
+    if let Some(task) = inner.agent_task.take() { task.abort(); }
 }
 
 // ---------- 运行时 ----------
@@ -357,6 +359,8 @@ struct RuntimeInner {
     job: Option<process_job::ProcessJob>,
     /// spawn 时刻的子进程 PID（unix killpg / 诊断用）；收割后清空
     live_pid: Option<u32>,
+    /// 进程内 agent 任务（M1 牵连项①，kernel.rs）：与 child 互斥——有它就没有子进程
+    agent_task: Option<tokio::task::JoinHandle<()>>,
     desired: bool,
     config: Option<RunConfig>,
     status: String, // stopped | starting | running | restarting | awaiting_trust | error
@@ -383,7 +387,7 @@ impl ServiceRuntime {
             port: AtomicU64::new(0),
             pid: AtomicU64::new(0),
             restarts: AtomicU64::new(0),
-            inner: Mutex::new(RuntimeInner { child: None, #[cfg(windows)] job: None, live_pid: None, desired: false, config: None, status: "stopped".into(), last_error: String::new(), trust_info: Value::Null }),
+            inner: Mutex::new(RuntimeInner { child: None, #[cfg(windows)] job: None, live_pid: None, agent_task: None, desired: false, config: None, status: "stopped".into(), last_error: String::new(), trust_info: Value::Null }),
             supervisor: Mutex::new(None),
         })
     }
@@ -465,6 +469,13 @@ impl ServiceRuntime {
                 }
             };
             self.port.store(u64::from(port), Ordering::Relaxed);
+            // 进程内 agent 旁路（M1 牵连项①）：BLOCKNOTES_AGENT_INPROCESS=1 由 kernel_start
+            // 注入（iOS/鸿蒙沙箱禁 fork/exec），此时 {kernel_exe} agent-serve 不 spawn 子进程，
+            // 进程内直调 agent::serve_with；监督语义（就绪探测 / 中断 / 崩溃重启）保持一致。
+            if crate::kernel::in_process() && is_in_process_agent(&config.spec) {
+                self.supervise_in_process_agent(&config, port).await;
+                continue;
+            }
             let (mut command, rendered) = match build_command(&config, port) {
                 Ok(pair) => pair,
                 Err(error) => {
@@ -588,6 +599,87 @@ impl ServiceRuntime {
         }
     }
 
+    /// 进程内 agent 的一轮监督：起 agent::serve_with 任务 → 就绪探测 → 轮询任务结束。
+    /// 与子进程路径同构（wait_healthy / backoff 重启），只是「进程」换成了「任务」。
+    async fn supervise_in_process_agent(self: &Arc<Self>, config: &RunConfig, port: u16) {
+        let agent_config = crate::agent::AgentConfig {
+            port,
+            kernel_port: config.kernel_port,
+            // 进程内没有独立进程可看护（watch_parent 跳过语义）：内核退出即宿主退出
+            kernel_pid: 0,
+            data_dir: config.data_dir.clone(),
+            plugin_dir: config.plugin_dir.clone(),
+            plugin_name: config.plugin_name.clone(),
+        };
+        let handle = tokio::spawn(async move {
+            let _ = crate::agent::serve_with(agent_config).await;
+        });
+        self.pid.store(u64::from(std::process::id()), Ordering::Relaxed);
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.agent_task = Some(handle);
+            inner.status = "starting".into();
+        }
+        tracing::info!("[services] {} 进程内拉起 port={port}（agent-serve 直调）", self.name);
+        let (healthy, interrupted) = wait_healthy(port, &config.spec.health, config.spec.ready_timeout_ms, || {
+            let inner = self.inner.lock().unwrap();
+            !inner.desired || inner.config.as_ref() != Some(config)
+        }).await;
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if interrupted {
+                if let Some(task) = inner.agent_task.take() { task.abort(); }
+            }
+            if interrupted && !inner.desired { inner.status = "stopped".into(); return; }
+            if interrupted { return; } // 配置已变：循环头按新配置重来
+            if healthy {
+                inner.status = "running".into();
+                inner.last_error.clear();
+            } else {
+                inner.status = "error".into();
+                inner.last_error = format!("健康检查超时（{} ms）：127.0.0.1:{port}{}", config.spec.ready_timeout_ms, config.spec.health);
+            }
+        }
+        if !healthy {
+            tokio::time::sleep(std::time::Duration::from_millis(RESTART_BACKOFF_MS)).await;
+            return;
+        }
+        // 运行中：轮询任务是否结束（进程内任务的 panic 被 tokio 隔离成任务消亡，
+        // 等价于子进程崩溃 → backoff 重启）
+        loop {
+            let exited = {
+                let mut inner = self.inner.lock().unwrap();
+                if !inner.desired || inner.config.as_ref() != Some(config) {
+                    if let Some(task) = inner.agent_task.take() { task.abort(); }
+                }
+                inner.agent_task.as_ref().map(|task| task.is_finished()).unwrap_or(false)
+            };
+            if exited {
+                let restart = {
+                    let mut inner = self.inner.lock().unwrap();
+                    inner.agent_task = None;
+                    if !inner.desired {
+                        if inner.status != "awaiting_trust" && inner.status != "error" { inner.status = "stopped".into(); }
+                        None
+                    } else if inner.config.as_ref() != Some(config) {
+                        None
+                    } else {
+                        inner.status = "restarting".into();
+                        inner.last_error = "进程内 agent 任务已退出".to_string();
+                        Some(())
+                    }
+                };
+                if restart.is_some() {
+                    self.restarts.fetch_add(1, Ordering::Relaxed);
+                    tracing::warn!("[services] {} 进程内 agent 任务已退出，{} ms 后重启", self.name, RESTART_BACKOFF_MS);
+                    tokio::time::sleep(std::time::Duration::from_millis(RESTART_BACKOFF_MS)).await;
+                }
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(SUPERVISE_TICK_MS)).await;
+        }
+    }
+
     pub(crate) fn snapshot(&self) -> Value {
         let inner = self.inner.lock().unwrap();
         json!({
@@ -608,6 +700,13 @@ impl ServiceRuntime {
         let inner = self.inner.lock().unwrap();
         if inner.desired && inner.status == "running" { Some(self.port.load(Ordering::Relaxed) as u16) } else { None }
     }
+}
+
+/// 轮询健康端点；返回 (是否就绪, 是否被打断)。打断（stop/配置变更）时不等待超时。
+/// 进程内 agent 旁路判定（M1 牵连项①）：T0 内置的 `{kernel_exe} agent-serve` 形态。
+fn is_in_process_agent(spec: &ServiceSpec) -> bool {
+    matches!(&spec.mode, ServiceMode::LegacyCommand { command, args }
+        if command == "{kernel_exe}" && args.first().map(String::as_str) == Some("agent-serve"))
 }
 
 /// 轮询健康端点；返回 (是否就绪, 是否被打断)。打断（stop/配置变更）时不等待超时。
@@ -772,6 +871,14 @@ impl ServiceManager {
     /// 内核退出时孤儿进程的兜底由服务自己负责：服务以 {kernel_pid} 监视父进程，
     /// 父进程消失即自杀退出（见插件服务的 watchdog）；Windows 上 Job Object 句柄随
     /// 内核进程消亡关闭，OS 会兜底收割整棵进程树。
+    /// 进程内形态（kernel::in_process）宿主不退出、watch_parent 探不到死亡——
+    /// 优雅停机必须显式走 stop_all（api.rs serve 收尾处调用）。
+    pub fn stop_all(&self) {
+        let runtimes = self.runtimes.lock().unwrap();
+        for runtime in runtimes.values() {
+            runtime.stop();
+        }
+    }
 
     /// 与当前空间的期望状态对齐：期望集合 = 原生方言 + 已启用 + engines 满足 + 声明 service。
     /// 期望外的停掉；期望内先过信任闸门（service_trust::check）——BundledVerified/Trusted

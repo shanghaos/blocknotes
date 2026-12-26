@@ -151,8 +151,15 @@ fn serialize_blocks_md(blocks: &[Value], depth: usize, kramdown: bool, out: &mut
                 if !content.is_empty() { out.push(format!("{indent}{content}")); }
             }
             "list_item" => {
+                // 游离列表项（父项的孩子）：按自身 subtype 出标记（t 含勾选态）并保留 IAL——
+                // 曾硬编码 "- " 且丢 IAL，嵌套项落盘后丢类型、丢 id，重读时内容一并丢失
+                let subtype = block.get("subtype").and_then(Value::as_str).unwrap_or("u");
+                let marker = if subtype == "t" {
+                    let checked = block.get("data").and_then(|v| v.get("checked")).and_then(Value::as_bool).unwrap_or(false);
+                    if checked { "- [x] " } else { "- [ ] " }
+                } else { "- " };
                 let mut lines = content.split('\n');
-                out.push(format!("{indent}- {}", lines.next().unwrap_or("")));
+                out.push(format!("{indent}{marker}{}{}", lines.next().unwrap_or(""), ial_of(block, kramdown)));
                 for line in lines { out.push(format!("{indent}    {line}")); }
                 if let Some(children) = block.get("children").and_then(Value::as_array).filter(|v| !v.is_empty()) {
                     serialize_blocks_md(children, depth + 1, kramdown, out);

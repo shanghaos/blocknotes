@@ -8,5 +8,6 @@
   "engines": { "blocknotes": ">=0.2.0" },
   "main": "index.js",
   "css": "index.css",
-  "capabilities": ["notes:read"]
+  "capabilities": ["notes:read"],
+  "platforms": ["desktop"]
 }

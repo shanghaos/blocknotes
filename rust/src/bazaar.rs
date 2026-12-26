@@ -66,7 +66,7 @@ pub const STAGING_DIR: &str = ".bazaar-staging";
 pub const MARKER_FILE: &str = "blocknotes-market.json";
 /// 空间插件目录内的默认安装标记：首次挂载装好指定内置包后写入，之后不再自动补装。
 const DEFAULT_PLUGINS_MARKER: &str = ".blocknotes-default-plugins.json";
-const DEFAULT_PLUGIN_NAMES: [&str; 11] = ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent", "knowledge-graph", "theme-sepia", "xhs-favorites", "rss-reader"];
+const DEFAULT_PLUGIN_NAMES: [&str; 12] = ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent", "knowledge-graph", "theme-sepia", "xhs-favorites", "rss-reader", "todo"];
 const REMOTE_TTL_MS: i64 = 6 * 3600 * 1000;
 const REMOTE_STALE_MS: i64 = 24 * 3600 * 1000;
 const REFRESH_RETRY_MS: i64 = 5 * 60 * 1000;
@@ -162,7 +162,7 @@ fn base_is_loopback(base: &Base) -> bool {
 }
 
 /// 验签用的公钥：环境变量覆盖（测试钩子）优先，否则用编译期内嵌公钥。
-fn signing_pubkey() -> Result<[u8; 32], AppError> {
+pub(crate) fn signing_pubkey() -> Result<[u8; 32], AppError> {
     let text = std::env::var(ENV_SIGNING_PUBKEY).ok().map(|value| value.trim().to_string()).filter(|value| !value.is_empty()).unwrap_or_else(|| SIGNING_PUBKEY.to_string());
     let bytes = hex::decode(text).map_err(|_| AppError::invalid("集市签名公钥不是合法 hex"))?;
     let len = bytes.len();
@@ -199,7 +199,7 @@ fn github_api_base() -> String {
     }
 }
 
-fn short_error(error: reqwest::Error) -> String { error.without_url().to_string() }
+pub(crate) fn short_error(error: reqwest::Error) -> String { error.without_url().to_string() }
 
 pub fn http_client() -> Result<reqwest::Client, AppError> {
     reqwest::Client::builder()
@@ -212,7 +212,7 @@ pub fn http_client() -> Result<reqwest::Client, AppError> {
 }
 
 /// 流式读完响应体并卡体积上限（不信任 Content-Length）。
-async fn read_capped(mut response: reqwest::Response, max: usize, what: &str) -> Result<Vec<u8>, AppError> {
+pub(crate) async fn read_capped(mut response: reqwest::Response, max: usize, what: &str) -> Result<Vec<u8>, AppError> {
     if response.content_length().is_some_and(|length| length > max as u64) {
         return Err(AppError::new("BAZAAR_SIZE", format!("{what}超过体积上限")));
     }
@@ -519,6 +519,10 @@ impl Progress {
     pub fn set(&self, received: u64, total: u64) {
         self.received.store(received, Relaxed);
         if total > 0 { self.total.store(total, Relaxed); }
+    }
+    /// 当前读数（received, total）——desktop_update 的下载进度透出用。
+    pub fn counts(&self) -> (u64, u64) {
+        (self.received.load(Relaxed), self.total.load(Relaxed))
     }
 }
 
@@ -938,7 +942,7 @@ fn enforce_signature(base: &Base, state: SignatureState) -> Result<SignatureStat
 }
 
 /// 签名文件内容：一行 base64 的 64 字节 ed25519 签名（容忍首尾空白）。
-fn decode_signature(text: &str) -> Result<ed25519_dalek::Signature, AppError> {
+pub(crate) fn decode_signature(text: &str) -> Result<ed25519_dalek::Signature, AppError> {
     let line = text.trim();
     use base64::Engine as _;
     let bytes = base64::engine::general_purpose::STANDARD.decode(line)
@@ -1410,6 +1414,17 @@ fn validate_payload(payload: &Path, expected_name: Option<&str>) -> Result<Manif
         if let Some(css) = value.get("css").and_then(Value::as_str).filter(|v| !v.is_empty()) {
             ensure_file("css", css)?;
         }
+        // 端类型声明（platforms，2026-12-22）：闭集 desktop|mobile 的非空数组，不收 "all"。
+        // 集市/直装一律严格拒收；本地手工放入的由 siyuan::parse_platforms 宽松回落并给原因。
+        if let Some(platforms) = value.get("platforms") {
+            let list = platforms.as_array().ok_or_else(|| AppError::new("BAZAAR_PACKAGE", "platforms 必须是数组"))?;
+            if list.is_empty() { return Err(AppError::new("BAZAAR_PACKAGE", "platforms 不能为空数组")); }
+            for item in list {
+                if !matches!(item.as_str(), Some("desktop") | Some("mobile")) {
+                    return Err(AppError::new("BAZAAR_PACKAGE", format!("platforms 含未知值「{item}」（合法取值：desktop、mobile，不收 \"all\"）")));
+                }
+            }
+        }
     }
     // M4 能力缝声明（§3.2）：provides 是闭集、必须带伴生服务——集市侧对未知缝与
     // 非法声明一律拒收（BAZAAR_PACKAGE）；本地手工放入的没有这道闸，管理页给原因。
@@ -1731,10 +1746,10 @@ mod tests {
         fs::write(existing.join("custom.txt"), b"keep").unwrap();
 
         let installed = ensure_default_plugins(&root, &siyuan).unwrap();
-        assert_eq!(installed.len(), 9, "十默认减去已存在的 homepage（M4 加入 model-center、M5 加入 agent、知识图谱 §3.11、主题插件 theme-sepia §6、xhs-favorites 2026-12-14）");
+        assert_eq!(installed.len(), DEFAULT_PLUGIN_NAMES.len() - 1, "默认清单减去已存在的 homepage");
         assert_eq!(siyuan.get_installed("homepage").unwrap().manifest["version"], "9.9.9");
         assert!(existing.join("custom.txt").exists());
-        for name in ["Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent", "knowledge-graph", "theme-sepia", "xhs-favorites"] {
+        for name in DEFAULT_PLUGIN_NAMES.iter().filter(|name| **name != "homepage") {
             assert!(siyuan.get_installed(name).is_some());
             assert_eq!(read_json(siyuan.plugins_dir.join(name).join(MARKER_FILE)).unwrap()["catalog"], "builtin");
         }
@@ -2049,6 +2064,27 @@ mod tests {
         let error = unpack_package(&zip_path, &dir.join("payload"), None, None).unwrap_err();
         assert_eq!(error.code, "BAZAAR_PACKAGE");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unpack_validates_platforms_declaration() {
+        // 端类型声明（2026-12-22）：集市/直装严格校验——闭集 desktop|mobile、非空、不收 "all"
+        let manifest_with = |plugin_json: &str| {
+            vec![("plugin.json".into(), plugin_json.as_bytes().to_vec()), ("index.js".into(), b"export default null".to_vec())]
+        };
+        let (outcome, dir) = unpack_files(manifest_with(r#"{ "name": "rss", "version": "0.1.0", "api": "blocknotes", "platforms": ["desktop", "mobile"] }"#), None);
+        assert!(outcome.is_ok(), "双端声明放行：{}", outcome.err().map(|e| e.message).unwrap_or_default());
+        let _ = fs::remove_dir_all(dir);
+        let (outcome, dir) = unpack_files(manifest_with(r#"{ "name": "rss", "version": "0.1.0", "api": "blocknotes", "platforms": ["mobile"] }"#), None);
+        assert!(outcome.is_ok());
+        let _ = fs::remove_dir_all(dir);
+        for bad in ["\"all\"", "[]", "\"desktop\"", "[\"tablet\"]"] {
+            let payload = format!(r#"{{ "name": "rss", "version": "0.1.0", "api": "blocknotes", "platforms": {} }}"#, bad);
+            let (outcome, dir) = unpack_files(manifest_with(&payload), None);
+            let error = outcome.unwrap_err();
+            assert_eq!(error.code, "BAZAAR_PACKAGE", "platforms={} 应拒收：{}", bad, error.message);
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

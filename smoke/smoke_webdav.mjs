@@ -347,7 +347,19 @@ async function syncSmoke() {
     check("远端版本保全为冲突副本", conflictCopies.length === 1
       && fs.readFileSync(path.join(conflictRoot, conflictCopies[0], "docs", `${raceDoc.id}.md`), "utf8") === remoteBody, conflictCopies.join(","));
     result = await http("POST", devC.port, "/api/sync/run");
-    check("本地修改下一轮推到远端", result.data.lastResult?.ok === true && result.data.lastResult.uploaded >= 1
+    // M3 冲突语义：竞态副本进冻结集——下一轮该文档不再自动推远端（旧行为会静默覆盖
+    // 远端版本），而是等用户经冲突 API / 桌面冲突面板裁决；这里按 keep=local 裁决后传播
+    check("冻结：竞态文档下一轮不动远端", result.data.lastResult?.ok === true
+      && !slowMock.files.get(remoteDocPath).toString("utf8").includes("同步期间的本地修改"), JSON.stringify(result.data.lastResult));
+    const raceStatus = await http("GET", devC.port, "/api/sync/status");
+    check("竞态文档计入冲突数", raceStatus.data.conflicts === 1, JSON.stringify(raceStatus.data.conflicts));
+    const raceConflicts = await http("GET", devC.port, "/api/sync/conflicts");
+    const raceCopy = (raceConflicts.data.conflicts || []).find((item) => item.path === `docs/${raceDoc.id}.md`);
+    check("冲突列表含竞态文档", Boolean(raceCopy), JSON.stringify(raceConflicts.data.conflicts));
+    const raceResolve = await http("POST", devC.port, `/api/sync/conflicts/${encodeURIComponent(raceCopy.batch)}/${encodeURIComponent(`docs/${raceDoc.id}.md`)}/resolve`, { keep: "local" });
+    check("竞态冲突 keep=local 可裁决", raceResolve.status === 200, raceResolve.text?.slice(0, 80));
+    result = await http("POST", devC.port, "/api/sync/run");
+    check("裁决后本地修改推到远端", result.data.lastResult?.ok === true
       && slowMock.files.get(remoteDocPath).toString("utf8").includes("同步期间的本地修改"), JSON.stringify(result.data.lastResult));
     check("暂存区在同步结束后清空", !fs.existsSync(path.join(devC.dir, "sync", "staging")));
 

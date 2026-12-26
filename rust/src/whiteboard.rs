@@ -5,7 +5,22 @@ use uuid::Uuid;
 
 pub const DEFAULT_PAGE_ID: &str = "page:moki";
 const COLORS: [&str; 12] = ["black", "grey", "violet", "light-violet", "blue", "light-blue", "yellow", "orange", "green", "light-green", "red", "light-red"];
-const ELEMENT_KINDS: [&str; 14] = ["note", "text", "rectangle", "ellipse", "triangle", "diamond", "cloud", "star", "arrow", "draw", "image", "file", "link", "mindmap"];
+// geo 形状：基本形状 + 流程图符号 + 网络与云图示（与 web 端 SHAPE_OPTION_GROUPS 对齐）
+const GEO_KINDS: [&str; 31] = [
+    "rectangle", "round-rectangle", "ellipse", "triangle", "diamond", "cloud", "star",
+    "terminator", "parallelogram", "document", "predefined-process", "cylinder", "manual-input",
+    "hexagon", "off-page-connector", "delay", "display",
+    "server", "user", "laptop", "monitor", "phone", "router", "exchange", "firewall", "globe",
+    "storage", "dataflow", "document-file", "lock", "gear",
+];
+const ELEMENT_KINDS: [&str; 39] = [
+    "note", "text", "arrow", "draw", "image", "file", "link", "mindmap",
+    "rectangle", "round-rectangle", "ellipse", "triangle", "diamond", "cloud", "star",
+    "terminator", "parallelogram", "document", "predefined-process", "cylinder", "manual-input",
+    "hexagon", "off-page-connector", "delay", "display",
+    "server", "user", "laptop", "monitor", "phone", "router", "exchange", "firewall", "globe",
+    "storage", "dataflow", "document-file", "lock", "gear",
+];
 const ALIGNMENT_MODES: [&str; 8] = ["left", "center-x", "right", "top", "center-y", "bottom", "distribute-horizontal", "distribute-vertical"];
 
 fn uuid() -> String { Uuid::new_v4().to_string() }
@@ -163,7 +178,7 @@ fn migrate_legacy(legacy: &Value) -> Value {
         } else if kind == "text" {
             json!({ "id": id, "typeName": "shape", "type": "text", "x": x, "y": y, "rotation": 0, "index": index, "parentId": DEFAULT_PAGE_ID, "opacity": 1, "isLocked": false, "props": { "w": w, "h": h, "color": color, "size": "m", "bold": el.get("bold").and_then(Value::as_bool).unwrap_or(false), "italic": false, "underline": false, "textAlign": text_align, "richText": rich_text(&text) }, "meta": {} })
         } else {
-            let geo = if ["rectangle", "ellipse", "diamond", "triangle", "cloud", "star"].contains(&kind) { kind } else { "rectangle" };
+            let geo = if GEO_KINDS.contains(&kind) { kind } else { "rectangle" };
             json!({ "id": id, "typeName": "shape", "type": "geo", "x": x, "y": y, "rotation": 0, "index": index, "parentId": DEFAULT_PAGE_ID, "opacity": 1, "isLocked": false, "props": { "w": w, "h": h, "geo": geo, "color": color, "fill": "solid", "strokeEnabled": true, "strokeColor": color, "strokeOpacity": 1, "fillEnabled": true, "fillColor": color, "fillOpacity": 0.18, "bold": el.get("bold").and_then(Value::as_bool).unwrap_or(false), "textAlign": text_align, "richText": rich_text(&text) }, "meta": {} })
         };
         snap["document"]["store"][&id] = shape;
@@ -769,6 +784,27 @@ mod tests {
         add_whiteboard_elements(&mut board, Some(page["id"].as_str().unwrap()), &json!([{ "kind": "rectangle", "text": "第二页矩形" }])).unwrap();
         assert_eq!(inspect_whiteboard(&board, Some(page["id"].as_str().unwrap()), 200)["shapeCount"], 1);
         assert_eq!(inspect_whiteboard(&board, None, 200)["shapeCount"], 4);
+    }
+
+    #[test]
+    fn flowchart_and_network_geo_kinds() {
+        let mut board = create_whiteboard();
+        let made = add_whiteboard_elements(&mut board, None, &json!([
+            { "kind": "cylinder", "text": "库存库" },
+            { "kind": "terminator" },
+            { "kind": "predefined-process" },
+            { "kind": "firewall" },
+            { "kind": "gear" },
+            { "kind": "round-rectangle" },
+        ])).unwrap();
+        assert_eq!(made.len(), 6);
+        for (shape, kind) in made.iter().zip(["cylinder", "terminator", "predefined-process", "firewall", "gear", "round-rectangle"]) {
+            assert_eq!(shape["type"], "geo");
+            assert_eq!(shape["props"]["geo"], kind);
+        }
+        // 未知 geo 不会被 ELEMENT_KINDS 放行，回落为 note
+        let fallback = add_whiteboard_elements(&mut board, None, &json!([{ "kind": "nonexistent-geo" }])).unwrap();
+        assert_eq!(fallback[0]["type"], "note");
     }
 
     #[test]

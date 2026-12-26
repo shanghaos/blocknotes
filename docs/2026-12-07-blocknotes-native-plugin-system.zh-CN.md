@@ -429,6 +429,54 @@ payload 透出 `theme` 字段（声明非法按无界面插件旧规过滤）；
 `smoke/smoke_theme_plugin.mjs`。个性化主题色（设置页「主题色」）是内联 `--primary`，
 优先级高于任何样式表，主题插件天然不破坏它；锁定 accent 的可选声明留待有需求再做。
 
+## 7. 端类型声明（platforms，2026-12-22）
+
+插件清单新增 `platforms` 字段，声明插件的页面部分在哪些宿主可用：`["desktop"]`（仅
+电脑端，缺省）、`["mobile"]`（仅手机端）或 `["desktop", "mobile"]`（双端）。闭集、
+非空数组、不收 `"all"`。动机：移动端独立前端（`web-mobile/`，见该设计文档）将来做
+插件宿主时，未适配手机版式的插件不应出现在手机上；由插件显式声明比宿主侧白名单干净。
+
+规则：
+
+- **只作用于页面部分**，与 `headless` 同一条分界：伴生服务、能力缝、决断钩子、
+  MCP 聚合不受影响，内核侧照常。
+- **按宿主判，不按设备判**：「电脑端」指 `web-src` 宿主，「手机端」指 `web-mobile`
+  宿主；手机浏览器打开桌面页面仍是桌面宿主。
+- **缺省 `["desktop"]`**：存量插件行为不变；某插件适配手机后显式加字段并抬版本。
+- **内核只注解、不过滤**：`/api/plugins`（`native_plugins`）与管理清单
+  （`list_managed`）透出归一后的 `platforms` 与 `platformsIssue`，由各宿主自筛。
+- **校验双轨**：集市与直装在 `bazaar::validate_payload` 严格拒收非法声明
+  （`BAZAAR_PACKAGE`：非数组、空数组、含未知值，含 `"all"`）；本地手工放入的由
+  `siyuan::parse_platforms` 宽松回落缺省并给 `platformsIssue`（与 provides/hooks
+  同口径）。
+- **`ctx.platform`**（`"desktop"` | `"mobile"`）：告知插件当前宿主，双端插件据此
+  分支（如手机端不登记热键命令）。随本节进契约，`CATALOG_VERSION` 7→8。
+- **`frontends` / `backends` 标注为忽略字段**：思源时代遗留，13 个清单写着
+  `["all"]`，内核只在 `load_petals` 透传、从不执行过滤，原生方言不读它们——端可用性
+  一律用 `platforms`（`extcatalog.rs` manifestFields 的 `frontendsBackends` 条目）。
+
+### 7.1 落地记录（2026-12-22）
+
+内核 `siyuan.rs`（`parse_platforms` + `native_plugins` / `list_managed` 各透出
+`platforms`、`platformsIssue`；思源方言恒桌面端）、`bazaar.rs`
+（`validate_payload` 严格校验 + 单测 `unpack_validates_platforms_declaration`）、
+`extcatalog.rs`（manifestFields 补 `platforms` 与 `frontendsBackends`，
+`CATALOG_VERSION` 8）。桌面侧 `web-src/src/plugins/host.js`（`mountNative` 开头
+跳过不含 `desktop` 的插件，不算加载失败）、`context.js`（`ctx.platform = "desktop"`）、
+`plugin-manager.jsx`（状态「仅手机端」；声明含 `mobile` 的插件出「支持手机端」/
+「仅手机端」徽标）、`i18n.js`（4 条 en 词条）。模板 `templates/plugin/`（清单示例 +
+README 字段说明）、发布技能 SKILL.md 远端约束补第 8 条。冒烟：`smoke_extension_catalog`
+（catalogVersion 8 + 端类型声明字段断言）、`smoke_native_plugin`（双端夹具透出、
+仅手机端夹具桌面跳过且不算失败、非法声明宽松回落、`ctx.platform`、管理页端徽标、
+dock 不出现）。
+
+手机端宿主 P0（web-mobile import map + sdk 入口 + 按需加载 + 阅读器信封块渲染）已
+随本节同日落地，P1 第一块（`registerDock` 插件页 + toast + 令牌桥 + 待办插件双端
+1.9.0）次日落地，见 `docs/2026-12-20-blocknotes-mobile-app.zh-CN.md` §5.11 追记；
+mermaid 是首个双端样例（0.2.0）、todo 是首个 dock 页样例（1.9.0）。内置插件未批量
+加字段——缺省即桌面端，行为不变；某个插件适配手机时随适配改声明并抬版本（内置
+插件是空间首建时的副本，靠版本号才到得了已有空间）。
+
 ## 附录 A：核对时发现的既有缺陷（已修复）
 
 **发现（2026-12-07）**：多维表格的 sidecar 目录 `databases/` 不在数据快照与空间迁移的目录清单内，与当时 README「同步、快照、空间迁移自动覆盖」的说法不符。同步是排除法，不受影响（按代码判断，未实测）。

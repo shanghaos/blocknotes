@@ -8,7 +8,15 @@
 
 use serde_json::{json, Value};
 
-pub const CATALOG_VERSION: i64 = 3;
+pub const CATALOG_VERSION: i64 = 8;
+
+/// 随内核分发的 Agent 技能：标准 SKILL.md（YAML frontmatter + Markdown 正文）。单一出处是
+/// 仓库 `.agents/skills/<id>/SKILL.md`——ZCode 等按 `.agents/skills` 约定自动发现，内核在
+/// 编译期嵌入同一份文件经扩展目录下发，两边不会漂移。新增技能：建目录并在下表登记，
+/// 抬 CATALOG_VERSION 并补 smoke_extension_catalog 断言。
+pub const SKILLS: &[(&str, &str)] = &[
+    ("publish-plugin", include_str!("../../.agents/skills/publish-plugin/SKILL.md")),
+];
 
 /// 贡献点（注册表）清单：id + ctx 路径 + 条目字段约定。与
 /// `web-src/src/plugins/registry.js` 的注册表逐一对应（运行时对照冒烟守边界）。
@@ -16,13 +24,14 @@ pub const CONTRIBUTIONS: &[(&str, &str, &str)] = &[
     ("docks", "ctx.ui.registerDock", "左侧 dock 入口：{ id, title, icon, order, mount(el, ctx), unmount() }"),
     ("topbar", "ctx.ui.registerTopbar", "顶栏按钮：{ id, title, icon, order, onClick(ctx) }"),
     ("commands", "ctx.commands.register", "命令（进命令面板，可绑热键）：{ id, title, hotkey?, run(app) }"),
-    ("settingsPages", "ctx.ui.registerSettingsPage", "设置页页签：{ id, label, icon, order?, mount(el), unmount() }"),
+    ("settingsPages", "ctx.ui.registerSettingsPage", "设置页页签：{ id, label, icon, slot?, mount(el), unmount() }；slot 声明界面图标槽位名（如 \"bookmark\"）使图标随用户图标包，icon 是未选包时的兜底 Emoji；slot 只能取已存在的槽位名，无合适槽位就省略"),
     ("slash", "ctx.blocks.register", "信封块登记即进斜杠菜单（lang=blocknotes-widget 的 code 块）：{ label, icon, keys, createPayload, mount, plainText }，块类型以「插件名/」开头"),
     ("blockRender", "ctx.blocks.register", "信封块渲染器（同 slash 行，两表同一次登记）"),
     ("blockMenu", "ctx.editor.registerBlockMenu", "块菜单组：{ id, items(editor, block) → [{ label, action }] }"),
     ("docKinds", "ctx.docKinds.register", "文档类型：{ kind, label, icon, defaultTitle, component, plainText? }"),
     ("panes", "ctx.ui.registerPane", "右栏面板（M4 §3.5）：{ id, title, icon, order, docScoped, minWidth?, maxWidth?, component | mount/unmount }"),
     ("agentContext", "ctx.agent.registerContext", "上下文贡献（M5 §3.8）：{ id, label, order, budgetChars, collect({ app, docId }) }"),
+    ("searchProviders", "ctx.search.registerProvider", "全局搜索贡献（Ctrl+K 搜索浮层分组展示，在快捷操作与文档结果之间）：{ id, label, search(query) → Promise<items[]> }，item：{ id, title, snippet?, done?, onSelect(app) }；空 query 由贡献方自决（返回 [] 即不出现）"),
 ];
 
 /// 页面内应用事件名（ctx.events）——与 context.js 的 EVENT_NAMES 闭集一致（9 个）。
@@ -90,6 +99,30 @@ fn seams_section() -> Value {
     ])
 }
 
+/// 拆 SKILL.md：frontmatter 的 name、description 与正文（换行归一成 LF）。frontmatter 不是
+/// `---` 包起来的一段、或两个字段有缺时返回 None——单测守着，不会静默下发坏技能。
+pub fn parse_skill(source: &str) -> Option<(String, String, String)> {
+    let lines: Vec<&str> = source.split('\n').map(str::trim_end).collect();
+    if lines.first()?.trim() != "---" { return None; }
+    let end = lines.iter().skip(1).position(|line| line.trim() == "---")? + 1;
+    let field = |key: &str| lines[1..end].iter()
+        .find_map(|line| line.trim().strip_prefix(key).map(|value| value.trim().to_string()))
+        .unwrap_or_default();
+    let name = field("name:");
+    let description = field("description:");
+    if name.is_empty() || description.is_empty() { return None; }
+    Some((name, description, lines[end + 1..].join("\n").trim().to_string()))
+}
+
+/// 技能正文（notes_extension_catalog section=skills 时按 id 取）：目录里只列 id 与描述，
+/// 正文按需加载——常驻上下文的只有元数据，与技能约定的渐进披露一致。
+pub fn skill_body(id: &str) -> Option<Value> {
+    let (_, source) = SKILLS.iter().find(|(name, _)| *name == id)?;
+    let (name, description, body) = parse_skill(source)?;
+    if name != id { return None; }
+    Some(json!({ "id": id, "name": name, "description": description, "body": body }))
+}
+
 pub fn catalog_payload(app_version: &str) -> Value {
     json!({
         "catalogVersion": CATALOG_VERSION,
@@ -119,7 +152,22 @@ pub fn catalog_payload(app_version: &str) -> Value {
         "manifestFields": {
             "agent": "agent: { protocol, ui: builtin|custom }（带 agent 必须 provides 含 agent；ui=builtin 无需 main）",
             "headless": "清单没有 main 的原生插件是「无界面插件」：只参与服务、缝与 MCP 聚合",
+            "platforms": "端类型声明（2026-12-22）：platforms: [\"desktop\"|\"mobile\", …]，闭集非空数组、不收 \"all\"，缺省 [\"desktop\"]。内核只注解（/api/plugins 与管理清单透出 platforms、platformsIssue），各宿主按声明自筛页面加载：桌面宿主跳过仅手机端插件（不算失败），未来的手机宿主只加载含 mobile 的；ctx.platform（\"desktop\"|\"mobile\"）告知插件当前宿主。只作用于页面部分，伴生服务/缝/钩子/MCP 聚合不受影响",
+            "frontendsBackends": "思源时代的 frontends/backends 仅思源方言透传（不执行过滤），原生方言忽略——端可用性一律用 platforms 声明",
         },
+        "studio": {
+            "flow": "notes_plugin_draft_write（写草稿）→ notes_plugin_draft_preview（页面预览，须用户批准）→ notes_plugin_draft_install（须 confirm: true）→ 提醒用户在「插件管理」启用（装后前端部分默认停用）",
+            "draftLimits": "草稿名 ^[a-z][a-z0-9-]{1,63}$ 且与 plugin.json.name 一致；扩展名白名单 js/mjs/cjs/css/json/svg/png/jpg/webp/md/html；至多 64 个文件、单文件 ≤1MB；纯文本——二进制资产不带（图标用 SVG 文本或兜底 Emoji）",
+            "manifestMinimal": "{ name, displayName?, version, api: \"blocknotes\", main, css?, i18n/ }；无 main 是无界面插件（只参与服务、缝与 MCP 聚合）",
+            "iconSlots": "设置页图标跟图标包：registerSettingsPage 传 slot（界面图标槽位名，如 \"bookmark\"/\"modelCenter\"，只能用已存在的槽位，不发明名字）；icon 是未选图标包时的兜底 Emoji；没有合适槽位就只给 icon",
+            "theme": "主题插件：theme: { mode: light|dark|both }，可省 main 只带 css；CSS 只写 :root 与 :root[data-theme=\"dark\"] 的变量覆盖，不写结构规则、不用 !important",
+            "install": "confirm: true 必带；前端部分写入停用清单（用户在插件管理启用）；带 service/hooks 冻结在 awaiting_trust 且不可页面预览；同名已装回 409",
+        },
+        "skills": SKILLS.iter().filter_map(|(id, source)| parse_skill(source).map(|(_, description, _)| json!({
+            "id": id,
+            "description": description,
+            "read": format!("notes_extension_catalog {{ section: \"skills\", id: \"{id}\" }}"),
+        }))).collect::<Vec<_>>(),
         "rest": REST_FAMILIES.iter().map(|(id, note)| json!({ "family": id, "note": note })).collect::<Vec<_>>(),
     })
 }
@@ -162,6 +210,19 @@ pub fn catalog_markdown(app_version: &str) -> String {
     }
     out.push_str("\n装完冻结在本机 awaiting_trust，插件管理页审查批准后运行。\n");
 
+    out.push_str("\n## 插件工坊（对话造插件）\n\n");
+    out.push_str("流程：notes_plugin_draft_write（草稿落 `<空间>/.plugin-studio/drafts/`）→ notes_plugin_draft_preview（页面预览，须用户批准）→ notes_plugin_draft_install（须 confirm: true）→ 提醒用户在「插件管理」启用（装后前端部分默认停用）。\n\n");
+    out.push_str("- 草稿约束：名 `^[a-z][a-z0-9-]{1,63}$` 且与 plugin.json.name 一致；扩展名白名单 js/mjs/cjs/css/json/svg/png/jpg/webp/md/html；至多 64 个文件、单文件 ≤1MB；纯文本（二进制资产不带，图标可用 SVG 或兜底 Emoji）。\n");
+    out.push_str("- 清单最小集：`{ name, displayName?, version, api: \"blocknotes\", main, css?, i18n/ }`；无 main 是无界面插件（只参与服务、缝与 MCP 聚合）。\n");
+    out.push_str("- 设置页图标跟图标包：`registerSettingsPage` 传 `slot`（界面图标槽位名，如 \"bookmark\"/\"modelCenter\"，只能用已存在的槽位，不发明名字），图标即随用户所选图标包；`icon` 是未选图标包时的兜底 Emoji，没有合适槽位就只给 icon。\n");
+    out.push_str("- 主题插件：`theme: { mode: \"light\"|\"dark\"|\"both\" }`，可省 main 只带 css；CSS 只写 `:root` 与 `:root[data-theme=\"dark\"]` 的变量覆盖，不写结构规则、不用 `!important`。\n");
+    out.push_str("- 安装：confirm: true 必带；前端部分默认停用（插件管理启用）；带 service/hooks 冻结在 awaiting_trust 且不可页面预览；同名已装回 409。\n");
+
+    out.push_str("\n## 技能（按需读全文）\n\n常驻这里的只有 id 与描述；对上号就用 notes_extension_catalog（section: \"skills\", id: …）读正文，照着执行。\n\n");
+    for skill in catalog["skills"].as_array().into_iter().flatten() {
+        out.push_str(&format!("- `{}` —— {}\n", skill["id"].as_str().unwrap_or(""), skill["description"].as_str().unwrap_or("")));
+    }
+
     out.push_str("\n## REST 路由族（只读概览）\n\n");
     for (_, note) in REST_FAMILIES {
         out.push_str(&format!("- {}\n", note));
@@ -200,9 +261,45 @@ mod tests {
         let markdown = catalog_markdown("0.4.0");
         assert!(markdown.chars().count() < 24_000, "渲染稿超预算：{} 字符", markdown.chars().count());
         assert!(markdown.contains("provides") && markdown.contains("tool:before") && markdown.contains("turn:before"));
+        // 插件工坊章节（M6 §3.11）：JSON 与 markdown 都要教流程与约束
+        let studio = payload["studio"].as_object().expect("目录应有 studio 节");
+        for key in ["flow", "draftLimits", "manifestMinimal", "iconSlots", "theme", "install"] {
+            assert!(studio.contains_key(key), "studio 节缺 {key}");
+        }
+        for needle in ["插件工坊", "notes_plugin_draft_preview", "confirm: true", "!important", "随用户图标包"] {
+            assert!(markdown.contains(needle), "markdown 渲染稿缺「{needle}」");
+        }
         // M7.4：agent 契约登记 features 协商与触发端点
         let agent = payload["seams"]["contracts"].as_array().unwrap().iter().find(|c| c["seam"] == json!("agent")).unwrap();
         assert!(agent["features"].as_str().unwrap_or("").contains("triggers"));
         assert!(agent["providerEndpoints"].as_array().unwrap().iter().any(|v| v.as_str().unwrap_or("").contains("/agent/triggers")));
+    }
+
+    #[test]
+    fn skills_are_embedded_from_skill_md_and_load_by_id() {
+        // 技能单一出处：登记表每项都是合规 SKILL.md，id 与 frontmatter name 一致
+        assert!(!SKILLS.is_empty(), "至少登记一个技能");
+        for (id, source) in SKILLS {
+            let (name, description, body) = parse_skill(source).unwrap_or_else(|| panic!("技能 {id} 的 SKILL.md 缺合法 frontmatter"));
+            assert_eq!(&name, id, "frontmatter name 须与登记 id 一致");
+            assert!(!description.is_empty() && body.len() > 200, "技能 {id} 要有描述与正文");
+            // 正文按需加载：目录只带元数据，skill_body 才给全文
+            let full = skill_body(id).unwrap_or_else(|| panic!("按 id {id} 取得到正文"));
+            assert_eq!(full["body"].as_str(), Some(body.as_str()));
+            assert_eq!(full["description"].as_str(), Some(description.as_str()));
+        }
+        assert!(skill_body("no-such-skill").is_none());
+        // 目录与渲染稿都列技能；渲染稿不内联正文，预算留给常驻内容
+        let payload = catalog_payload("0.4.0");
+        let listed = payload["skills"].as_array().expect("目录应有 skills 节");
+        assert_eq!(listed.len(), SKILLS.len());
+        assert!(listed.iter().all(|skill| skill.get("body").is_none() && skill["description"].as_str().is_some_and(|text| !text.is_empty())));
+        let markdown = catalog_markdown("0.4.0");
+        assert!(markdown.contains("## 技能") && markdown.contains("publish-plugin") && markdown.contains("section: \"skills\""));
+        // 发布技能要把关键事实教全：包名、哈希、服务摘要、撞名规则与错误码
+        let publish = skill_body("publish-plugin").unwrap()["body"].as_str().unwrap().to_string();
+        for needle in ["package.zip", "sha256", "assetId", "BAZAAR_SERVICE_MISMATCH", "BAZAAR_BEHAVIOR_MISMATCH", "DEFAULT_PLUGIN_NAMES", "index.json.sig", "package-plugin.mjs"] {
+            assert!(publish.contains(needle), "发布技能缺「{needle}」");
+        }
     }
 }

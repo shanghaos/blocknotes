@@ -95,6 +95,12 @@ impl SiyuanCompat {
             // 主题插件（§6）：theme.mode 合法即算主题插件——是用户可见贡献，不标「后台插件」
             let has_theme = plugin.manifest.get("theme").and_then(|theme| theme.get("mode")).and_then(Value::as_str)
                 .map(|mode| matches!(mode, "light" | "dark" | "both")).unwrap_or(false);
+            // 端类型声明（2026-12-22）：思源方言不适用（恒桌面端），原生方言宽松解析
+            let (platforms_list, platforms_issue) = if is_native {
+                parse_platforms(&plugin.manifest)
+            } else {
+                (vec!["desktop".to_string()], None)
+            };
             json!({
                 "name": plugin.name, "displayName": display, "description": description, "author": author, "url": url, "version": version,
                 "iconOnly": plugin.icon_only, "enabled": !self.is_plugin_disabled(store, &plugin.name, plugin.icon_only),
@@ -103,6 +109,8 @@ impl SiyuanCompat {
                 // M5 无界面插件（§3.8）：无 main 的原生插件标注「后台插件」，main 为 null；
                 // 主题插件（纯 CSS、无 main）除外——它有可见贡献与主题选择语义
                 "headless": is_native && !has_theme && !plugin.manifest.get("main").and_then(Value::as_str).map(|v| !v.trim().is_empty()).unwrap_or(false),
+                "platforms": platforms_list,
+                "platformsIssue": platforms_issue,
                 "engines": if is_native { plugin.manifest.get("engines").cloned().unwrap_or(Value::Null) } else { Value::Null },
                 "main": if is_native { plugin.manifest.get("main").and_then(Value::as_str).filter(|v| !v.trim().is_empty()) } else { None },
                 "css": if is_native { plugin.manifest.get("css").and_then(Value::as_str).unwrap_or("") } else { "" },
@@ -161,6 +169,8 @@ impl SiyuanCompat {
                 "issue": hooks_issue,
             });
             let engines = plugin.manifest.get("engines").cloned().unwrap_or(Value::Null);
+            // 端类型声明（2026-12-22）：内核只注解不过滤，页面宿主（桌面/手机）按声明自筛
+            let (platforms, platforms_issue) = parse_platforms(&plugin.manifest);
             let required = engines.get("blocknotes").and_then(Value::as_str).unwrap_or("");
             let (loadable, reason) = if required.is_empty() {
                 (true, Value::Null)
@@ -180,6 +190,8 @@ impl SiyuanCompat {
                 "theme": if has_theme { theme_decl } else { Value::Null },
                 "capabilities": plugin.manifest.get("capabilities").cloned().unwrap_or(json!([])),
                 "engines": engines,
+                "platforms": platforms,
+                "platformsIssue": platforms_issue,
                 "provides": provides_payload,
                 "hooks": hooks_payload,
                 "i18n": i18n,
@@ -335,6 +347,36 @@ fn sanitize_filename(name: &str) -> Option<String> {
 /// engines.blocknotes 版本范围的最小判定（§3.1）：支持 `||` 多分支，分支内单约束，
 /// 运算符 >= > <= < ^ ~ = 与裸版本；缺段按 0 补齐。不认识的写法一律视为不满足，
 /// 由插件管理页给出原因——宁可少加载一个插件，不静默加载错版本。
+/// 端类型声明（platforms，2026-12-22）宽松解析：返回 (归一后的端清单, 问题说明)。
+/// 闭集 desktop|mobile 的非空数组，缺省 ["desktop"]；缺失/非数组/空数组/全未知值
+/// 一律回落缺省并给原因，部分未知值保留已知项。问题说明透出为 platformsIssue
+/// （与 providesIssue/hooksIssue 同口径）；集市与直装由 bazaar::validate_payload
+/// 严格拒收，这里只兜本地手工放入的插件。
+pub fn parse_platforms(manifest: &Value) -> (Vec<String>, Option<String>) {
+    let raw = manifest.get("platforms");
+    let Some(list) = raw.and_then(Value::as_array) else {
+        let issue = raw.is_some().then(|| "platforms 必须是数组，已按缺省 [\"desktop\"] 处理".to_string());
+        return (vec!["desktop".to_string()], issue);
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut unknown: Vec<String> = Vec::new();
+    for item in list {
+        match item.as_str() {
+            Some(p @ ("desktop" | "mobile")) => {
+                if !out.iter().any(|v| v == p) { out.push(p.to_string()); }
+            }
+            Some(other) => unknown.push(other.to_string()),
+            None => unknown.push("非字符串".to_string()),
+        }
+    }
+    if out.is_empty() {
+        let detail = if unknown.is_empty() { "空数组".to_string() } else { format!("未知值：{}", unknown.join("、")) };
+        return (vec!["desktop".to_string()], Some(format!("platforms 无合法值（{detail}），已按缺省 [\"desktop\"] 处理")));
+    }
+    let issue = (!unknown.is_empty()).then(|| format!("platforms 含未知值已忽略：{}", unknown.join("、")));
+    (out, issue)
+}
+
 pub fn engine_satisfied(range: &str, app_version: &str) -> bool {
     let parse_triple = |text: &str| -> Option<(u64, u64, u64)> {
         let mut parts = [0u64; 3];
@@ -400,7 +442,8 @@ pub fn copy_dir_filtered(source: &Path, target: &Path) -> Result<(), AppError> {
 
 #[cfg(test)]
 mod engine_tests {
-    use super::engine_satisfied;
+    use super::{engine_satisfied, parse_platforms};
+    use serde_json::json;
 
     #[test]
     fn engine_range_check() {
@@ -416,5 +459,28 @@ mod engine_tests {
         assert!(engine_satisfied(">0.1.0", "0.2.0"));
         assert!(engine_satisfied("=0.2.0", "0.2.0"));
         assert!(!engine_satisfied("banana", "0.2.0"), "不可识别的范围一律视为不满足");
+    }
+
+    #[test]
+    fn parse_platforms_lenient_matrix() {
+        // 端类型声明（2026-12-22）宽松解析：缺失/双端/部分未知/全未知/空数组/非数组
+        let (p, issue) = parse_platforms(&json!({ "name": "x" }));
+        assert_eq!(p, vec!["desktop".to_string()]);
+        assert!(issue.is_none());
+        let (p, issue) = parse_platforms(&json!({ "platforms": ["desktop", "mobile"] }));
+        assert_eq!(p, vec!["desktop".to_string(), "mobile".to_string()]);
+        assert!(issue.is_none());
+        let (p, issue) = parse_platforms(&json!({ "platforms": ["mobile", "all"] }));
+        assert_eq!(p, vec!["mobile".to_string()]);
+        assert!(issue.as_deref().unwrap_or("").contains("all"), "{}", issue.unwrap_or_default());
+        let (p, issue) = parse_platforms(&json!({ "platforms": ["all"] }));
+        assert_eq!(p, vec!["desktop".to_string()]);
+        assert!(issue.as_deref().unwrap_or("").contains("无合法值"), "{}", issue.unwrap_or_default());
+        let (p, issue) = parse_platforms(&json!({ "platforms": [] }));
+        assert_eq!(p, vec!["desktop".to_string()]);
+        assert!(issue.as_deref().unwrap_or("").contains("空数组"), "{}", issue.unwrap_or_default());
+        let (p, issue) = parse_platforms(&json!({ "platforms": "desktop" }));
+        assert_eq!(p, vec!["desktop".to_string()]);
+        assert!(issue.as_deref().unwrap_or("").contains("数组"), "{}", issue.unwrap_or_default());
     }
 }

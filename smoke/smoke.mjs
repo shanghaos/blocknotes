@@ -206,21 +206,24 @@ async function unitSmoke() {
     && boardShapes.every((s) => s.parentId === "page:moki") && board.session.camera.x === 12 && board.session.camera.zoom === 99);
   check("白板文本提取", wb.whiteboardElementsText(board) === "便签");
 
-  // 增删改 / 对齐 / 多页 / 思维导图
+  // 增删改 / 对齐 / 多页 / 思维导图（含新流程图/网络 geo 类型的白名单放行）
   const made = wb.addWhiteboardElements(fresh, null, [
     { kind: "note", text: "A", x: 0, y: 0 },
     { kind: "text", text: "B", x: 400, y: 60 },
     { kind: "mindmap", x: 800, y: 0, text: "中心", branches: ["一", "二"], layout: "right" },
     { kind: "draw", points: [{ x: 0, y: 0 }, { x: 40, y: 40 }] },
+    { kind: "cylinder", x: 1200, y: 0, text: "数据库" },
+    { kind: "firewall", x: 1200, y: 200 },
   ]);
-  check("批量添加元素（含思维导图根+2 分支+2 连线）", made.length === 8 && wb.whiteboardShapes(fresh).length === 8);
+  check("批量添加元素（含思维导图根+2 分支+2 连线+圆柱+防火墙）", made.length === 10 && wb.whiteboardShapes(fresh).length === 10
+    && made[8].props.geo === "cylinder" && made[9].props.geo === "firewall");
   wb.alignWhiteboardElements(fresh, [made[0].id, made[1].id], "top");
   check("元素对齐", wb.whiteboardShapes(fresh).find((s) => s.id === made[1].id).y === 0);
   check("删除思维导图根节点连带分支与连线", wb.deleteWhiteboardElements(fresh, [made[2].id]).length === 5);
   const page2 = wb.createWhiteboardPage(fresh, "第二页");
   wb.addWhiteboardElements(fresh, page2.id, [{ kind: "rectangle", text: "第二页矩形" }]);
   check("多页面元素归属与 inspect 汇总", wb.inspectWhiteboard(fresh, page2.id).shapeCount === 1
-    && wb.inspectWhiteboard(fresh).shapeCount === 4 && fresh.session.currentPageId === page2.id);
+    && wb.inspectWhiteboard(fresh).shapeCount === 6 && fresh.session.currentPageId === page2.id);
   check("白板至少保留一个页面", (() => { try { wb.deleteWhiteboardPage(fresh, page2.id); wb.deleteWhiteboardPage(fresh, "page:moki"); return false; } catch { return true; } })());
 
   // 防护：原型链键、非法记录、越界坐标与非法尺寸

@@ -22,6 +22,7 @@ const EDGE_CANDIDATES = [
 
 const FIXTURE_NAME = "native-fixture";
 const OLD_NAME = "native-oldengine";
+const MOBILE_NAME = "native-mobileonly";
 const DOCK_KEY = `${FIXTURE_NAME}main`; // host.registerDock：plugin.name + type
 
 let passed = 0;
@@ -134,6 +135,7 @@ fs.writeFileSync(path.join(fixtureDir, "plugin.json"), JSON.stringify({
   main: "index.js",
   css: "index.css",
   capabilities: ["notes:read", "storage"],
+  platforms: ["desktop", "mobile"],
   frontends: ["all"],
   backends: ["all"],
 }));
@@ -149,7 +151,7 @@ function Counter() {
 
 export default definePlugin({
   async activate(ctx) {
-    const st = { storageOk: false, docOpens: 0, activatedAt: Date.now() };
+    const st = { storageOk: false, docOpens: 0, activatedAt: Date.now(), platform: ctx.platform };
     try {
       await ctx.storage.set("probe", { at: 1 });
       const value = await ctx.storage.get("probe");
@@ -221,7 +223,8 @@ fs.writeFileSync(path.join(fixtureDir, "index.css"), ".native-fixture { padding:
 fs.mkdirSync(path.join(fixtureDir, "i18n"), { recursive: true });
 fs.writeFileSync(path.join(fixtureDir, "i18n", "zh_CN.json"), JSON.stringify({ "夹具面板": "夹具面板", "夹具命令": "夹具命令" }));
 
-// 版本不符夹具：engines 要求不存在的版本 → 不加载、管理页给原因、dock 不出现
+// 版本不符夹具：engines 要求不存在的版本 → 不加载、管理页给原因、dock 不出现；
+// platforms 用非法值 ["all"] → 宽松回落缺省 ["desktop"] 并透出 platformsIssue
 const oldDir = path.join(pluginsDir, OLD_NAME);
 fs.mkdirSync(oldDir, { recursive: true });
 fs.writeFileSync(path.join(oldDir, "plugin.json"), JSON.stringify({
@@ -231,7 +234,31 @@ fs.writeFileSync(path.join(oldDir, "plugin.json"), JSON.stringify({
   api: "blocknotes",
   engines: { blocknotes: ">=999.0.0" },
   main: "index.js",
+  platforms: ["all"],
 }));
+
+// 端类型夹具（platforms，2026-12-22）：仅手机端 → /api/plugins 照常透出（loadable），
+// 桌面宿主跳过加载（不算失败、dock 不出现、activate 不执行），管理页显示「仅手机端」
+const mobileDir = path.join(pluginsDir, MOBILE_NAME);
+fs.mkdirSync(mobileDir, { recursive: true });
+fs.writeFileSync(path.join(mobileDir, "plugin.json"), JSON.stringify({
+  name: MOBILE_NAME,
+  displayName: { default: "Mobile Only Fixture", zh_CN: "仅手机端夹具" },
+  version: "1.0.0",
+  api: "blocknotes",
+  engines: { blocknotes: ">=0.2.0" },
+  main: "index.js",
+  platforms: ["mobile"],
+}));
+fs.writeFileSync(path.join(mobileDir, "index.js"), `
+import { definePlugin } from "blocknotes";
+export default definePlugin({
+  activate(ctx) {
+    window.__mobileOnlyActivated = true;
+    ctx.ui.registerDock({ type: "mobile", title: "mobile", mount() {} });
+  },
+});
+`);
 fs.writeFileSync(path.join(oldDir, "index.js"), `
 import { definePlugin } from "blocknotes";
 export default definePlugin({
@@ -291,9 +318,15 @@ try {
   const list = await api(appPort, "GET", "/api/plugins");
   const fixture = (list.data.plugins || []).find((p) => p.name === FIXTURE_NAME);
   const old = (list.data.plugins || []).find((p) => p.name === OLD_NAME);
+  const mobileOnly = (list.data.plugins || []).find((p) => p.name === MOBILE_NAME);
   check("清单含原生夹具且 loadable", Boolean(fixture) && fixture.loadable === true && fixture.main === "index.js");
   check("能力声明透出", Array.isArray(fixture?.capabilities) && fixture.capabilities.join(",") === "notes:read,storage", JSON.stringify(fixture?.capabilities));
   check("版本不符拒绝加载并给原因", Boolean(old) && old.loadable === false && /999/.test(String(old.reason || "")), JSON.stringify(old?.reason));
+  // 端类型声明（platforms，2026-12-22）：内核只注解不过滤
+  check("清单透出 platforms（双端）", JSON.stringify(fixture?.platforms) === JSON.stringify(["desktop", "mobile"]), JSON.stringify(fixture?.platforms));
+  check("仅手机端夹具透出 platforms 且 loadable", Boolean(mobileOnly) && JSON.stringify(mobileOnly.platforms) === JSON.stringify(["mobile"]) && mobileOnly.loadable === true, JSON.stringify(mobileOnly?.platforms));
+  check("非法 platforms 宽松回落缺省并给原因", Boolean(old) && JSON.stringify(old.platforms) === JSON.stringify(["desktop"])
+    && typeof old.platformsIssue === "string" && old.platformsIssue.includes("all"), JSON.stringify(old?.platformsIssue));
 
   const mainJs = await fetch(`http://127.0.0.1:${appPort}/plugins/${FIXTURE_NAME}/index.js`);
   check("静态伺服入口", mainJs.status === 200 && (await mainJs.text()).includes("definePlugin"));
@@ -332,6 +365,12 @@ try {
   await waitFor(async () => await cdp.eval(`window.__fixtureState && window.__fixtureState.storageOk`), 15000);
   const fixtureState = await cdp.eval(`JSON.stringify(window.__fixtureState || null)`);
   check("插件激活且 ctx.storage 往返成功", fixtureState?.includes('"storageOk":true'), fixtureState);
+  check("ctx.platform 告知桌面宿主", fixtureState?.includes('"platform":"desktop"'), fixtureState);
+  // 端类型声明：仅手机端夹具被桌面宿主跳过——不激活、不在已加载清单、不算加载失败
+  await waitFor(async () => await cdp.eval(`window.__pluginHost?.status === "ready"`), 15000);
+  const skipState = await cdp.eval(`({ activated: Boolean(window.__mobileOnlyActivated), petals: (window.__pluginHost?.petals || []).map((p) => p.name), errors: (window.__pluginHost?.errors || []).map((e) => e.name) })`);
+  check("仅手机端插件桌面宿主跳过且不算失败", skipState.activated === false
+    && !skipState.petals.includes(MOBILE_NAME) && !skipState.errors.includes(MOBILE_NAME), JSON.stringify(skipState));
 
   const dockReady = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.sy-dock-rail .dock__item[data-type="${DOCK_KEY}"]'))`), 15000);
   check("dock 栏出现原生插件入口", dockReady);
@@ -358,23 +397,24 @@ try {
   await cdp.eval(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "7", ctrlKey: true, altKey: true, bubbles: true }))`);
   check("命令热键执行", await cdp.eval(`document.title === "fixture-pinged"`));
 
-  // 命令面板：列出插件命令与内核命令
+  // 命令面板：列出插件命令与内核命令（shadcn 迁移后钩子是 cmdk 的 [cmdk-*] 属性，
+  // 条目 data-value = "label\nid"，不匹配项卸载而非隐藏）
   await cdp.eval(`window.__bnApp.openCommandPalette()`);
-  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".cmd-palette"))`), 5000);
-  const paletteItems = await cdp.eval(`[...document.querySelectorAll(".cmd-palette-item")].map((el) => el.dataset.id)`);
-  check("命令面板列出插件与内核命令", paletteItems.includes(`${FIXTURE_NAME}:ping`) && paletteItems.includes("open-settings"), JSON.stringify(paletteItems));
-  const paletteRun = await cdp.eval(`(() => {
-    const input = document.querySelector(".cmd-palette-input");
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("[cmdk-root]"))`), 5000);
+  const paletteItems = await cdp.eval(`[...document.querySelectorAll("[cmdk-item]")].map((el) => el.getAttribute("data-value"))`);
+  check("命令面板列出插件与内核命令", paletteItems.some((v) => v.includes(`${FIXTURE_NAME}:ping`)) && paletteItems.some((v) => v.includes("open-settings")), JSON.stringify(paletteItems));
+  await cdp.eval(`(() => {
+    const input = document.querySelector("[cmdk-input]");
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
     setter.call(input, "夹具");
     input.dispatchEvent(new Event("input", { bubbles: true }));
     return true;
   })()`);
   await sleep(200);
-  const filtered = await cdp.eval(`[...document.querySelectorAll(".cmd-palette-item")].map((el) => el.dataset.id)`);
-  check("命令面板过滤生效", filtered.length === 1 && filtered[0] === `${FIXTURE_NAME}:ping`, JSON.stringify(filtered));
-  await cdp.eval(`document.querySelector(".cmd-palette-input") && document.querySelector(".cmd-palette").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
-  await waitFor(async () => await cdp.eval(`!document.querySelector(".cmd-palette")`), 3000);
+  const filtered = await cdp.eval(`[...document.querySelectorAll("[cmdk-item]")].map((el) => el.getAttribute("data-value"))`);
+  check("命令面板过滤生效", filtered.length === 1 && filtered[0].includes(`${FIXTURE_NAME}:ping`), JSON.stringify(filtered));
+  await cdp.eval(`document.querySelector("[cmdk-input]") && document.querySelector("[cmdk-root]").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
+  await waitFor(async () => await cdp.eval(`!document.querySelector("[cmdk-root]")`), 3000);
 
   // 插件设置页（ctx.ui.registerSettingsPage）
   await cdp.eval(`document.getElementById("btn-settings").click()`);
@@ -406,6 +446,13 @@ try {
     };
   })()`);
   check("版本不符在管理页显示原因", /加载失败：.*999/.test(oldRow.detail), JSON.stringify(oldRow));
+  // 端类型声明（platforms，2026-12-22）：管理页如实显示归属端，而非「未加载」
+  const mobileRow = await cdp.eval(`(() => {
+    const el = document.querySelector('[data-plugin-name="${MOBILE_NAME}"]');
+    return { badges: [...(el?.querySelectorAll(".cfg-badge") || [])].map((b) => b.textContent).join(","), enabled: el?.getAttribute("data-plugin-enabled") };
+  })()`);
+  check("仅手机端插件管理页显示「仅手机端」", mobileRow.badges.includes("仅手机端") && !mobileRow.badges.includes("未加载"), JSON.stringify(mobileRow));
+  check("双端插件管理页显示「支持手机端」", row.badge.includes("支持手机端"), JSON.stringify(row.badge));
   await cdp.eval(`document.querySelector(".settings-close")?.click()`);
   await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 3000);
 
@@ -420,11 +467,16 @@ try {
   const paneMounted = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("#rightpane #fixture-pane-ok"))`), 8000);
   check("无文档时 ctx.ui.openPane 可打开并渲染", paneMounted);
   check("面板标题显示", await cdp.eval(`(document.querySelector("#rightpane .rp-title")?.textContent || "").includes("夹具面板槽位")`));
-  check("docScoped 面板无文档时按钮禁用", await cdp.eval(`document.getElementById("btn-right-pane-fixture-doc-pane")?.disabled === true`));
+  // 新标签页特性（2026-12-20）后，无文档时主区让位（newtab 占位或空态），Crumbs
+  // 连同右栏按钮组整体不渲染——「docScoped 按钮禁用」的旧状态不再存在，
+  // 改为断言无文档时按钮组不存在
+  check("无文档时右栏按钮不渲染", await cdp.eval(`!document.getElementById("btn-right-pane-fixture-doc-pane")`));
   await cdp.eval(`window.__fixtureClosePane()`);
   await waitFor(async () => await cdp.eval(`!document.getElementById("rightpane")`), 5000);
   check("ctx.ui.closePane 关闭面板", await cdp.eval(`!document.getElementById("rightpane")`));
-  // 工具栏按钮形态打开
+  // 工具栏按钮形态打开（按钮组只在有文档的视图在位，先开一篇）
+  await cdp.eval(`window.__bnApp.openDoc(window.__bnApp.boot.docs[0].id)`);
+  await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("btn-right-pane-fixture-pane"))`), 8000);
   await cdp.eval(`document.getElementById("btn-right-pane-fixture-pane").click()`);
   check("工具栏按钮打开面板", await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("#rightpane #fixture-pane-ok"))`), 5000));
 
@@ -459,8 +511,9 @@ try {
   const dockBack2 = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.sy-dock-rail .dock__item[data-type="${DOCK_KEY}"]'))`), 15000);
   check("切回默认空间后宿主重载 dock 恢复", dockBack2);
 
-  // 版本不符插件的 dock 不应出现（拒绝加载）
+  // 版本不符插件的 dock 不应出现（拒绝加载）；仅手机端插件的 dock 也不应出现（宿主过滤）
   check("版本不符插件 dock 不出现", await cdp.eval(`!document.querySelector('.dock__item[data-type="${OLD_NAME}dock"]')`));
+  check("仅手机端插件 dock 不出现", await cdp.eval(`!document.querySelector('.dock__item[data-type="${MOBILE_NAME}mobile"]')`));
 
   drainErrors();
   check("全程零页面异常", errors.length === 0, JSON.stringify([...new Set(errors)]).slice(0, 400));

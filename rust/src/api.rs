@@ -9,7 +9,7 @@ use crate::Args;
 use crate::siyuan::SiyuanCompat;
 use crate::spaces::SpaceManager;
 use crate::store::NotesStore;
-use crate::sync::{SyncJob, SyncManager, SyncOutcome};
+use crate::sync::{list_conflict_copies, read_conflict_copy, resolve_conflict_copy, SyncJob, SyncManager, SyncOutcome};
 use crate::util::{atomic_write, choose_directory as open_directory_picker, mime_for_path, open_directory, percent_decode, read_json, regex, safe_relative_path, truncate_chars, ENGINE, SCHEMA};
 use crate::whiteboard::{self, inspect_whiteboard};
 use axum::body::Bytes;
@@ -65,7 +65,7 @@ fn error_response(error: AppError) -> Response {
         "NOT_FOUND" => StatusCode::NOT_FOUND,
         "FORBIDDEN" => StatusCode::FORBIDDEN,
         "INVALID_INPUT" | "INVALID_PATH" | "PATH_UNWRITABLE" | "VAULT_WRONG_PASSWORD" => StatusCode::BAD_REQUEST,
-        "VERSION_CONFLICT" | "HAS_DOCS" | "SYNC_BUSY" | "SPACE_BUSY" | "SNAPSHOT_BUSY" | "WORKSPACE_BUSY" | "TARGET_NOT_EMPTY" | "PATH_NOT_EMPTY" | "PATH_IN_USE" | "BAZAAR_BUSY" | "BAZAAR_LATEST" | "BAZAAR_FINISHED" | "FINGERPRINT_CHANGED" | "ALREADY_ENCRYPTED" | "NOT_ENCRYPTED" | "VAULT_NOT_CONFIGURED" | "VAULT_ALREADY_CONFIGURED" => StatusCode::CONFLICT,
+        "VERSION_CONFLICT" | "HAS_DOCS" | "SYNC_BUSY" | "SPACE_BUSY" | "SNAPSHOT_BUSY" | "WORKSPACE_BUSY" | "TARGET_NOT_EMPTY" | "PATH_NOT_EMPTY" | "PATH_IN_USE" | "BAZAAR_BUSY" | "BAZAAR_LATEST" | "BAZAAR_FINISHED" | "FINGERPRINT_CHANGED" | "ALREADY_ENCRYPTED" | "NOT_ENCRYPTED" | "VAULT_NOT_CONFIGURED" | "VAULT_ALREADY_CONFIGURED" | "UPDATE_BUSY" => StatusCode::CONFLICT,
         "VAULT_LOCKED" => StatusCode::LOCKED,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
@@ -192,6 +192,8 @@ pub async fn serve(args: Args, data_dir: PathBuf) -> crate::Result<()> {
     let bazaar = Arc::new(bazaar::Bazaar::with_base(&root, &spaces.root_dir, Some(&active))?);
     // 上次运行中断的安装会留下暂存目录：启动时清掉一小时以前的
     bazaar::sweep_staging(&store.data_dir);
+    // 桌面壳自动更新（三期 §6.6）：状态中枢初始化（数据目录 + 对外版本号），随后挂周期检查 ticker
+    crate::desktop_update::init(&data_dir, &version);
     let state = Arc::new(Mutex::new(AppState {
         root_dir: root.clone(),
         web_dir,
@@ -238,6 +240,12 @@ pub async fn serve(args: Args, data_dir: PathBuf) -> crate::Result<()> {
     let app = axum::Router::new().fallback(handle).layer(DefaultBodyLimit::max(64 * 1024 * 1024)).with_state(state.clone());
     // 同步调度 ticker：每 500ms 在锁内看一眼是否到点；到点后把一轮同步交给独立任务，
     // 网络与本地落盘都不在 ticker 里持全局锁等待（见 launch_sync_job）。
+    // 待办提醒：每 15 秒扫 todo 插件私有存储，到点任务入队系统通知（独立于页签生命周期）
+    crate::reminders::spawn_ticker(state.clone());
+    // 自动更新周期检查（三期 §6.6）：启动 30s 后首查、每 6h 一拍，偏好开关在 ticker 内消费。
+    // 移动端不跑：手机更新走应用商店 / 包替换，desktop_update 状态中枢是桌面壳的消费面。
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
+    crate::desktop_update::spawn_ticker(state.clone());
     let ticker = Arc::downgrade(&state);
     tokio::spawn(async move {
         loop {
@@ -255,11 +263,17 @@ pub async fn serve(args: Args, data_dir: PathBuf) -> crate::Result<()> {
     });
     // 优雅停机（二期 /api/shutdown + Ctrl+C）：通道收到信号后在途请求跑完才退出；
     // 写入侧本有 workspace_lock 互斥，SQLite 崩溃安全只是兜底。
+    // 进程内形态（kernel::in_process）没有控制台语义，ctrl_c 分支换成永久挂起：
+    // 免得信号驱动注册失败立即返回 Err、select 一开就误停机。
     let shutdown = crate::desktop::shutdown_signal();
+    let in_process = crate::kernel::in_process();
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let signal = shutdown.notified();
             let ctrl_c = async {
+                if in_process {
+                    futures::future::pending::<()>().await;
+                }
                 let _ = tokio::signal::ctrl_c().await;
             };
             tokio::select! {
@@ -269,6 +283,9 @@ pub async fn serve(args: Args, data_dir: PathBuf) -> crate::Result<()> {
         })
         .await
         .map_err(|error| AppError::new("OPERATION_FAILED", error.to_string()))?;
+    // 停机收尾：伴生服务在内核退出前显式停掉。子进程形态 watch_parent 自杀兜底仍
+    // 在；进程内形态（kernel::in_process）宿主不退出，这是唯一回收点。
+    state.lock().await.services.stop_all();
     Ok(())
 }
 
@@ -961,6 +978,47 @@ async fn handle_desktop_api(
         let mut state_guard = state.lock().await;
         let n = state_guard.desktop.notify("test", "印记", "这是一条测试通知（桌面壳通知链路验证）", Value::Null);
         return Some(json_response(StatusCode::CREATED, json!({ "notification": { "id": n.id } })));
+    }
+    // —— 自动更新（三期 §6.6，desktop_update.rs）：状态中枢在内核，壳与前端轮询同一份。
+    // check 始终 200（phase=failed 承载错误，前端按 phase 渲染）；download/install 的
+    // 状态冲突走错误码（UPDATE_BUSY → 409）。
+    if desktop_path == "update" && method == Method::GET {
+        return Some(match crate::desktop_update::get() {
+            Some(manager) => json_response(StatusCode::OK, json!({ "update": manager.status() })),
+            None => error_response(AppError::new("UPDATE_UNAVAILABLE", "更新服务未初始化（当前进程不伺服桌面壳）")),
+        });
+    }
+    if desktop_path == "update/check" && method == Method::POST {
+        if !authorized { return Some(error_response(forbidden())); }
+        return Some(match crate::desktop_update::get() {
+            Some(manager) => json_response(StatusCode::OK, json!({ "update": manager.check().await })),
+            None => error_response(AppError::new("UPDATE_UNAVAILABLE", "更新服务未初始化（当前进程不伺服桌面壳）")),
+        });
+    }
+    if desktop_path == "update/download" && method == Method::POST {
+        if !authorized { return Some(error_response(forbidden())); }
+        let Some(manager) = crate::desktop_update::get() else {
+            return Some(error_response(AppError::new("UPDATE_UNAVAILABLE", "更新服务未初始化（当前进程不伺服桌面壳）")));
+        };
+        // 前置检查与状态占位在锁内同步完成；网络 IO 交给独立任务（fetch_package 一步
+        // 完成下载 + SHA-256 校验，完成/失败写回状态，成功还入队通知弹系统 toast）
+        let pending = match manager.begin_download() {
+            Ok(pending) => pending,
+            Err(error) => return Some(error_response(error)),
+        };
+        let task_state = state.clone();
+        tokio::spawn(async move { manager.run_download(task_state, pending).await; });
+        return Some(json_response(StatusCode::OK, json!({ "update": manager.status() })));
+    }
+    if desktop_path == "update/install" && method == Method::POST {
+        if !authorized { return Some(error_response(forbidden())); }
+        return Some(match crate::desktop_update::get() {
+            Some(manager) => match manager.request_install() {
+                Ok(()) => json_response(StatusCode::OK, json!({ "update": manager.status() })),
+                Err(error) => error_response(error),
+            },
+            None => error_response(AppError::new("UPDATE_UNAVAILABLE", "更新服务未初始化（当前进程不伺服桌面壳）")),
+        });
     }
     None
 }
@@ -1798,8 +1856,65 @@ async fn dispatch_api(state: &mut AppState, method: &Method, uri: &Uri, path: &s
     }
 
     if parts.get(1).map(String::as_str) == Some("sync") {
-        // run / test 在 handle() 里先行处理（不占全局锁），这里只剩状态查询
+        // run / test 在 handle() 里先行处理（不占全局锁），这里只剩状态查询与冲突呈现
         if parts.get(2).map(String::as_str) == Some("status") && method == Method::GET { return Ok(json_response(StatusCode::OK, state.sync.get_status(&state.store))); }
+        // 冲突呈现与处理（M3 §5.5）。副本事实源是 sync-conflicts/ 目录本身（副本在即冲突在）
+        if parts.get(2).map(String::as_str) == Some("conflicts") {
+            if parts.len() == 3 && method == Method::GET {
+                let data_dir = state.sync.data_dir.clone();
+                let payload = {
+                    let list = list_conflict_copies(&data_dir)
+                        .into_iter()
+                        .map(|copy| {
+                            let is_doc = copy.path.starts_with("docs/") && copy.path.ends_with(".md");
+                            let doc_id = if is_doc { Some(copy.path["docs/".len()..copy.path.len() - ".md".len()].to_string()) } else { None };
+                            let local_doc = doc_id.as_deref().and_then(|id| state.store.get_doc_safe(id));
+                            // 本地文档没了/锁定读不到：标题回退副本 frontmatter（meta 明文在）
+                            let title = local_doc.as_ref()
+                                .map(|doc| doc["title"].as_str().unwrap_or("").to_string())
+                                .filter(|t| !t.is_empty())
+                                .unwrap_or_else(|| {
+                                    std::fs::read(data_dir.join("sync-conflicts").join(&copy.batch).join(copy.path.replace('/', std::path::MAIN_SEPARATOR_STR)))
+                                        .ok()
+                                        .map(|raw| crate::util::parse_frontmatter(&String::from_utf8_lossy(&raw)).0.remove("title"))
+                                        .and_then(|title| title)
+                                        .and_then(|title| title.as_str().map(str::to_string))
+                                        .unwrap_or_else(|| "无标题".into())
+                                });
+                            json!({
+                                "batch": copy.batch,
+                                "path": copy.path,
+                                "docId": doc_id,
+                                "title": title,
+                                "isDoc": is_doc,
+                                "size": copy.size,
+                                "copyModified": copy.modified,
+                                "localModified": local_doc.as_ref().map(|doc| doc["updated"].clone()).unwrap_or(Value::Null),
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    json!({ "conflicts": list })
+                };
+                return Ok(json_response(StatusCode::OK, payload));
+            }
+            if parts.len() >= 5 && method == Method::GET {
+                // 读副本原文（剥掉 frontmatter，只回正文 Markdown——对照视图用）
+                let batch = parts[3].clone();
+                let rel = parts[4..].join("/");
+                let raw = read_conflict_copy(&state.sync.data_dir, &batch, &rel)?;
+                let (_, body) = crate::util::parse_frontmatter(&String::from_utf8_lossy(&raw));
+                return Ok(json_response(StatusCode::OK, json!({ "markdown": body })));
+            }
+            if parts.len() >= 6 && parts.last().map(String::as_str) == Some("resolve") && method == Method::POST {
+                let body = json_body(bytes)?;
+                let keep = body.get("keep").and_then(Value::as_str).unwrap_or("").to_string();
+                let batch = parts[3].clone();
+                let rel = parts[4..parts.len() - 1].join("/");
+                // workspace 锁由 handle() 对所有写请求统一持有（进程内不可重入），这里直接写
+                let result = resolve_conflict_copy(&mut state.store, &state.sync.data_dir, &batch, &rel, &keep);
+                return Ok(json_response(StatusCode::OK, result?));
+            }
+        }
     }
 
     if parts.get(1).map(String::as_str) == Some("notebooks") {

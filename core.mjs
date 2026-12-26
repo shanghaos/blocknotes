@@ -744,9 +744,11 @@ function serializeBlocksMd(blocks, depth, ctx, out) {
         if (b.content) out.push(indent + b.content);
         break;
       }
-      case "list_item": { // 根级游离列表项（异常形态）：按无序列表输出
+      case "list_item": { // 根级游离列表项（异常形态）：按自身 subtype 出标记（t 含勾选态）并保留 IAL
+        const checked = b.data?.checked === true;
+        const marker = b.subtype === "t" ? (checked ? "- [x] " : "- [ ] ") : "- ";
         const lines = String(b.content || "").split("\n");
-        out.push(`${indent}- ${lines[0]}`);
+        out.push(`${indent}${marker}${lines[0]}${ctx.kramdown ? kial : ""}`);
         for (const line of lines.slice(1)) out.push(`${indent}    ${line}`);
         if (b.children?.length) serializeBlocksMd(b.children, depth + 1, ctx, out);
         break;

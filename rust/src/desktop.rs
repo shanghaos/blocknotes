@@ -37,6 +37,9 @@ pub const SETTING_DEFAULTS: &[(&str, bool)] = &[
     ("notificationsEnabled", true),
     // 开机自启（P3）：壳轮询到该键后调 autostart 插件 enable/disable。
     ("launchAtLogin", false),
+    // 自动检查更新（三期 §6.6）：desktop_update 的周期 ticker 每拍先读该键，关则整拍
+    // 跳过（下载与安装不受影响，走「关于」页手动触发）。
+    ("autoUpdateCheck", true),
 ];
 
 pub fn validate_setting(key: &str, value: &Value) -> Result<(), AppError> {

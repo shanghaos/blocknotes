@@ -7,6 +7,8 @@
 //! 决断顺序（与 buddy 内置 Agent 一致：钩子 → 模式门 → 出卡）：
 //! 任一钩子 deny → 拒绝；任一钩子 allow → 放行；其余按模式判定；
 //! 任一钩子 ask → 强制出审批卡，即使模式是 auto。
+//! `force_approval`（M6 §3.11 决策 10）：插件草稿的页面预览把 AI 生成的代码装进
+//! 页面，任何模式下都必须用户点头（会话级始终允许视为已点头）。
 //!
 //! 审批等待的编排（发 approval.required → 等 POST /agent/approvals/:id 回答）
 //! 由 turn.rs 完成：不能在持有会话锁时等待回答——回答走的是另一条请求。
@@ -59,7 +61,8 @@ pub enum Decision {
 
 /// 权限判定（§3.7 表）：`external` 表示外部 MCP 工具（无只读标注一律按写）。
 /// `hook` 为 None 表示无钩子登记或全部未表态（abstain）。
-pub fn decide(mode: Mode, read_only: bool, external: bool, always_allowed: bool, hook: Option<HookVerdict>, hook_message: Option<String>) -> Decision {
+/// `force_approval` 不受模式门影响（auto 也出卡），仅会话级「始终允许」放行。
+pub fn decide(mode: Mode, read_only: bool, external: bool, always_allowed: bool, hook: Option<HookVerdict>, hook_message: Option<String>, force_approval: bool) -> Decision {
     // 决断顺序第一步：钩子 deny 一票否决
     if let Some(HookVerdict::Deny) = hook {
         return Decision::DeniedByHook { message: hook_message.unwrap_or_else(|| "钩子拒绝执行该工具".to_string()) };
@@ -78,6 +81,10 @@ pub fn decide(mode: Mode, read_only: bool, external: bool, always_allowed: bool,
     // 会话级「始终允许」只对该工具名生效
     if always_allowed {
         return Decision::Execute;
+    }
+    // 强制出卡（插件草稿页面预览，决策 10）：往页面装 AI 生成的代码必须用户点头
+    if force_approval {
+        return Decision::Approval { reason: "页面预览需确认".to_string() };
     }
     // 模式门
     let needs_approval = if external { mode != Mode::Auto } else { mode == Mode::Ask };
@@ -119,7 +126,7 @@ mod tests {
         }
     }
 
-    // 权限判定表（§3.7）：ask/acceptEdits/auto × 只读/写/外部 × 钩子三态
+    // 权限判定表（§3.7）：ask/acceptEdits/auto × 只读/写/外部 × 钩子三态 × 强制出卡
     #[test]
     fn permission_decision_table() {
         let ask = Mode::Ask;
@@ -127,24 +134,30 @@ mod tests {
         let auto = Mode::Auto;
         // 只读：三种模式都直执
         for mode in [ask, accept, auto] {
-            assert_eq!(kind(&decide(mode, true, false, false, None, None)), "execute");
+            assert_eq!(kind(&decide(mode, true, false, false, None, None, false)), "execute");
         }
         // 笔记写：ask 出卡；acceptEdits/auto 直执
-        assert_eq!(kind(&decide(ask, false, false, false, None, None)), "approval");
-        assert_eq!(kind(&decide(accept, false, false, false, None, None)), "execute");
-        assert_eq!(kind(&decide(auto, false, false, false, None, None)), "execute");
+        assert_eq!(kind(&decide(ask, false, false, false, None, None, false)), "approval");
+        assert_eq!(kind(&decide(accept, false, false, false, None, None, false)), "execute");
+        assert_eq!(kind(&decide(auto, false, false, false, None, None, false)), "execute");
         // 外部 MCP 工具（无只读标注按写）：ask/acceptEdits 出卡，auto 直执
-        assert_eq!(kind(&decide(ask, true, true, false, None, None)), "approval");
-        assert_eq!(kind(&decide(accept, true, true, false, None, None)), "approval");
-        assert_eq!(kind(&decide(auto, true, true, false, None, None)), "execute");
+        assert_eq!(kind(&decide(ask, true, true, false, None, None, false)), "approval");
+        assert_eq!(kind(&decide(accept, true, true, false, None, None, false)), "approval");
+        assert_eq!(kind(&decide(auto, true, true, false, None, None, false)), "execute");
         // 会话级「始终允许」只对该工具名生效（调用方已按名查过）
-        assert_eq!(kind(&decide(ask, false, false, true, None, None)), "execute");
-        // 钩子 deny 一票否决；allow 越过模式门；ask 在 auto 下仍强制出卡
-        assert_eq!(kind(&decide(auto, true, false, false, Some(HookVerdict::Deny), Some("不行".into()))), "denied");
-        assert_eq!(kind(&decide(ask, false, false, false, Some(HookVerdict::Allow), None)), "execute");
-        assert_eq!(kind(&decide(auto, true, false, false, Some(HookVerdict::Ask), None)), "approval");
+        assert_eq!(kind(&decide(ask, false, false, true, None, None, false)), "execute");
+        // 强制出卡（插件草稿页面预览，决策 10）：auto/acceptEdits 也出卡；会话级始终允许放行
+        for mode in [ask, accept, auto] {
+            assert_eq!(kind(&decide(mode, false, false, false, None, None, true)), "approval");
+        }
+        assert_eq!(kind(&decide(auto, false, false, true, None, None, true)), "execute");
+        // 钩子 deny 一票否决；allow 越过模式门（含强制出卡）；ask 在 auto 下仍强制出卡
+        assert_eq!(kind(&decide(auto, true, false, false, Some(HookVerdict::Deny), Some("不行".into()), false)), "denied");
+        assert_eq!(kind(&decide(ask, false, false, false, Some(HookVerdict::Allow), None, false)), "execute");
+        assert_eq!(kind(&decide(auto, true, false, false, Some(HookVerdict::Ask), None, false)), "approval");
+        assert_eq!(kind(&decide(auto, false, false, false, Some(HookVerdict::Allow), None, true)), "execute");
         // 钩子 deny 的理由透传
-        match decide(ask, true, false, false, Some(HookVerdict::Deny), Some("不给删".into())) {
+        match decide(ask, true, false, false, Some(HookVerdict::Deny), Some("不给删".into()), false) {
             Decision::DeniedByHook { message } => assert_eq!(message, "不给删"),
             other => panic!("{other:?}"),
         }

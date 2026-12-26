@@ -97,7 +97,7 @@ function fixtureUpstream() {
         const write = (frame) => res.write(`data: ${JSON.stringify(frame)}\n\n`);
         write({ choices: [{ delta: { role: "assistant" } }] });
         // R12 真实 agent 链路：按对话里 tool 消息数与输入标记（doc:/nb:）脚本化多步工具调用
-        if (parsed.tools?.length && /(?:doc|nb|R1[3-8]):[A-Za-z0-9:-]*/.test(JSON.stringify(parsed.messages || []))) {
+        if (parsed.tools?.length && /(?:doc|nb|R1[3-8]|R20):[A-Za-z0-9:-]*/.test(JSON.stringify(parsed.messages || []))) {
           if (parsed.messages?.length) agentRequests.push({ at: Date.now(), messages: parsed.messages, tools: (parsed.tools || []).map((tool) => tool.function?.name || tool.name || "") });
           const transcript = JSON.stringify(parsed.messages || []);
           const toolMessages = (parsed.messages || []).filter((m) => m.role === "tool");
@@ -189,6 +189,25 @@ function fixtureUpstream() {
             }
             const refused = toolMessages.some((m) => (m.content || "").includes("无人值守轮次不等待审批"));
             write({ choices: [{ delta: { content: refused ? "R15 被拒收尾" : "R15 done" } }] });
+            write({ choices: [{ delta: {}, finish_reason: "stop" }] });
+            write({ usage: { prompt_tokens: 21, completion_tokens: 8 } });
+            res.write("data: [DONE]\n\n");
+            record.finished = true;
+            res.end();
+            return;
+          }
+          if (transcript.includes("R20:")) {
+            // 插件工坊预览（M6 §3.11）：真实循环走 notes_plugin_draft_preview——批准后挂载结果由冒烟扮演面板回传
+            const msgs = parsed.messages || [];
+            const lastUser = msgs.map((m) => m.role).lastIndexOf("user");
+            const toolMessages = msgs.slice(lastUser + 1).filter((m) => m.role === "tool");
+            if (toolMessages.length === 0) {
+              const draftName = (transcript.match(/R20draft:([a-z0-9-]{2,40})/) || [])[1] || "r20-good";
+              emitTool("notes_plugin_draft_preview", { name: draftName });
+              return;
+            }
+            const lastTool = String(toolMessages.at(-1)?.content || "");
+            write({ choices: [{ delta: { content: "R20 收尾：" + lastTool.slice(0, 160) } }] });
             write({ choices: [{ delta: {}, finish_reason: "stop" }] });
             write({ usage: { prompt_tokens: 21, completion_tokens: 8 } });
             res.write("data: [DONE]\n\n");
@@ -607,6 +626,99 @@ server.listen(port, "127.0.0.1");
     const resolved = await waitFor(() => r12Events.some((e) => e.type === "approval.resolved"), 10000, 200);
     const turn2Done = await waitFor(() => (r12Events.filter((e) => e.type === "turn.completed").length >= 2), 30000, 200);
     check("批准后执行并完成（resolved + 第二轮 completed）", resolved && turn2Done);
+
+    // ---------- R20 插件工坊预览（M6 §3.11）：真实循环走 notes_plugin_draft_preview ----------
+    // 面板侧挂载由 smoke_agent 的夹具段覆盖；这里验内核侧：强制出卡（acceptEdits/auto 也出）、
+    // ui.previewDraft 事件、挂载结果经 /agent/requests 回传后落进工具消息。
+    console.log("[R20] 插件工坊预览（真实循环）");
+    rr = await api(appPort, "POST", "/api/studio/drafts", { name: "r20-good", files: {
+      "plugin.json": JSON.stringify({ name: "r20-good", version: "0.1.0", api: "blocknotes", main: "index.js" }),
+      "index.js": "export default { activate() {} };\n",
+    } });
+    const r20GoodOk = rr.status < 300;
+    rr = await api(appPort, "POST", "/api/studio/drafts", { name: "r20-broken", files: {
+      "plugin.json": JSON.stringify({ name: "r20-broken", version: "0.1.0", api: "blocknotes", main: "index.js" }),
+      "index.js": "export default {",
+    } });
+    rr = await api(appPort, "POST", "/api/studio/drafts", { name: "r20-svc", files: {
+      "plugin.json": JSON.stringify({ name: "r20-svc", version: "0.1.0", api: "blocknotes", service: { runtime: "node", entry: "svc.mjs" } }),
+      "svc.mjs": "export default null;\n",
+    } });
+    check("R20 夹具草稿落盘（好/坏/带服务）", r20GoodOk && rr.status < 300);
+    const r20Collect = async (title) => {
+      const s = (await api(appPort, "POST", `${agentBase}/agent/sessions`, { title })).data?.id;
+      const events = [];
+      const controller = new AbortController();
+      fetch(`http://127.0.0.1:${appPort}${agentBase}/agent/sessions/${s}/events`, {
+        signal: controller.signal, headers: { accept: "text/event-stream" },
+      }).then(async (res) => {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let at;
+          while ((at = buffer.indexOf("\n\n")) >= 0) {
+            const frame = buffer.slice(0, at);
+            buffer = buffer.slice(at + 2);
+            const dataLine = frame.split("\n").find((l) => l.startsWith("data: "));
+            if (dataLine) events.push(JSON.parse(dataLine.slice(6)));
+          }
+        }
+      }).catch(() => {});
+      await waitFor(() => events.length >= 1, 5000, 50);
+      return { s, events, controller };
+    };
+    const r20ToolContent = (events) => (events.find((e) => e.type === "message.completed" && e.message?.role === "tool")?.message?.content || "");
+    // 好/坏草稿：acceptEdits（写通常直执）也必须出卡（决策 10 强制）
+    for (const [label, draft, answer, expect] of [
+      ["R20 好", "r20-good", { ok: true }, "草稿已加载到页面实时预览"],
+      ["R20 坏", "r20-broken", { ok: false, error: "SyntaxError: Unexpected end of input" }, "预览加载失败"],
+    ]) {
+      const { s, events, controller } = await r20Collect(label);
+      rr = await api(appPort, "POST", `${agentBase}/agent/sessions/${s}/turns`, {
+        input: `R20: 预览 R20draft:${draft}`, permissionMode: "acceptEdits",
+      });
+      check(`${label}：发轮（202）`, rr.status === 202);
+      const cardReady = await waitFor(() => events.some((e) => e.type === "approval.required"), 20000, 200);
+      const card = events.find((e) => e.type === "approval.required");
+      if (!card) {
+        console.error(`  诊断[${label}]：` + JSON.stringify({
+          types: [...new Set(events.map((e) => e.type))],
+          error: events.find((e) => e.type === "turn.completed")?.error || events.find((e) => e.type === "message.completed" && e.message?.role === "assistant")?.message?.text?.slice(0, 120) || "",
+          tool: (events.find((e) => e.type === "message.completed" && e.message?.role === "tool")?.message?.content || "").slice(0, 160),
+        }));
+      }
+      check(`${label}：强制出卡（acceptEdits 也不例外）`, cardReady && card?.name === "notes_plugin_draft_preview"
+        && card?.reason === "页面预览需确认" && card?.input?.name === draft, JSON.stringify(card).slice(0, 200));
+      rr = await api(appPort, "POST", `${agentBase}/agent/approvals/${card.approvalId}`, { decision: "allow" });
+      const previewReady = await waitFor(() => events.some((e) => e.type === "ui.previewDraft"), 10000, 100);
+      const previewEvent = events.find((e) => e.type === "ui.previewDraft");
+      check(`${label}：批准后发 ui.previewDraft`, previewReady && previewEvent?.name === draft && Boolean(previewEvent?.callId), JSON.stringify(previewEvent));
+      rr = await api(appPort, "POST", `${agentBase}/agent/requests/${previewEvent.callId}`, answer);
+      const done = await waitFor(() => events.some((e) => e.type === "turn.completed"), 30000, 200);
+      const content = r20ToolContent(events);
+      check(`${label}：挂载结果落进工具消息（${expect}…）`, done && content.includes(expect)
+        && (answer.ok === false ? content.includes("SyntaxError") : true), content.slice(0, 120));
+      controller.abort();
+    }
+    // 带服务 / 不存在的草稿：不校验通过就不出卡，错误直接回给模型
+    for (const [label, draft, expect] of [
+      ["R20 服务", "r20-svc", "不提供页面预览"],
+      ["R20 缺稿", "r20-missing", "草稿不可预览"],
+    ]) {
+      const { s, events, controller } = await r20Collect(label);
+      rr = await api(appPort, "POST", `${agentBase}/agent/sessions/${s}/turns`, {
+        input: `R20: 预览 R20draft:${draft}`, permissionMode: "auto",
+      });
+      const done = await waitFor(() => events.some((e) => e.type === "turn.completed"), 30000, 200);
+      const content = r20ToolContent(events);
+      check(`${label}：直接报错不出卡（auto 模式也不挂页面）`, done && !events.some((e) => e.type === "approval.required")
+        && !events.some((e) => e.type === "ui.previewDraft") && content.includes(expect), content.slice(0, 120));
+      controller.abort();
+    }
 
     // ---------- R16 串号（M7 §3.3.1）：同名工具并行，call id 全程一致 ----------
     console.log("[R16] 同名工具并行不串号");

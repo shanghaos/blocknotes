@@ -14,7 +14,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use super::perm::{decide, evaluate_hook, Decision, HookVerdict, Mode};
 use super::prompt;
 use super::sessions::{RunningTurn, Session, SessionStore};
-use super::tools::{self, ASK_USER, OPEN_DOC};
+use super::tools::{self, ASK_USER, OPEN_DOC, PREVIEW_DRAFT};
 use super::{now_millis, random_id, AgentConfig, CancelToken, EMPTY_RESPONSE_RETRIES, MAX_TOOL_ITERATIONS, TRUNCATION_CONTINUATIONS};
 
 /// 循环的全部依赖（agent-serve 启动时构建）。
@@ -579,6 +579,27 @@ async fn execute_one(
         }
     }
 
+    // —— 插件工坊预览的前置校验（M6 §3.11）：草稿不存在或不可预览，不出卡直接回错 ——
+    // （decide 的 force_approval 只看工具名，校验必须走在决断管道之前，auto 模式才不会为
+    // 一个注定失败的预览出卡）
+    if name == tools::PREVIEW_DRAFT {
+        let draft_name = args.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if draft_name.is_empty() {
+            return ToolOutcome { ok: false, content: "notes_plugin_draft_preview 需要 name 字段".to_string(), summary: "预览格式错误".to_string(), docs: vec![], block_ids: vec![], decided_by: "mode" };
+        }
+        let invalid = {
+            let notes = ctx.notes.lock().await;
+            match crate::studio::read_draft(&notes.data_dir, &draft_name) {
+                Err(error) => Some(format!("草稿不可预览：{}", error.message)),
+                Ok(draft) if draft["previewable"] == json!(false) => Some("草稿带伴生服务或决断钩子，不提供页面预览；向用户说明后走 notes_plugin_draft_install（confirm: true），服务会在插件管理页等待批准".to_string()),
+                Ok(_) => None,
+            }
+        };
+        if let Some(message) = invalid {
+            return ToolOutcome { ok: false, content: message, summary: "该草稿不可预览".to_string(), docs: vec![], block_ids: vec![], decided_by: "mode" };
+        }
+    }
+
     // —— 决断钩子（只读工具也不例外：只读同样可能把内容带去外部服务，§3.6）——
     let hook = {
         let session = session_arc.lock().await;
@@ -590,7 +611,9 @@ async fn execute_one(
         evaluate_hook(&ctx.config.kernel_base(), "tool:before", &payload).await
     };
     let always_allowed = session_arc.lock().await.always_allow.iter().any(|item| item == name);
-    let decision = decide(mode, read_only, external, always_allowed, hook.as_ref().map(|(verdict, _)| *verdict), hook.as_ref().and_then(|(_, message)| message.clone()));
+    // 页面预览把 AI 生成的代码装进页面，任何模式都强制出卡（M6 §3.11 决策 10）
+    let force_approval = name == tools::PREVIEW_DRAFT;
+    let decision = decide(mode, read_only, external, always_allowed, hook.as_ref().map(|(verdict, _)| *verdict), hook.as_ref().and_then(|(_, message)| message.clone()), force_approval);
 
     // —— 钩子拒绝：is_error 带回模型，循环不中断 ——
     if let Decision::DeniedByHook { message } = &decision {
@@ -697,6 +720,33 @@ async fn execute_one(
             } else {
                 let error = answer.get("error").and_then(Value::as_str).unwrap_or("用户未回答").to_string();
                 ToolOutcome { ok: false, content: format!("用户未回答：{error}"), summary: "提问未回答".to_string(), docs: vec![], block_ids: vec![], decided_by }
+            }
+        }
+        PREVIEW_DRAFT => {
+            // 插件工坊预览（M6 §3.11）：草稿已在前置校验过关 → ui.previewDraft 事件 →
+            // 等面板挂载结果（POST /agent/requests/:id 回传；语法错误或 activate 抛错
+            // 原样回给模型，修正后再试）
+            let draft_name = args.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let event = json!({ "type": "ui.previewDraft", "callId": call_id, "name": draft_name });
+            let rx = {
+                let mut session = session_arc.lock().await;
+                session.emit(event.clone());
+                session.register_pending(call_id, "request", event)
+            };
+            let answer = match rx {
+                Some(rx) => rx.await.unwrap_or_else(|_| json!({ "ok": false, "error": "已取消" })),
+                None => json!({ "ok": false, "error": "请求 id 冲突" }),
+            };
+            if answer["ok"] == json!(true) {
+                ToolOutcome {
+                    ok: true,
+                    content: "草稿已加载到页面实时预览，等待用户查看后的反馈；用户满意则用 notes_plugin_draft_install（confirm: true）安装".to_string(),
+                    summary: "已加载页面预览".to_string(),
+                    docs: vec![], block_ids: vec![], decided_by,
+                }
+            } else {
+                let error = answer.get("error").and_then(Value::as_str).unwrap_or("面板未能加载预览").to_string();
+                ToolOutcome { ok: false, content: format!("预览加载失败，把错误原样告诉用户，修正草稿后可再次预览：{error}"), summary: "预览加载失败".to_string(), docs: vec![], block_ids: vec![], decided_by }
             }
         }
         "remember" | "forget" => {

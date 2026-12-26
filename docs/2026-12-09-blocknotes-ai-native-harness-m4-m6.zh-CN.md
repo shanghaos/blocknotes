@@ -627,6 +627,8 @@ ctx.agent.registerContext({
 
 **测试**：`studio` 模块单测（路径与体积限制、清单校验、安装后的停用状态）。冒烟 `smoke/smoke_plugin_studio.mjs`：脚本化夹具 Agent 发起写草稿与预览 → 未批准时页面没有加载 → 批准后信封块出现在文档里 → 语法错误的草稿把错误回给 Agent → 安装后插件处于停用、启用后生效；带 `service` 的草稿安装后停在 `awaiting_trust`。
 
+> **落地记录（2026-12-15，对话造插件闭环）**：给内置助手补上「造插件」的知识面与预览环。①知识面：`prompt.rs` 稳定头加插件工坊守则（目录 → 草稿 → 预览 → 安装 confirm → 提醒启用）；扩展自省目录新增 `studio` 章节（流程、草稿约束、清单最小集、主题插件规则摘要、安装语义），`CATALOG_VERSION` 3→4。②预览环：上文设计的 `plugin.preview`（`ui.request` 通道）**改走审批通道落地**——面板侧 `ui.request` 从未接线（快照也不带 `kind:"request"` 的待决项），而审批通道是唯一端到端验证过且重连安全的交互通道。实际形态：新增 agent 本地工具 `notes_plugin_draft_preview`（不进 mcp.rs 目录——挂载是面板交互，外部 MCP 客户端没有页面可挂），`perm::decide` 加 `force_approval`（任何模式都出卡，决策 10；会话级「始终允许」放行）；批准后发 `ui.previewDraft` 事件，面板 `unloadDraft`（防迭代重复挂载）→ `pluginHost.mountDraft` → 挂载结果经既有 `POST /agent/requests/:id` 回传（`client.js` 的 `answerRequest` 首次投入使用），语法错误或 activate 抛错原样回给模型，修正后再试；`preview.rs` 出卡带文本预览。安装获批（allow/always）后面板 `unloadDraft` 收尾（草稿目录已被改名进 `siyuan-plugins`）。③验收：cargo 183 通过（perm 决断表、工坊守则、预览文本、studio/目录断言）；冒烟 `smoke_extension_catalog` 18（版本与工坊章节）、`smoke_agent` 112（夹具回放审批 → `ui.previewDraft` → `mountDraft` → 回传断言，好/坏草稿各一轮）、`smoke_llm` 114（R20：真实内置循环走 `notes_plugin_draft_preview`——acceptEdits 强制出卡、事件与回传落工具消息、带服务/缺稿的草稿前置校验不出卡）、`smoke_plugin_studio` 29 回归。**存量缺口**：`ask_user` 的问题卡（`ui.request` kind `question`）面板依旧未接线，等待用户回答的请求也不进快照——`ui.request` 通道整体仍是「协议有、面板无」。
+
 ### 3.12 Profile 与声明式贡献——M6（可裁，决策 11）
 
 **Profile**（命名组合预设）。`settings.json` 新增 `profiles`，每项 `{ id, name, disabled: [插件名], seams: { 缝: 提供方 } }`；应用到当前空间就是写 `siyuanPlugins.disabled` 与 `seams`。入口在插件管理页顶部，支持导出与导入 JSON。信任不跨设备，Profile 到了新设备不会带来自动运行的伴生服务。Profile 的语义只是启停组合，插件的安装仍走市场。
@@ -700,6 +702,20 @@ ctx.agent.registerContext({
 **一条硬规矩：数据库文件不要放进会同步的目录。** 同步是按内容哈希的整文件镜像（`rust/src/sync.rs:520`），两边都改过就判冲突、各留一份副本（`:629`）。SQLite 文件在两台设备上各写各的，既合并不了，每次写又要整体重传。不能重建的数据不要用库文件做载体。
 
 **明确不做**（决策 13）：内核不提供「数据库即服务」（内核内嵌 SQLite、`ctx.db`）。页面内插件也不建议用浏览器侧存储（IndexedDB、OPFS）：它按来源隔离而不按空间，不进快照与同步，来源的端口也不由印记控制。需要数据库的功能做成伴生服务。
+
+### 3.16 搜索贡献点（第十二张注册表）——2026-12-18
+
+Ctrl+K 搜索浮层此前只查内核词法检索，插件私有数据（待办、订阅文章…）搜不到；功能命令只有命令面板（Ctrl+Shift+P）一处入口。给浮层补两类聚合来源：
+
+**契约**：`searchProvidersRegistry`（第十二张注册表）+ `ctx.search.registerProvider`。贡献 `{ id, label, search(query) → Promise<items[]> }`，item `{ id, title, snippet?, done?, onSelect(app) }`——贡献方自己匹配、自己定义点击行为，壳层只聚合；同插件重登记同一 id 顶掉旧条目，跨插件撞名报错。空 query 由贡献方自决（返回 `[]` 即不出现分组）。
+
+**浮层聚合**（`panels.jsx` SearchOverlay）：快捷操作组（`commandsRegistry`，空查询按注册序封顶 8 条，有关键词走 `matchRank`——精确>前缀>包含，label+英文 id 双候选，与命令面板同源）→ 各贡献组（按登记序，各来源独立 catch 互不影响）→ 文档结果（现状不变）。Enter 仍开第一条文档结果，无文档结果且有关键词时落到第一个快捷操作（空查询回车不执行命令，避免误触发）。组头 `.sr-group-title` 仿 `.sr-doc-title`，行复用 `.sr-row`/`.sr-type`，done 条目划线置灰。顺手修两个存量缺陷：`openSearch` 未自增 `searchNonce`（已开着的浮层带新词重开不重跑）、`onInput` 连发竞态（补请求序号守卫）。
+
+**首个消费者**：todo 插件 1.3.0——`searchTasks`（data.js 纯函数，分词小写子串匹配 title/note/tags、词首 `#` 剥掉便于按标签搜，未完成在前组内保持 `sortTasks` 次序）+ 私有存储 5s TTL 读缓存（TodoApp 挂载/保存路径同步刷）+ 点击跳待办页签并聚焦任务行（`openPluginTab` + activate 作用域 pendingFocus；页签已开时 `setTimeout(0)` 广播 `blocknotes:todo:focus-task` 让已挂载实例立即消费——延迟一拍避免被尚未卸载的旧实例抢走；定位先切到任务所在日期分组再滚动，闪烁用 React 状态驱动 `is-flash`——手改 className 会被下一次渲染抹掉；找不到就忽略）。老内核无 `ctx.search` 时静默降级。
+
+**同步链**：`extcatalog.rs` CONTRIBUTIONS 加行 + `CATALOG_VERSION` 5→6；`context.js` 的 CTX_NAMESPACES/contextShape；`registry.js` pluginRegistry 映射；`templates/plugin/README.md` ctx 能力表；`smoke_extension_catalog.mjs` 版本断言。
+
+> **落地记录（2026-12-18）**：已实施（搜索待办 + 功能快捷操作，方案源 sess_c1e03922）。todo 单测 24/24（新增 searchTasks 段）；`smoke_extension_catalog` 18/18（v6 + 新贡献行 + 运行时对照）；新增 `smoke_search_ui.mjs` 14/14 全绿（空查询快捷操作组、搜命令点击生效、待办组点击跳页签并闪烁高亮、ctx 形状断言、零页面异常）；回归 `smoke_homepage` 21/21、`smoke_ui` 搜索路径断言（S4/S8）全绿、`smoke_mobile_ui` 54/55（唯一失败 P1.2 笔记列整宽布局，归属并行手机壳重构 WIP，与浮层改动无路径关联）——`smoke_ui` 的 S9.10/S11.3/S16 失败归属并行会话的设置页 shadcn 化 WIP（`ui-language` 已从原生 select 改为 SelectTrigger），不属本改动面；`check:i18n` 通过；web-src pnpm 构建通过。实施教训两条：① 聚焦请求的字段命名错位（写 `taskId` 读 `pending`）被冒烟抓出——断言对象为 truthy 就提前返回的轮询写法会把「未命中」也当成功，轮询条件必须等最终状态；② 内核在空间首建时**从源码目录现场拷贝**内置插件，调试期反复建空间会撞上编辑中间态拷出残缺副本（页面报 `SyntaxError: Unexpected token '}'` 而插件源 `node --check` 不报——它按 CJS 解析），验证插件源要用 esbuild 按模块解析。未提交（未获提交指示）；`bin/blocknotes.exe` 因运行中实例文件锁未更新，冒烟以 `BLOCKNOTES_RUST_BIN` 指向 `rust/target/release/` 新产物验证。
 
 ## 4. 分期与验收
 

@@ -1,3 +1,4 @@
+use crate::agent::handoff;
 use crate::database as dbmodel;
 use crate::error::AppError;
 use crate::lock::with_startup_lock;
@@ -10,6 +11,35 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 static LIST_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+/// M8 stdio MCP 的进程级配置：profile 决定工具面，client 标识写者，space 固定本进程读写空间
+/// （不被其他客户端切空间带走）。Agent 循环直调 invoke 时未设置，行为与既往一致。
+#[derive(Debug, Clone)]
+pub struct McpConfig {
+    pub profile: Option<String>,
+    pub client: Option<String>,
+    pub space: Option<String>,
+    pub space_path: Option<PathBuf>,
+}
+static MCP_CONFIG: OnceLock<McpConfig> = OnceLock::new();
+static CAPTURED_CLIENT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn config() -> Option<&'static McpConfig> { MCP_CONFIG.get() }
+
+fn sanitize_client(raw: &str) -> String {
+    let cleaned: String = raw.trim().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' }).collect();
+    let cleaned = cleaned.trim_matches('-');
+    if cleaned.is_empty() { "mcp-client".to_string() } else { crate::util::truncate_chars(cleaned, 64) }
+}
+
+/// 写者名字：显式 --client / BLOCKNOTES_CLIENT 优先，其次取 MCP initialize 的 clientInfo.name。
+fn client_name() -> String {
+    if let Some(explicit) = config().and_then(|c| c.client.as_deref()).filter(|v| !v.trim().is_empty()) {
+        return sanitize_client(explicit);
+    }
+    CAPTURED_CLIENT.lock().ok().and_then(|guard| guard.clone()).map(|v| sanitize_client(&v)).unwrap_or_else(|| "mcp-client".to_string())
+}
+
 /// 聚合面专用客户端：清单与路由探测要快失败（服务未就绪时不拖住工具调用）。
 fn list_client() -> reqwest::Client {
     LIST_CLIENT.get_or_init(|| reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).build().expect("reqwest client")).clone()
@@ -94,11 +124,24 @@ async fn call_service_tool(kernel: &str, plugin: &str, name: &str, args: &Value)
     Err(AppError::new("SERVICE_TOOL_FAILED", format!("伴生服务「{plugin}」工具 {name} 失败：{message}")))
 }
 
-pub async fn run(data_dir: PathBuf) -> crate::Result<()> {
+pub async fn run(data_dir: PathBuf, args: &crate::Args) -> crate::Result<()> {
     let mut spaces = SpaceManager::new(&data_dir)?;
-    let active = spaces.get_active()?;
-    let space_path = spaces.path_of(active["id"].as_str().unwrap())?;
-    let seed_welcome = active["id"].as_str() == Some("default") && spaces.created_registry;
+    let pinned_space = args.space.as_deref().filter(|v| !v.trim().is_empty()).map(str::trim);
+    if let Some(id) = pinned_space { spaces.get(id)?; }
+    let space_path = match pinned_space {
+        Some(id) => spaces.path_of(id)?,
+        None => {
+            let active = spaces.get_active()?;
+            spaces.path_of(active["id"].as_str().unwrap())?
+        }
+    };
+    let seed_welcome = pinned_space.is_none() && spaces.get_active()?["id"].as_str() == Some("default") && spaces.created_registry;
+    let _ = MCP_CONFIG.set(McpConfig {
+        profile: args.profile.clone().filter(|v| !v.trim().is_empty()),
+        client: args.client.clone().filter(|v| !v.trim().is_empty()),
+        space: pinned_space.map(str::to_string),
+        space_path: pinned_space.map(|_| space_path.clone()),
+    });
     // 启动期的旧 JSON 文档迁移在跨进程写锁内执行（HTTP 服务可能同时在跑），对齐 Node 的 NotesStore 构造函数
     let target = space_path.clone();
     let mut store = with_startup_lock(&space_path, move || NotesStore::new(target, seed_welcome)).await?;
@@ -127,16 +170,19 @@ pub async fn run(data_dir: PathBuf) -> crate::Result<()> {
 /// 切空间检测（必要时重开 store）、聚合工具经内核反代、写工具过跨进程写锁。
 /// 「聚合调用不持跨进程写锁」的既有纪律在这里实现，两条路径行为一致。
 pub async fn invoke(spaces: &mut SpaceManager, store: &mut NotesStore, name: &str, args: &Value) -> Result<Value, AppError> {
-    spaces.refresh()?;
-    let next = spaces.get_active()?;
-    let current = store.data_dir.clone();
-    if next["id"].as_str() != Some(store.data_dir.file_name().and_then(|v| v.to_str()).unwrap_or("")) {
-        let path = spaces.path_of(next["id"].as_str().unwrap())?;
-        if path != current {
-            // 切到新空间时的挂载（含旧 JSON 迁移）在该空间的写锁内执行，避免与另一进程同时迁移
-            let target = path.clone();
-            *store = with_startup_lock(&path, || NotesStore::new(target, false)).await?;
+    // --space 固定的 stdio 客户端不跟随全局活动空间，避免多 Agent 同时在线时互相串台。
+    let path = match config().and_then(|cfg| cfg.space_path.clone()) {
+        Some(pinned) => pinned,
+        None => {
+            spaces.refresh()?;
+            let next = spaces.get_active()?;
+            spaces.path_of(next["id"].as_str().unwrap())?
         }
+    };
+    if path != store.data_dir {
+        // 切到新空间时的挂载（含旧 JSON 迁移）在该空间的写锁内执行，避免与另一进程同时迁移
+        let target = path.clone();
+        *store = with_startup_lock(&path, || NotesStore::new(target, false)).await?;
     }
     // 伴生服务聚合工具（§3.8 冲突二）：带「插件名__」前缀且该插件服务在运行。
     // 刻意不走跨进程写锁——服务可能回调内核 REST 写数据，这里持锁会同名锁
@@ -190,12 +236,19 @@ pub async fn invoke(spaces: &mut SpaceManager, store: &mut NotesStore, name: &st
 
 async fn dispatch(spaces: &mut SpaceManager, store: &mut NotesStore, message: &Value) -> Result<Value, AppError> {
     match message.get("method").and_then(Value::as_str).unwrap_or("") {
-        "initialize" => Ok(json!({
-            "protocolVersion": message["params"].get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18"),
-            "capabilities": { "tools": { "listChanged": false } },
-            // 宿主无关（buddy / workbuddy / Claude Desktop 等任意 MCP 宿主经 stdio 调用）
-            "serverInfo": { "name": "blocknotes", "version": "0.1.0" },
-        })),
+        "initialize" => {
+            // 未显式 --client 时从 MCP 握手带出宿主名，用于检查点/记忆条目的 fromAgent
+            let info = message["params"].get("clientInfo").and_then(Value::as_object);
+            if let Some(name) = info.and_then(|map| map.get("name")).and_then(Value::as_str).filter(|v| !v.trim().is_empty()) {
+                if let Ok(mut guard) = CAPTURED_CLIENT.lock() { *guard = Some(name.to_string()); }
+            }
+            Ok(json!({
+                "protocolVersion": message["params"].get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18"),
+                "capabilities": { "tools": { "listChanged": false } },
+                // 宿主无关（buddy / workbuddy / ZCode / Claude Desktop 等任意 MCP 宿主经 stdio 调用）
+                "serverInfo": { "name": "blocknotes", "version": "0.1.0" },
+            }))
+        }
         "tools/list" => Ok(json!({ "tools": tool_catalog(spaces).await })),
         "tools/call" => {
             // 路由逻辑在 invoke（M5 §3.8 抽取）：切空间检测、聚合工具经内核、写锁——
@@ -233,12 +286,15 @@ fn merge_json(base: Value, other: Value) -> Value {
 /// 与 tool_defs 的 annotations.readOnlyHint 一致；写工具需过跨进程写锁。
 /// pub（M5 §3.8）：Agent 循环按它决定「同轮只读并行、写工具串行」。
 pub fn tool_is_read_only(name: &str) -> bool {
-    matches!(name, "notes_list_notebooks" | "notes_list_docs" | "notes_read_doc" | "notes_get_block" | "notes_search" | "notes_whiteboard_inspect" | "notes_database_inspect" | "notes_database_query" | "notes_plugin_doc_read" | "notes_backlinks" | "notes_export_markdown" | "notes_agent_context" | "notes_extension_catalog")
+    matches!(name, "notes_list_notebooks" | "notes_list_docs" | "notes_read_doc" | "notes_get_block" | "notes_search" | "notes_whiteboard_inspect" | "notes_database_inspect" | "notes_database_query" | "notes_plugin_doc_read" | "notes_backlinks" | "notes_export_markdown" | "notes_agent_context" | "notes_extension_catalog") || handoff::is_read_only(name)
 }
 
 /// 完整工具目录（M5 §3.8 起 pub）：内置 notes_* + 聚合的伴生服务工具。
 /// stdio tools/list 与 Agent 的工具目录共用——「零重复定义」。
 pub async fn tool_catalog(spaces: &SpaceManager) -> Vec<Value> {
+    if config().and_then(|c| c.profile.as_deref()) == Some("memory") {
+        return handoff::tool_defs();
+    }
     let mut tools = tool_defs();
     let mut seen: std::collections::HashSet<String> = tools.iter()
         .filter_map(|tool| tool.get("name").and_then(Value::as_str).map(str::to_string)).collect();
@@ -281,6 +337,7 @@ fn state_version() -> String {
 
 async fn call_tool(store: &mut NotesStore, name: &str, args: &Value) -> Result<Value, AppError> {
     let expected = args.get("expectedVersion").and_then(Value::as_i64);
+    if handoff::is_memory_tool(name) { return handoff::execute(store, name, args, &client_name()); }
     match name {
         "notes_list_notebooks" => Ok(json!({ "notebooks": store.list_notebooks()? })),
         "notes_list_docs" => {
@@ -402,7 +459,15 @@ async fn call_tool(store: &mut NotesStore, name: &str, args: &Value) -> Result<V
             // M6 §3.10：封闭集单一出处，Agent 据此为印记写插件
             let catalog = crate::extcatalog::catalog_payload(&state_version());
             let section = args.get("section").and_then(Value::as_str).unwrap_or("");
-            if section.is_empty() { Ok(catalog) } else { Ok(json!({ "section": section, "value": catalog.get(section).cloned().unwrap_or(Value::Null) })) }
+            if section.is_empty() { return Ok(catalog); }
+            // 技能正文按 id 取：目录里只列 id 与描述，正文按需加载
+            let id = args.get("id").and_then(Value::as_str).unwrap_or("");
+            if section == "skills" && !id.is_empty() {
+                return crate::extcatalog::skill_body(id)
+                    .map(|value| json!({ "section": "skills", "id": id, "value": value }))
+                    .ok_or_else(|| AppError::not_found(format!("没有 id 为「{id}」的技能")));
+            }
+            Ok(json!({ "section": section, "value": catalog.get(section).cloned().unwrap_or(Value::Null) }))
         }
         _ => Err(AppError::invalid(format!("未知工具：{name}"))),
     }
@@ -415,7 +480,7 @@ fn tool(name: &str, description: &str, input: Value, read_only: bool, destructiv
 /// 内置笔记工具定义（M5 §3.8 起 pub）：Agent 的工具目录直接复用，
 /// 聚合的伴生服务工具由调用方按需追加。
 pub fn tool_defs() -> Vec<Value> {
-    vec![
+    let mut tools = vec![
         tool("notes_list_notebooks", "列出全部笔记本 / List all notebooks", json!({ "type": "object", "properties": {} }), true, false),
         tool("notes_list_docs", "列出文档清单 / List documents", json!({ "type": "object", "properties": { "notebookId": { "type": "string" }, "tree": { "type": "boolean" } } }), true, false),
         tool("notes_read_doc", "读取文档 / Read a document", json!({ "type": "object", "properties": { "docId": { "type": "string" }, "format": { "type": "string", "enum": ["tree", "markdown"] } }, "required": ["docId"] }), true, false),
@@ -446,10 +511,12 @@ pub fn tool_defs() -> Vec<Value> {
         tool("notes_backlinks", "查反向链接 / List backlinks", json!({ "type": "object", "properties": { "blockId": { "type": "string" } }, "required": ["blockId"] }), true, false),
         tool("notes_export_markdown", "导出 Markdown / Export Markdown", json!({ "type": "object", "properties": { "docId": { "type": "string" }, "kramdown": { "type": "boolean" } }, "required": ["docId"] }), true, false),
         tool("notes_agent_context", "读取协作上下文 / Read agent context", json!({ "type": "object", "properties": { "docId": { "type": "string" } }, "required": ["docId"] }), true, false),
-        tool("notes_extension_catalog", "扩展自省目录（缝/钩子/贡献点/占位符/REST 族，写插件前先读）/ Extension self-describing catalog", json!({ "type": "object", "properties": { "section": { "type": "string", "enum": ["", "seams", "hooks", "contributions", "appEvents", "capabilities", "service", "manifestFields", "rest"] } } }), true, false),
+        tool("notes_extension_catalog", "扩展自省目录（缝/钩子/贡献点/占位符/REST 族/插件工坊/技能；写插件或发布插件前先读）/ Extension self-describing catalog", json!({ "type": "object", "properties": { "section": { "type": "string", "enum": ["", "seams", "hooks", "contributions", "appEvents", "capabilities", "service", "manifestFields", "studio", "rest", "skills"] }, "id": { "type": "string", "description": "技能 id；section 为 skills 时带上它取正文（如 publish-plugin），不带只列清单" } } }), true, false),
         tool("notes_plugin_draft_write", "把生成的插件草稿写进草稿区（files: { 相对路径: 内容 }，必须含 plugin.json）/ Write a plugin draft", json!({ "type": "object", "properties": { "name": { "type": "string" }, "files": { "type": "object" } }, "required": ["name", "files"] }), false, false),
         tool("notes_plugin_draft_install", "安装草稿为本地插件（须 confirm:true；前端部分默认停用，伴生服务停在待批准）/ Install a draft", json!({ "type": "object", "properties": { "name": { "type": "string" }, "confirm": { "type": "boolean" } }, "required": ["name", "confirm"] }), false, false),
-    ]
+    ];
+    tools.extend(handoff::tool_defs());
+    tools
 }
 
 #[cfg(test)]

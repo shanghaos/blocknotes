@@ -6,6 +6,7 @@
 //! 笔记工具面零重复定义：`crate::mcp::invoke`（§3.8 抽取）+ `crate::mcp::tool_catalog`。
 //! 模型通道走内核 LLM 网关（§3.3 归一协议）：密钥只存在于内核。
 
+pub mod handoff;
 pub mod http;
 pub mod mcp_client;
 pub mod memory;
@@ -120,6 +121,13 @@ pub async fn serve() -> crate::Result<()> {
     use crate::error::AppError;
     let config = AgentConfig::from_args().map_err(|error| AppError::invalid(error))?;
     watch_parent(config.kernel_pid);
+    serve_with(config).await
+}
+
+/// 进程内形态（打包设计 M1 牵连项①）：iOS / 鸿蒙沙箱禁 fork/exec，内核经
+/// services.rs 的进程内旁路直调本入口——没有独立进程，也就没有父子看护
+/// （watch_parent 跳过：内核退出即宿主退出，agent 任务随之消亡）。
+pub async fn serve_with(config: AgentConfig) -> crate::Result<()> {
     eprintln!("[agent] agent-serve 已启动 port={} kernel={}", config.port, config.kernel_port);
 
     let spaces = crate::spaces::SpaceManager::new(&config.data_dir)?;

@@ -9,6 +9,8 @@
 // M7 反馈面（§3.3）：工具消息展示字段与 callId 一致、approval.required 带 preview、
 // unattended 回 400、diff/工具行归并/指令队列规格层（node 直连）、工具行进行中与定稿、
 // 审批卡参数视图与前后对比（按 features 协商）、块菜单改写此块落到块上。
+// 插件工坊预览（M6 §3.11）：审批卡出卡 → ui.previewDraft → pluginHost.mountDraft →
+// 挂载结果经 POST /agent/requests/:id 回传（好草稿 ok:true、坏草稿错误原样回传）。
 // 用法：node smoke/smoke_agent.mjs
 
 import { spawn } from "node:child_process";
@@ -145,6 +147,7 @@ const port = Number(process.env.BLOCKNOTES_SERVICE_PORT || 0);
 let seq = 0;
 const sessions = new Map();
 let approvalWaiting = null; // { approvalId, resolved }
+let lastRequest = null; // 最近一次 POST /agent/requests/:id（插件工坊预览的挂载结果回传断言用）
 let declaredFeatures = ["approvals"]; // /features 可切：面板按 features 协商（M7 §3.3）
 let lastTurn = null; // 最近一次 POST turns 的请求体（改写此块的 context.target 断言用）
 const chartHead = ${JSON.stringify(CHART_HEAD)};
@@ -231,6 +234,7 @@ const server = createServer((req, res) => {
       return json(res, 200, { features: declaredFeatures });
     }
     if (url.pathname === "/last-turn" && req.method === "GET") return json(res, 200, lastTurn || {});
+    if (url.pathname === "/last-request" && req.method === "GET") return json(res, 200, lastRequest || {});
     if (url.pathname === "/agent/info") return json(res, 200, { protocol: 1, name: "fixture-agent", features: declaredFeatures, permissionModes: ["ask", "acceptEdits", "auto"] });
     if (url.pathname === "/agent/sessions" && req.method === "GET") {
       return json(res, 200, { sessions: [...sessions.values()].map((s) => ({ id: s.meta.id, title: s.meta.title, status: s.running ? "running" : "idle" })) });
@@ -299,6 +303,41 @@ const server = createServer((req, res) => {
           }, 100);
           return json(res, 202, { turnId });
         }
+        if (input.includes("预览草稿") || input.includes("坏草稿")) {
+          // 插件工坊预览（M6 §3.11）：审批卡（文本预览）→ 批准后 ui.previewDraft →
+          // 面板 mountDraft 后经 POST /agent/requests/:id 回传挂载结果（失败原样回传）
+          lastRequest = null;
+          emit(session, { type: "message.delta", messageId, part: "text", text: "草稿写好了，先预览：" });
+          const draftName = input.includes("坏草稿") ? "smoke-preview-broken" : "smoke-preview-draft";
+          const approvalId = "ap-" + Math.random().toString(36).slice(2, 8);
+          const card = { approvalId, callId: "c-prev", name: "notes_plugin_draft_preview", reason: "页面预览需确认",
+            input: { name: draftName },
+            preview: { kind: "text", text: "将把插件草稿「" + draftName + "」加载到页面实时预览（批准后生效，可随时撤销）" } };
+          approvalWaiting = { card, resolved: null };
+          emit(session, { type: "approval.required", ...card });
+          const deadline = Date.now() + 15000;
+          const wait = setInterval(() => {
+            const decision = approvalWaiting && approvalWaiting.resolved;
+            if (!decision && Date.now() <= deadline) return;
+            clearInterval(wait);
+            if (decision === "allow" || decision === "always") {
+              emit(session, { type: "ui.previewDraft", callId: "c-prev", name: draftName });
+              const deadline2 = Date.now() + 15000;
+              const wait2 = setInterval(() => {
+                if (!lastRequest || lastRequest.id !== "c-prev") {
+                  if (Date.now() > deadline2) { clearInterval(wait2); finishTurn(session, turnId, messageId, "预览请求超时"); }
+                  return;
+                }
+                clearInterval(wait2);
+                const ok = lastRequest.body && lastRequest.body.ok === true;
+                finishTurn(session, turnId, messageId, ok ? "预览已加载，请在页面上查看效果" : "预览加载失败：" + ((lastRequest.body || {}).error || "未知错误"));
+              }, 100);
+            } else {
+              finishTurn(session, turnId, messageId, "用户没有批准预览：" + (decision || "未决"));
+            }
+          }, 100);
+          return json(res, 202, { turnId });
+        }
         const reply = "回声：" + (input.includes("坏图") ? invalidReply : input.slice(0, 40));
         emit(session, { type: "message.delta", messageId, part: "text", text: "回声：" });
         emit(session, { type: "message.delta", messageId, part: "text", text: reply.slice(3) });
@@ -320,7 +359,7 @@ const server = createServer((req, res) => {
       return json(res, 404, { error: { message: "审批不存在或已处理" } });
     }
     const requestMatch = url.pathname.match(/^\\/agent\\/requests\\/([^/]+)$/);
-    if (requestMatch && req.method === "POST") return json(res, 200, { ok: true });
+    if (requestMatch && req.method === "POST") { lastRequest = { id: requestMatch[1], body }; return json(res, 200, { ok: true }); }
     const cancelMatch = url.pathname.match(/^\\/agent\\/turns\\/([^/]+)\\/cancel$/);
     if (cancelMatch && req.method === "POST") {
       for (const session of sessions.values()) {
@@ -967,6 +1006,58 @@ try {
         && diffCard.delHit && diffCard.addHit && !diffCard.params, JSON.stringify(diffCard));
       await cdp.eval(`[...document.querySelectorAll(".agent-approval .agent-approval-actions .bn-btn")].find((el) => (el.textContent || "").includes("允许"))?.click()`);
       check("带预览的卡片点允许收起", await waitFor(async () => await cdp.eval(`!document.querySelector(".agent-approval") && !document.querySelector(".agent-msg.streaming")`), 15000, 150));
+
+      // ---------- 插件工坊预览（M6 §3.11）：审批 → ui.previewDraft → mountDraft → 挂载结果回传 ----------
+      // 夹具草稿经真实内核 REST 落 .plugin-studio/drafts；坏草稿专验「挂载错误原样回给 Agent」
+      const goodDraft = await api(appPort, "POST", "/api/studio/drafts", { name: "smoke-preview-draft", files: {
+        "plugin.json": JSON.stringify({ name: "smoke-preview-draft", version: "0.1.0", api: "blocknotes", main: "index.js" }),
+        "index.js": "export default { activate() {} };\n",
+      } });
+      const brokenDraft = await api(appPort, "POST", "/api/studio/drafts", { name: "smoke-preview-broken", files: {
+        "plugin.json": JSON.stringify({ name: "smoke-preview-broken", version: "0.1.0", api: "blocknotes", main: "index.js" }),
+        "index.js": "export default {",
+      } });
+      check("预览夹具草稿已落盘（好/坏都可预览）", goodDraft.status < 300 && brokenDraft.status < 300
+        && (await api(appPort, "GET", "/api/studio/drafts/smoke-preview-draft")).data?.previewable === true
+        && (await api(appPort, "GET", "/api/studio/drafts/smoke-preview-broken")).data?.previewable === true, JSON.stringify({ good: goodDraft.status, broken: brokenDraft.status }));
+      const sentPreview = await sendFromPane("请预览草稿");
+      check("发送预览回合", sentPreview === true, String(sentPreview));
+      check("预览审批卡出现（文本预览带草稿名）", await waitFor(async () => await cdp.eval(`(() => {
+        const card = document.querySelector(".agent-approval");
+        return Boolean(card) && (card.textContent || "").includes("smoke-preview-draft") && Boolean(card.querySelector(".agent-change-text"));
+      })()`), 10000, 100));
+      await cdp.eval(`[...document.querySelectorAll(".agent-approval .agent-approval-actions .bn-btn")].find((el) => (el.textContent || "").includes("允许"))?.click()`);
+      check("批准后草稿挂进页面（pluginHost.draftNames）", await waitFor(async () => await cdp.eval(`(window.__pluginHost?.draftNames || []).includes("smoke-preview-draft")`), 12000, 150));
+      check("面板把挂载结果回传 /agent/requests", await waitFor(async () => {
+        const last = (await api(appPort, "GET", `${base}/last-request`)).data || {};
+        return last.id === "c-prev" && last.body?.ok === true;
+      }, 8000, 150));
+      check("预览回合收尾（助手话术确认已加载）", await waitFor(async () => await cdp.eval(`(() => {
+        const replies = [...document.querySelectorAll(".agent-msg.assistant:not(.streaming)")];
+        return !document.querySelector(".agent-approval") && (replies.at(-1)?.textContent || "").includes("预览已加载");
+      })()`), 15000, 150));
+      const sentBroken = await sendFromPane("请预览坏草稿");
+      check("发送坏草稿预览回合", sentBroken === true, String(sentBroken));
+      const brokenCardShown = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".agent-approval"))`), 10000, 100);
+      if (!brokenCardShown) {
+        const diag = {
+          lastTurn: (await api(appPort, "GET", `${base}/last-turn`)).data?.body?.input || "",
+          approvalWaiting: (await api(appPort, "GET", `${base}/agent/sessions/${uiSessionId}/approvals`)).data?.approvals?.[0]?.name || "",
+          panel: await cdp.eval(`(() => ({ status: document.querySelector(".agent-status")?.className || "", streaming: Boolean(document.querySelector(".agent-msg.streaming")), lastReply: ([...document.querySelectorAll(".agent-msg.assistant:not(.streaming)")].at(-1)?.textContent || "").slice(0, 60), textarea: document.querySelector(".agent-input textarea")?.value || "" }))()`),
+        };
+        console.error("  诊断：" + JSON.stringify(diag));
+      }
+      check("坏草稿预览审批卡出现", brokenCardShown);
+      await cdp.eval(`[...document.querySelectorAll(".agent-approval .agent-approval-actions .bn-btn")].find((el) => (el.textContent || "").includes("允许"))?.click()`);
+      check("坏草稿挂载失败回传 ok:false（错误原样）", await waitFor(async () => {
+        const last = (await api(appPort, "GET", `${base}/last-request`)).data || {};
+        return last.id === "c-prev" && last.body?.ok === false && String(last.body?.error || "").length > 0;
+      }, 15000, 150));
+      check("坏草稿不进页面预览", await cdp.eval(`!(window.__pluginHost?.draftNames || []).includes("smoke-preview-broken")`));
+      check("坏草稿回合收尾（失败话术给到用户）", await waitFor(async () => await cdp.eval(`(() => {
+        const replies = [...document.querySelectorAll(".agent-msg.assistant:not(.streaming)")];
+        return !document.querySelector(".agent-approval") && !document.querySelector(".agent-msg.streaming") && (replies.at(-1)?.textContent || "").includes("预览加载失败");
+      })()`), 15000, 150));
       await api(appPort, "POST", `${base}/features`, { features: ["approvals"] });
 
       // 命令面板入口

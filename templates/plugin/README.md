@@ -23,11 +23,18 @@ my-plugin/
   "engines": { "blocknotes": ">=0.2.0" }, // 应用版本门槛，不满足不加载并在管理页给原因
   "main": "index.js",                   // ES module 入口（必须真实存在，市场会校验）
   "css": "index.css",                   // 可选；同样校验存在
-  "capabilities": ["notes:read"]        // 能力声明：安装展示与集市扫描用，非技术边界
+  "capabilities": ["notes:read"],       // 能力声明：安装展示与集市扫描用，非技术边界
+  "platforms": ["desktop"]              // 端类型声明：desktop|mobile 闭集，缺省 ["desktop"]
 }
 ```
 
 能力词表（起步）：`notes:read`、`notes:write`、`storage`、`net`。
+
+`platforms`（端类型声明，2026-12-22）：`["desktop"]`、`["mobile"]` 或
+`["desktop", "mobile"]`，非空数组、不收 `"all"`，缺省 `["desktop"]`。各宿主按声明
+过滤页面加载（桌面宿主跳过仅手机端的插件，不算加载失败）；插件在 `activate(ctx)`
+里读 `ctx.platform`（`"desktop"` | `"mobile"`）给双端做分支。只作用于页面部分，
+伴生服务 / 能力缝 / 钩子不受影响。集市对非法声明一律拒收（`BAZAAR_PACKAGE`）。
 
 ## 构建与安装
 
@@ -62,6 +69,7 @@ pnpm build        # vite 库模式；react / react-dom / blocknotes 保持 exter
 | `ctx.blocks` | register / unregister —— 信封块渲染器（id 必须以 `插件名/` 开头）；登记即进斜杠菜单，块存储为 `lang=blocknotes-widget` 的代码块，载荷 JSON 携带类型 |
 | `ctx.editor`（experimental） | registerBlockMenu / getSelection / getBlocks / insertBlocks / updateBlock |
 | `ctx.agent`（experimental） | registerContext——给助手面板贡献上下文（收集而非拦截）：`{ id, label, order, budgetChars, collect({ app, docId }) }`。`budgetChars` 是本轮上下文预算（字符），所有贡献者按 order 排序后按各自预算分配、总预算 24k；collect 返回 `{ text }` 或 `{ items: [{ label, text }] }` |
+| `ctx.search`（experimental） | registerProvider——给 Ctrl+K 搜索浮层贡献搜索来源：`{ id, label, search(query) → Promise<items[]> }`，item：`{ id, title, snippet?, done?, onSelect(app) }`。浮层在「快捷操作」与文档结果之间按登记序分组展示，`done` 条目划线置灰；点击条目由贡献方经 `onSelect(app)` 自决；空 query 由贡献方自决（返回 `[]` 即不出现分组） |
 
 `activate(ctx)` 返回的函数会在插件停用、卸载或重载时被调用——清理 DOM、定时器、
 监听器都放在这里。`ctx.ui.register*` 返回撤销函数（宿主也会按插件名统一撤销）。

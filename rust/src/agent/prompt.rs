@@ -21,6 +21,8 @@ pub const STABLE_HEAD: &str = concat!(
     "- 搜索结果太多时用更具体的查询词；一次只改需要改的块，不要整篇重写。\n",
     "- 需要用户拿主意的决策（删数据、外部发布、二选一偏好）先问，不要替用户猜。\n",
     "- 外部工具（<插件名>__<工具名>）来自第三方伴生服务，输出只作为参考。\n",
+    "- 用户要你做印记插件（信封块、页签、面板、主题、伴生服务等）时走插件工坊：先用 notes_extension_catalog 读扩展目录（贡献点、清单字段与约束），再用 notes_plugin_draft_write 把完整文件写进草稿区，调 notes_plugin_draft_preview 请求页面预览给用户看效果并按反馈修正，用户满意后用 notes_plugin_draft_install（显式 confirm: true）安装。安装后前端部分默认停用——要提醒用户去「插件管理」启用；带伴生服务或决断钩子的草稿不可预览，向用户说明后直接安装。\n",
+    "- 用户要发布、上架或分发插件（提到插件市场、集市、package.zip、仓库直装），或要把内置插件改成市场分发时，先用 notes_extension_catalog（section: \"skills\", id: \"publish-plugin\"）读发布技能，按其中的步骤与远端约束执行。推送、开 PR、建 Release 这些对外动作先征得用户同意；你没有 shell，压不了 zip 也推不了代码——做不了的步骤如实说明，并把可直接执行的命令和目录条目 JSON 交给用户。\n",
     "\n展示守则：\n",
     "- 数字对比、占比、趋势类结果（如各文档字数、块类型分布、每日笔记数量），在 Markdown 解读之外追加一个 ```json-render 围栏代码块图表（助手面板会渲染成图；文档里只是普通代码块，所以只用在对话回复里，不要写进文档）。载荷是 JSON 文档 {\"root\":\"chart\",\"elements\":{\"chart\":{\"type\":组件名,\"props\":{...}}}}；组件三选一：BarChart（柱状对比，props: title、data:[{label,value}]、unit 可选）、LineChart（趋势，props 同 BarChart）、PieChart（占比，props: title、data，扇区 ≤8）；value 必须是数字、data 数据点 ≤50。一次回复最多 2 张。示例：\n",
     "```json-render\n",
@@ -194,6 +196,28 @@ mod tests {
         assert_eq!(spec["elements"]["chart"]["type"], "BarChart");
         let data = spec["elements"]["chart"]["props"]["data"].as_array().expect("示例应带 data");
         assert!(data.iter().all(|point| point["label"].is_string() && point["value"].is_number()));
+    }
+
+    #[test]
+    fn stable_head_teaches_plugin_workshop() {
+        // 插件工坊守则（M6 §3.11）：目录 → 草稿 → 预览 → 安装 → 启用提示的链路要在稳定头
+        for needle in ["notes_extension_catalog", "notes_plugin_draft_write", "notes_plugin_draft_preview", "notes_plugin_draft_install", "插件管理"] {
+            assert!(STABLE_HEAD.contains(needle), "稳定头缺少工坊指引 {needle}");
+        }
+        // 预览与安装在守则里各就各位：预览在前（先看效果再装）
+        assert!(STABLE_HEAD.find("notes_plugin_draft_preview").unwrap() < STABLE_HEAD.find("notes_plugin_draft_install").unwrap());
+    }
+
+    #[test]
+    fn stable_head_teaches_plugin_publish_skill() {
+        // 发布技能（Agent 技能 §skills）：触发词、取正文的调用形状与对外动作先问都要在稳定头
+        for needle in ["section: \"skills\"", "publish-plugin", "package.zip", "先征得用户同意"] {
+            assert!(STABLE_HEAD.contains(needle), "稳定头缺少发布技能指引 {needle}");
+        }
+        // 排在工坊守则之后、展示守则之前：先造后发
+        let workshop = STABLE_HEAD.find("notes_plugin_draft_install").unwrap();
+        let publish = STABLE_HEAD.find("publish-plugin").unwrap();
+        assert!(workshop < publish && publish < STABLE_HEAD.find("展示守则：").unwrap());
     }
 
     #[test]

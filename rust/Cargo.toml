@@ -7,6 +7,13 @@ description = "BlockNotes local backend"
 
 [workspace]
 
+[lib]
+name = "blocknotes_kernel"
+path = "src/lib.rs"
+# cdylib：iOS / 鸿蒙进程内形态（kernel_start NAPI/C 出口，kernel.rs）；
+# rlib：bin 与集成测试消费同一份模块树（不重复编译）。
+crate-type = ["cdylib", "rlib"]
+
 [[bin]]
 name = "blocknotes"
 path = "src/main.rs"

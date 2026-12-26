@@ -75,6 +75,11 @@ fn build_for(notes: &NotesStore, cfg: &super::space::SpaceConfig, name: &str, ar
         "notes_plugin_draft_write" => Ok(Some(text_preview(format!("写入插件草稿「{}」（{} 个文件）",
             args.get("name").and_then(Value::as_str).unwrap_or(""),
             args.get("files").and_then(Value::as_object).map(|files| files.len()).unwrap_or(0))))),
+        "notes_plugin_draft_preview" => {
+            let name = args.get("name").and_then(Value::as_str).unwrap_or("").trim();
+            if name.is_empty() { return Ok(None); }
+            Ok(Some(text_preview(format!("将把插件草稿「{name}」加载到页面实时预览（批准后生效，可随时撤销）"))))
+        }
         "notes_plugin_draft_install" => Ok(Some(text_preview(format!("安装插件草稿「{}」为本地插件",
             args.get("name").and_then(Value::as_str).unwrap_or(""))))),
         // 外部 MCP 工具、open_doc / ask_user、读工具：无预览
@@ -457,7 +462,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn delete_preview_counts_children() {
         let store = temp_store("delete");
         let cfg = crate::agent::space::SpaceConfig::load(std::env::temp_dir().join(format!("bn-agent-preview-cfg-{}", std::process::id())));
@@ -514,6 +518,18 @@ mod tests {
         let preview = build_for(&store, &cfg, "notes_database_manage_records", &args).unwrap().unwrap();
         assert_eq!(preview["kind"], "text");
         assert!(preview["text"].as_str().unwrap().contains("2 条"), "{}", preview["text"]);
+        let _ = std::fs::remove_dir_all(&store.data_dir);
+    }
+
+    #[test]
+    fn plugin_draft_preview_announces_the_load() {
+        // 插件工坊预览（M6 §3.11）：卡上一句话动作摘要；没名字退回参数视图
+        let store = temp_store("draft-preview");
+        let cfg = crate::agent::space::SpaceConfig::load(std::env::temp_dir().join(format!("bn-agent-preview-cfg-{}", std::process::id())));
+        let preview = build_for(&store, &cfg, "notes_plugin_draft_preview", &json!({ "name": "pomo" })).unwrap().unwrap();
+        assert_eq!(preview["kind"], "text");
+        assert!(preview["text"].as_str().unwrap().contains("pomo"), "{}", preview["text"]);
+        assert!(build_for(&store, &cfg, "notes_plugin_draft_preview", &json!({})).unwrap().is_none());
         let _ = std::fs::remove_dir_all(&store.data_dir);
     }
 

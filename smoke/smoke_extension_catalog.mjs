@@ -112,7 +112,7 @@ try {
   console.log("[A] 目录与单一出处");
   let r = await api(appPort, "GET", "/api/extensions/catalog");
   const catalog = r.data;
-  check("GET /api/extensions/catalog", r.status === 200 && catalog?.catalogVersion === 3);
+  check("GET /api/extensions/catalog", r.status === 200 && catalog?.catalogVersion === 8);
   check("缝与 seams.rs 同源", JSON.stringify(catalog?.seams?.names) === JSON.stringify(["llm", "agent", "search"]));
   check("钩子与 hooks.rs 同源", JSON.stringify(catalog?.hooks?.events) === JSON.stringify(["tool:before", "turn:before"]));
   check("每个缝都有提供方契约", (catalog?.seams?.contracts || []).length === 3
@@ -120,12 +120,26 @@ try {
   check("目录带 appVersion", typeof catalog?.appVersion === "string" && /^\d+\.\d+\.\d+$/.test(catalog.appVersion), catalog?.appVersion);
   check("占位符含 {cache_dir} 与 {kernel_exe}", (catalog?.service?.placeholders || []).some((p) => p.name === "{cache_dir}")
     && (catalog.service.placeholders || []).some((p) => p.name === "{kernel_exe}"));
+  // 插件工坊章节（M6 §3.11）：流程与草稿约束教给 Agent
+  const studio = catalog?.studio || {};
+  check("目录带插件工坊章节", ["flow", "draftLimits", "manifestMinimal", "iconSlots", "theme", "install"].every((key) => typeof studio[key] === "string" && studio[key].length > 0)
+    && studio.flow.includes("notes_plugin_draft_preview") && studio.install.includes("confirm: true"), JSON.stringify(studio).slice(0, 120));
+  // 端类型声明（platforms，2026-12-22）：manifestFields 教字段语义与忽略 frontends/backends
+  check("目录带端类型声明", typeof catalog?.manifestFields?.platforms === "string" && catalog.manifestFields.platforms.includes("ctx.platform")
+    && typeof catalog?.manifestFields?.frontendsBackends === "string" && catalog.manifestFields.frontendsBackends.includes("platforms"),
+    JSON.stringify(catalog?.manifestFields || {}).slice(0, 200));
+  // Agent 技能：单一出处是 .agents/skills/<id>/SKILL.md，内核编译期嵌入；目录只列元数据
+  const skills = catalog?.skills || [];
+  check("目录列技能 publish-plugin（只带元数据）", skills.some((s) => s.id === "publish-plugin" && typeof s.description === "string" && s.description.includes("package.zip") && !("body" in s)),
+    JSON.stringify(skills).slice(0, 120));
 
   // markdown 渲染稿（提示词预算）
   const mdRes = await fetch(`http://127.0.0.1:${appPort}/api/extensions/catalog?format=markdown`);
   const markdown = await mdRes.text();
   check("?format=markdown 渲染稿", mdRes.status === 200 && (mdRes.headers.get("content-type") || "").includes("text/markdown"));
   check("渲染稿含缝/钩子/贡献点三节", markdown.includes("## 缝") && markdown.includes("## 决断钩子") && markdown.includes("## 贡献点"));
+  check("渲染稿含插件工坊章节", markdown.includes("## 插件工坊") && markdown.includes("notes_plugin_draft_preview") && markdown.includes("confirm: true"));
+  check("渲染稿列技能而不内联正文", markdown.includes("## 技能") && markdown.includes("publish-plugin") && markdown.includes('section: "skills"') && !markdown.includes("## 第 1 步"));
   check("渲染稿在 8k token 预算内（<24k 字符）", markdown.length < 24_000, String(markdown.length));
 
   // MCP 工具
@@ -156,9 +170,26 @@ try {
   let mcpResult = await rpc("tools/list", {});
   const toolNames = (mcpResult.result?.tools || []).map((tool) => tool.name);
   check("MCP 工具 notes_extension_catalog 在清单", toolNames.includes("notes_extension_catalog"));
+  const catalogTool = (mcpResult.result?.tools || []).find((tool) => tool.name === "notes_extension_catalog");
+  check("MCP 工具 schema 认 skills 与 studio 两节", ["skills", "studio"].every((section) => catalogTool?.inputSchema?.properties?.section?.enum.includes(section)));
   mcpResult = await rpc("tools/call", { name: "notes_extension_catalog", arguments: { section: "hooks" } });
   const hooksSection = JSON.parse(mcpResult.result?.content?.[0]?.text || "{}");
   check("MCP section=hooks 与 REST 目录一致", hooksSection?.value?.events?.includes("tool:before") && hooksSection?.value?.events?.includes("turn:before") && hooksSection?.section === "hooks", JSON.stringify(hooksSection).slice(0, 120));
+  // 技能：不带 id 列清单，带 id 取正文；未知 id 如实报错
+  mcpResult = await rpc("tools/call", { name: "notes_extension_catalog", arguments: { section: "skills" } });
+  const skillsSection = JSON.parse(mcpResult.result?.content?.[0]?.text || "{}");
+  check("MCP section=skills 列技能清单", Array.isArray(skillsSection?.value) && skillsSection.value.some((s) => s.id === "publish-plugin"), JSON.stringify(skillsSection).slice(0, 120));
+  mcpResult = await rpc("tools/call", { name: "notes_extension_catalog", arguments: { section: "skills", id: "publish-plugin" } });
+  const publishSkill = JSON.parse(mcpResult.result?.content?.[0]?.text || "{}");
+  check("MCP 按 id 取发布技能正文", publishSkill?.section === "skills" && publishSkill?.id === "publish-plugin"
+    && String(publishSkill?.value?.body || "").includes("package.zip") && String(publishSkill?.value?.body || "").includes("BAZAAR_SERVICE_MISMATCH"));
+  // 单一出处：内核嵌入的正文须与仓库里的 SKILL.md 逐字一致（二进制旧了或文件改了没重编，这里就红）
+  const onDisk = fs.readFileSync(path.join(__dirname, "..", ".agents", "skills", "publish-plugin", "SKILL.md"), "utf8").replace(/\r\n/g, "\n");
+  const closing = onDisk.indexOf("\n---\n", 4); // 跳过开头的 ---，找 frontmatter 的收尾
+  const diskBody = closing > 0 ? onDisk.slice(closing + 5).trim() : "";
+  check("内核嵌入的技能与磁盘 SKILL.md 同一份", diskBody.length > 200 && diskBody === String(publishSkill?.value?.body || "").trim());
+  mcpResult = await rpc("tools/call", { name: "notes_extension_catalog", arguments: { section: "skills", id: "no-such-skill" } });
+  check("MCP 未知技能 id 如实报错", mcpResult.result?.isError === true && /no-such-skill/.test(mcpResult.result?.content?.[0]?.text || ""));
   try { mcp.kill(); } catch { /* 尽力而为 */ }
 
   // ---------- 运行时对照（无头 Edge） ----------
