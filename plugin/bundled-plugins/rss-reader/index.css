@@ -425,6 +425,31 @@
   margin-bottom: 8px;
 }
 
+/* 自动刷新设置行（M2 定时拉取） */
+.rss-dialog-settings {
+  display: flex;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.rss-dialog-setting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.rss-interval-select {
+  width: auto;
+  min-width: 0;
+}
+
+.rss-dialog-setting-hint {
+  font-size: 12px;
+  color: var(--fg-faint);
+}
+
 .rss-dialog-list {
   flex: 1;
   min-height: 0;
@@ -484,8 +509,15 @@
 
 .rss-dialog-foot {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-top: 12px;
+}
+
+.rss-dialog-opml {
+  display: flex;
+  gap: 6px;
 }
 
 /* ---------- 窄容器堆叠（主区页签宽度 < 900px 时三栏改纵向） ---------- */

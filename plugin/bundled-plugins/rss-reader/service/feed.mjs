@@ -120,3 +120,55 @@ export function parseFeed(xml) {
     items,
   };
 }
+
+// ---------- OPML 导入导出（M2）----------
+// OPML 是固定形状的 XML：序列化走纯文本模板，解析只认带 xmlUrl 的 outline
+// （文件夹 outline 没有 xmlUrl，跳过即可），不需要完整 XML 解析器。
+
+function xmlAttr(text) {
+  return String(text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/** 序列化为 OPML 2.0 文本；feeds 取 { url, title, siteUrl } */
+export function feedsToOpml(feeds, { title = "blocknotes RSS 订阅" } = {}) {
+  const outlines = (Array.isArray(feeds) ? feeds : [])
+    .filter((feed) => feed?.url)
+    .map((feed) => {
+      const attrs = [
+        'type="rss"',
+        `text="${xmlAttr(feed.title || feed.url)}"`,
+        `title="${xmlAttr(feed.title || feed.url)}"`,
+        `xmlUrl="${xmlAttr(feed.url)}"`,
+        feed.siteUrl ? `htmlUrl="${xmlAttr(feed.siteUrl)}"` : "",
+      ].filter(Boolean);
+      return `    <outline ${attrs.join(" ")}/>`;
+    });
+  return [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<opml version="2.0">`,
+    `  <head><title>${xmlAttr(title)}</title><dateCreated>${new Date().toISOString()}</dateCreated></head>`,
+    `  <body>`,
+    ...outlines,
+    `  </body>`,
+    `</opml>`,
+  ].join("\n");
+}
+
+function opmlAttr(attrs, name) {
+  const match = attrs.match(new RegExp(`${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"));
+  return match ? (match[1] ?? match[2] ?? "") : "";
+}
+
+/** 解析 OPML 文本，返回 [{ url, title, siteUrl }]；只收带 xmlUrl 的 outline（含嵌套文件夹里的） */
+export function parseOpml(text) {
+  const result = [];
+  for (const match of String(text || "").matchAll(/<outline\b([^>]*)>/gi)) {
+    const attrs = match[1];
+    const url = decodeEntities(opmlAttr(attrs, "xmlUrl")).trim();
+    if (!url) continue; // 文件夹节点
+    const title = decodeEntities(opmlAttr(attrs, "title") || opmlAttr(attrs, "text")).trim() || url;
+    const siteUrl = decodeEntities(opmlAttr(attrs, "htmlUrl")).trim();
+    result.push({ url, title, siteUrl });
+  }
+  return result;
+}

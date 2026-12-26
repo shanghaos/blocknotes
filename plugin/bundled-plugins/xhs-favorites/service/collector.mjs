@@ -12,8 +12,9 @@ import { BrowserSession, findEdge, hasWebSession, profileDirUnder, sleep, XHS_OR
 import { kernel } from "./kernel.mjs";
 import {
   DRAIN_CAP_EXPR, LOGIN_USER_EXPR, SCROLL_BOTTOM_EXPR, SELF_USER_ID_EXPR, TEE_SOURCE,
-  INDEX_DB_TITLE, noteDetailExpr, parseCollectPages, renderDocMarkdown, renderDocTitle,
-  renderIndexDatabaseMarkdown, renderIndexRow, topicOptionId, formatDate,
+  COMMENT_SCROLL_EXPR, INDEX_DB_TITLE, noteDetailExpr, matchAiComments, parseCollectPages,
+  parseCommentPages, renderDocMarkdown, renderDocTitle, renderIndexDatabaseMarkdown,
+  renderIndexRow, topicOptionId, formatDate,
 } from "./parser.mjs";
 
 const SEEN_CAP = 5000;
@@ -26,13 +27,23 @@ const DETAIL_SETTLE_MS = 1200;        // INITIAL_STATE 出现后的额外缓冲
 const STALL_ROUNDS = 5;               // 连续 N 轮抄不到翻页响应即停（到底/被拦）
 const MAX_SCROLL_ROUNDS = 80;
 const MAX_IMAGES_PER_NOTE = 18;
+const COMMENT_SETTLE_MS = 1500;       // 详情页评论首屏的到达缓冲
+const COMMENT_SCROLL_MS = 1500;       // 评论面板每页滚动后的等待
+const MAX_COMMENT_PAGES = 3;          // 评论最多翻 3 页（找到即停，够到「点点ai」的楼层）
 
 export const DEFAULT_CONFIG = {
   limit: 200,                        // D10：单次同步篇数上限
   destination: { notebookId: "" },   // 空 = 自动「小红书收藏」笔记本（M1 不做选择器）
+  aiRepliers: ["点点ai"],            // 评论里这些昵称（大小写不敏感包含匹配）的回答一并存进文档；空列表 = 不采集
 };
 
 function textOf(value) { return typeof value === "string" ? value.trim() : ""; }
+
+function stringList(value, max, maxLen) {
+  if (!Array.isArray(value)) return null;
+  const seen = new Set();
+  return value.map((item) => String(item ?? "").trim()).filter((item) => item && !seen.has(item) && seen.add(item)).slice(0, max).map((item) => item.slice(0, maxLen));
+}
 
 export function mergeConfig(previous, patch) {
   const next = structuredClone(previous);
@@ -45,6 +56,10 @@ export function mergeConfig(previous, patch) {
     const destination = patch.destination ?? {};
     if (destination && typeof destination === "object" && "notebookId" in destination) {
       next.destination.notebookId = textOf(destination.notebookId);
+    }
+    if ("aiRepliers" in patch) {
+      const list = stringList(patch.aiRepliers, 5, 60);
+      if (list !== null) next.aiRepliers = list;
     }
   }
   return next;
@@ -128,6 +143,7 @@ export class Collector {
     return {
       limit: this.config.limit,
       destination: { ...this.config.destination },
+      aiRepliers: [...this.config.aiRepliers],
       notebookName: NOTEBOOK_NAME,
       profileDir: this.profileDir,
       rootDirMissing: this.rootDirMissing,
@@ -322,7 +338,7 @@ export class Collector {
     return { notes: trimmed, listed };
   }
 
-  /** 单篇：详情 → 图片 → 文档 → 索引行（seen 由调用方写，保证「文档建成才记」的顺序） */
+  /** 单篇：详情 → 评论 AI 回答 → 图片 → 文档 → 索引行（seen 由调用方写，保证「文档建成才记」的顺序） */
   async collectOne(page, userId, listNote, { notebookId, indexTable, syncDate }) {
     const noteUrl = `${XHS_ORIGIN}/user/profile/${userId}/${listNote.noteId}?xsec_token=${encodeURIComponent(listNote.xsecToken)}&xsec_source=pc_collect`;
     await this.browser.navigate(noteUrl);
@@ -334,12 +350,15 @@ export class Collector {
     detail.author = detail.author?.userId || detail.author?.nickname ? detail.author : listNote.author;
     detail.title = detail.title || listNote.title;
 
+    const aiComments = this.config.aiRepliers.length
+      ? await this.collectAiComments(page, listNote.noteId).catch(() => [])
+      : [];
     const imagePlan = detail.isVideo ? (detail.images || []).slice(0, 1) : (detail.images || []).slice(0, MAX_IMAGES_PER_NOTE);
     const images = [];
     for (const candidates of imagePlan) {
       images.push(await this.fetchImage(candidates, listNote.noteId, images.length));
     }
-    const markdown = renderDocMarkdown(detail, { images, noteUrl, syncDate });
+    const markdown = renderDocMarkdown(detail, { images, noteUrl, syncDate, aiComments });
     const title = renderDocTitle(detail.title || listNote.title);
     const doc = await this.kernelApi.importMarkdown({ notebookId, parentId: null, title, markdown });
     const docId = doc?.doc?.id || doc?.id || "";
@@ -352,6 +371,40 @@ export class Collector {
     } catch (error) {
       this.lastError = `「${title}」索引行追加失败：${error?.message || error}`;
     }
+  }
+
+  /**
+   * 评论里的 AI 回答采集（评论面是页面自然发出的 comment/page，三通抄响应）：
+   * 详情页等首屏评论到达 → 匹配昵称；没命中且 has_more 就滚动评论容器再等下一页，
+   * 最多 MAX_COMMENT_PAGES 页。评论面任何异常都降级为「无回答」，绝不拖垮单篇落库
+   * （collectOne 外层还有 .catch(() => []) 兜底）。
+   */
+  async collectAiComments(page, noteId) {
+    const seenCursors = new Set();
+    const deadline = Date.now() + 10_000;
+    for (let round = 0; round <= MAX_COMMENT_PAGES; round += 1) {
+      if (round > 0) {
+        if (this.browser.state !== "up") break;
+        await page.eval(COMMENT_SCROLL_EXPR).catch(() => false);
+        await this.sleepImpl(jitter(COMMENT_SCROLL_MS, 500));
+      } else {
+        await this.sleepImpl(jitter(COMMENT_SETTLE_MS, 500));
+      }
+      const entries = await page.eval(DRAIN_CAP_EXPR).catch(() => []);
+      const pages = parseCommentPages(entries, noteId);
+      let hasMore = false;
+      const comments = [];
+      for (const result of pages) {
+        if (seenCursors.has(result.cursor)) continue;
+        seenCursors.add(result.cursor);
+        hasMore = hasMore || result.hasMore;
+        comments.push(...result.comments);
+      }
+      const matches = matchAiComments(comments, this.config.aiRepliers);
+      if (matches.length) return matches;
+      if (!hasMore || Date.now() > deadline) break;
+    }
+    return [];
   }
 
   /** 图片下载（D5）：候选 URL 依次尝试（无 Referer → 带 Referer），403 换下一候选；全败保留外链 */

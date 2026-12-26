@@ -4,10 +4,11 @@
 //   BLOCKNOTES_DATA_DIR / BLOCKNOTES_PLUGIN_DIR
 // 内核把 /api/plugins/rss-reader/api/* 反代到本服务；/health 供就绪探测。
 // 父进程看门狗：内核进程消失即退出（照 xhs-favorites 的写法）。
-// M2 预留：定时拉取在 startAutoSync() 挂 setInterval（config.intervalMinutes，0 = 关），
-// M1 只做手动 /sync，故此处不启动。
+// M2：定时拉取（AutoSync，config.intervalMinutes，0 = 关）+ OPML 导入导出。
 
 import { createServer } from "node:http";
+import { feedsToOpml } from "./feed.mjs";
+import { AutoSync } from "./autosync.mjs";
 import { Reader } from "./reader.mjs";
 
 // ---------- 参数 ----------
@@ -25,6 +26,7 @@ if (!dataDir) {
 }
 
 const reader = new Reader({ dataDir });
+const autoSync = new AutoSync({ reader });
 
 // ---------- 父进程看门狗 ----------
 
@@ -46,18 +48,23 @@ watchParent();
 // ---------- 优雅退出 ----------
 
 async function shutdown() {
+  autoSync.stop();
   server.close();
   process.exit(0);
 }
 process.on("SIGINT", () => { void shutdown(); });
 process.on("SIGTERM", () => { void shutdown(); });
 
-// M2 预留：定时拉取（intervalMinutes 分钟，0 = 关；抓取失败退避也在这一层做）
-// function startAutoSync() { ... }
+// ---------- 定时拉取（M2）：intervalMinutes 分钟，0 = 关；失败退避在 AutoSync 内 ----------
+
+function startAutoSync() {
+  autoSync.apply(); // intervalMinutes = 0 时 apply 即关闭
+}
+startAutoSync();
 
 // ---------- HTTP 面板（经内核反代访问） ----------
 
-async function readBody(request) {
+async function readRaw(request) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
@@ -65,7 +72,11 @@ async function readBody(request) {
     if (size > 16 * 1024 * 1024) throw new Error("请求体超过 16 MB 限制");
     chunks.push(chunk);
   }
-  const text = Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function readBody(request) {
+  const text = await readRaw(request);
   return text ? JSON.parse(text) : {};
 }
 
@@ -73,6 +84,11 @@ function sendJson(response, status, value) {
   const body = JSON.stringify(value);
   response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
   response.end(body);
+}
+
+function sendText(response, status, text, contentType) {
+  response.writeHead(status, { "content-type": contentType, "cache-control": "no-store" });
+  response.end(text);
 }
 
 const server = createServer(async (request, response) => {
@@ -87,7 +103,9 @@ const server = createServer(async (request, response) => {
     }
     if (path === "/config" && request.method === "PUT") {
       const body = await readBody(request);
-      return sendJson(response, 200, { config: reader.saveConfig(body ?? {}) });
+      const config = reader.saveConfig(body ?? {});
+      autoSync.apply(); // intervalMinutes 变了就重排（0 = 关）
+      return sendJson(response, 200, { config, autoSync: autoSync.snapshot() });
     }
     if (path === "/feeds" && request.method === "GET") {
       const status = await reader.status();
@@ -115,10 +133,11 @@ const server = createServer(async (request, response) => {
     if (path === "/sync" && request.method === "POST") {
       const body = await readBody(request);
       const result = await reader.sync(body?.feedId ? String(body.feedId) : "");
+      if (!result.running) autoSync.record(result.summary); // 手动同步的结果也回灌退避计数
       return sendJson(response, 200, result);
     }
     if (path === "/status" && request.method === "GET") {
-      return sendJson(response, 200, await reader.status());
+      return sendJson(response, 200, { ...(await reader.status()), autoSync: autoSync.snapshot() });
     }
     if (path === "/entries" && request.method === "GET") {
       const entries = reader.entries({
@@ -153,6 +172,14 @@ const server = createServer(async (request, response) => {
       const body = await readBody(request);
       const result = await reader.saveNote(String(body?.feedId || ""), String(body?.guid || ""));
       return sendJson(response, 200, result);
+    }
+    // OPML 导出/导入（M2）：导出纯文本模板；导入逐源走 addFeed 同款可达性验证
+    if (path === "/opml" && request.method === "GET") {
+      return sendText(response, 200, feedsToOpml(reader.store.loadFeeds()), "text/xml; charset=utf-8");
+    }
+    if (path === "/opml" && request.method === "PUT") {
+      const text = await readRaw(request);
+      return sendJson(response, 200, await reader.importOpml(text));
     }
     return sendJson(response, 404, { error: { code: "NOT_FOUND", message: `未知路径：${path}` } });
   } catch (error) {

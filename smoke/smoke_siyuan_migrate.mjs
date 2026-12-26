@@ -91,7 +91,8 @@ async function waitForSummary(cdp, prevSummary, timeoutMs = 60000) {
 // updated 用思源风格的 "YYYYMMDDHHmmss" 字符串，插件按字符串比对做增量。
 function createMockSiyuan() {
   const state = {
-    notebooks: [{ id: "nb-20250101", name: "思源测试库", icon: "📗", closed: false }],
+    // 图标用思源的真实形态：按码点存（"1f4d7" = 📗）——迁移时应还原成 Emoji 落库，不能原样写进去
+    notebooks: [{ id: "nb-20250101", name: "思源测试库", icon: "1f4d7", closed: false }],
     docs: {
       "20250101120000-aaaaaa": {
         id: "20250101120000-aaaaaa", parent: null, title: "根文档", updated: "20251201090000",
@@ -353,6 +354,8 @@ try {
   const bns = await api(appPort, "GET", "/api/notebooks");
   const target = (bns.notebooks || []).find((nb) => nb.name === "思源测试库");
   check("S4 印记侧按思源名新建笔记本", Boolean(target));
+  // 0.2.1 前把码点串原样写进图标字段，各端把它当文字显示（移动端卡片被撑破）
+  check("S4 思源码点图标还原成 Emoji 落库", target?.icon === "\u{1f4d7}", JSON.stringify(target?.icon));
   const docs = (await api(appPort, "GET", `/api/docs?notebook=${target.id}`)).docs || [];
   const byTitle = Object.fromEntries(docs.map((doc) => [doc.title, doc]));
   const rootDoc = byTitle["根文档"];

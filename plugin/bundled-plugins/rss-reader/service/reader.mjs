@@ -6,7 +6,7 @@
 
 import path from "node:path";
 import { articleMarkdown, htmlToMarkdown } from "./article.mjs";
-import { parseFeed } from "./feed.mjs";
+import { parseFeed, parseOpml } from "./feed.mjs";
 import { kernel } from "./kernel.mjs";
 import { DEFAULT_CONFIG, Store } from "./store.mjs";
 
@@ -55,11 +55,11 @@ export class Reader {
     return { feed: updated, added, parsed };
   }
 
-  /** 添加订阅源：立即抓一次验证可达并取标题，失败即拒绝入库 */
-  async addFeed(url) {
+  /** 添加订阅源：立即抓一次验证可达并取标题，失败即拒绝入库；title 作初始名（OPML 导入用） */
+  async addFeed(url, { title = "" } = {}) {
     const normalized = String(url || "").trim();
     if (!/^https?:\/\//i.test(normalized)) throw new Error("订阅源地址需要以 http(s):// 开头");
-    const feed = this.store.addFeed({ url: normalized, title: normalized });
+    const feed = this.store.addFeed({ url: normalized, title: String(title || "").trim() || normalized });
     try {
       const { feed: updated } = await this.fetchFeed(feed, { saveTitle: true });
       return updated;
@@ -67,6 +67,30 @@ export class Reader {
       this.store.removeFeed(feed.id); // 验证失败不留下坏源
       throw new Error(`订阅源不可达：${error?.message || error}`);
     }
+  }
+
+  /** OPML 批量导入：并发逐个走 addFeed（同样的可达性验证），已存在计跳过、失败不中断 */
+  async importOpml(text, { concurrency = 4 } = {}) {
+    const items = parseOpml(text);
+    if (!items.length) throw new Error("OPML 里没有可识别的订阅源（需要带 xmlUrl 的 outline）");
+    let added = 0;
+    let skipped = 0;
+    const failed = [];
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < items.length) {
+        const item = items[cursor++];
+        try {
+          await this.addFeed(item.url, { title: item.title });
+          added += 1;
+        } catch (error) {
+          if (error?.code === "FEED_EXISTS") skipped += 1;
+          else failed.push({ url: item.url, error: String(error?.message || error).slice(0, 200) });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(Math.max(1, concurrency), items.length) }, () => worker()));
+    return { total: items.length, added, skipped, failed };
   }
 
   /** 同步全部或单源。进行中重复调用返回当前状态（不排队） */

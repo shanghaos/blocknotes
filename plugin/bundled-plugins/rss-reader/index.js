@@ -1,4 +1,4 @@
-// rss-reader —— 印记 RSS 订阅插件（M1：手动刷新闭环）。
+// rss-reader —— 印记 RSS 订阅插件（M2：定时自动拉取 + OPML + readability 正文提取）。
 // 结构分工与 xhs-favorites 同款：抓取/存储/存为笔记全在伴生服务（service/），
 // 本文件只做主区页签（ctx.ui.registerDock，open:"tab"，知识图谱同款）的 React 岛：
 // 三栏阅读器（源列表 / 条目列表 / 阅读视图）+ 订阅管理。
@@ -60,6 +60,17 @@ function sanitizeHtml(html) {
 }
 
 // ---------- 小工具 ----------
+
+// 自动刷新间隔档位（分钟）；服务端钳 5–10080，0 = 关（M2 定时拉取）
+const INTERVAL_OPTIONS = [
+  [0, "关"],
+  [5, "5 分钟"],
+  [15, "15 分钟"],
+  [30, "30 分钟"],
+  [60, "每小时"],
+  [360, "每 6 小时"],
+  [1440, "每天"],
+];
 
 function formatTime(iso, t) {
   if (!iso) return "";
@@ -344,7 +355,7 @@ function RssApp({ ctx, t, toast }) {
           : h("div", { className: "rss-empty" }, t("选一篇条目开始阅读")))),
     managing
       ? h(ManageDialog, {
-        key: "manage", ctx, t, toast, feeds, onClose: () => setManaging(false),
+        key: "manage", ctx, t, toast, feeds, status, onClose: () => setManaging(false),
         onChanged: async () => { await loadAll(); },
       })
       : null);
@@ -352,10 +363,72 @@ function RssApp({ ctx, t, toast }) {
 
 // ---------- 订阅管理对话框 ----------
 
-function ManageDialog({ ctx, t, toast, feeds, onClose, onChanged }) {
+function ManageDialog({ ctx, t, toast, feeds, status, onClose, onChanged }) {
   const [urlDraft, setUrlDraft] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [intervalMinutes, setIntervalMinutes] = useState(null); // null = 配置还没读到
+  const fileRef = useRef(null);
+
+  useEffect(() => {
+    serviceApi("GET", "/config")
+      .then((data) => setIntervalMinutes(Number(data?.config?.intervalMinutes ?? 0)))
+      .catch(() => { /* 读不到就保持占位，不阻塞订阅管理 */ });
+  }, []);
+
+  const autoSync = status?.autoSync;
+  const nextHint = autoSync?.enabled && autoSync?.nextRunAt
+    ? t("下次自动刷新：{time}", { time: new Date(autoSync.nextRunAt).toLocaleTimeString() })
+      + (autoSync.consecutiveFailures > 0 ? ` · ${t("连续失败 {n} 轮，已延长间隔", { n: autoSync.consecutiveFailures })}` : "")
+    : "";
+
+  const changeInterval = async (value) => {
+    setIntervalMinutes(value);
+    setBusy("interval");
+    try {
+      await serviceApi("PUT", "/config", { intervalMinutes: value });
+      await onChanged();
+      toast(t("配置已保存"));
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const exportOpml = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/opml`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+      const url = URL.createObjectURL(new Blob([text], { type: "text/xml" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "blocknotes-rss.opml";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+
+  const importOpml = async (file) => {
+    if (!file) return;
+    setBusy("opml");
+    try {
+      const text = await file.text();
+      const res = await fetch(`${API_BASE}/opml`, { method: "PUT", headers: { "content-type": "text/xml; charset=utf-8" }, body: text });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
+      toast(t("导入完成：新增 {added}，跳过 {skipped}，失败 {failed}", { added: data.added || 0, skipped: data.skipped || 0, failed: data.failed?.length || 0 }));
+      await onChanged();
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      setBusy("");
+      if (fileRef.current) fileRef.current.value = ""; // 同一文件还能再选
+    }
+  };
 
   const add = async () => {
     setBusy("add");
@@ -414,6 +487,19 @@ function ManageDialog({ ctx, t, toast, feeds, onClose, onChanged }) {
         }),
         h("button", { type: "button", className: "bn-btn primary", disabled: busy === "add" || !urlDraft.trim(), onClick: add }, busy === "add" ? t("添加中…") : t("添加"))),
       error ? h("div", { className: "rss-dialog-error" }, error) : null,
+      // 自动刷新（M2 定时拉取）：间隔档位 + 下次运行提示
+      h("div", { className: "rss-dialog-settings" },
+        h("label", { className: "rss-dialog-setting" },
+          h("span", null, t("自动刷新")),
+          h("select", {
+            className: "cfg-input rss-interval-select",
+            value: intervalMinutes === null ? "" : String(intervalMinutes),
+            disabled: Boolean(busy),
+            onChange: (event) => void changeInterval(Number(event.target.value)),
+          },
+            intervalMinutes === null ? h("option", { value: "" }, "…") : null,
+            INTERVAL_OPTIONS.map(([value, label]) => h("option", { key: value, value: String(value) }, t(label)))),
+          nextHint ? h("span", { className: "rss-dialog-setting-hint" }, nextHint) : null)),
       h("div", { className: "rss-dialog-list" },
         feeds.length === 0
           ? h("div", { className: "rss-empty" }, t("还没有订阅源。粘贴一个 RSS/Atom 地址添加。"))
@@ -430,6 +516,13 @@ function ManageDialog({ ctx, t, toast, feeds, onClose, onChanged }) {
                 h("button", { type: "button", className: "bn-btn danger", disabled: Boolean(busy), onClick: () => remove(feed) }, busy === feed.id ? "…" : t("删除"))));
           })),
       h("div", { className: "rss-dialog-foot" },
+        h("div", { className: "rss-dialog-opml" },
+          h("input", {
+            ref: fileRef, type: "file", accept: ".opml,text/xml,application/xml", style: { display: "none" },
+            onChange: (event) => void importOpml(event.target.files?.[0]),
+          }),
+          h("button", { type: "button", className: "bn-btn", disabled: Boolean(busy), onClick: () => fileRef.current?.click() }, busy === "opml" ? t("导入中…") : t("导入 OPML")),
+          h("button", { type: "button", className: "bn-btn", disabled: Boolean(busy), onClick: () => void exportOpml() }, t("导出 OPML"))),
         h("button", { type: "button", className: "bn-btn", onClick: onClose }, t("关闭")))));
 }
 

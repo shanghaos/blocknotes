@@ -188,3 +188,16 @@
 - 设置页目标位置选择器、LLM 摘要（`/api/llm/complete` 绑定）、MCP 三工具（`xhs_status`/`xhs_recent`/`xhs_sync`，届时声明 `mcpTools:true` + 实现 `/mcp/tools`、`/mcp/call`）、`smoke_xhs` 夹具页全链路（模拟 collect/page + INITIAL_STATE，不依赖真实账号）。
 - 图片全变体失效后「重开详情页取新 URL」的重试路径（§5.3）；Chrome 候选（§5.5）。
 - 内核侧文档：`docs/2026-12-07-blocknotes-native-plugin-system.zh-CN.md` 的占位符清单未同步补 `{root_dir}`（该文件当轮有并行未提交改动，为避免混提交暂未动；实施记录以本节为准）。
+
+### 6.5 0.2.0（2026-12-17）：排版优化 + 评论 AI 回答采集（M2 清单外的用户指示项）
+
+用户两项指示：① 优化采集文档排版（例：原文链接可单击访问）；② 采集评论里「@点点ai」的回答。评论本是一期非目标（D11），此指示按需打开窄口——只抓配置昵称的命中，不做全量评论落库。
+
+- **排版**：来头部「原文」由裸长 URL（带 xsec_token，不可点）改为短链接 `[在小红书打开 ↗](url)`——印记行内 link 规则（core.mjs `case "link"`）渲染 `<a target="_blank">`，落盘路径（rust `markdown_to_blocks` 段落存原文）不受影响；图片补序号 alt（`![图1]`，失败时可读）。
+- **评论采集**：评论面响应走同一三通（probe2 已实测详情页自动发 `comment/page`，URL 带 `note_id` 可精确认领）。新增 `parseCommentPages` / `parseComment`（字段防御式映射、`create_time` 秒/毫秒自适应、`sub_comments` 递归）/ `matchAiComments`（昵称表大小写不敏感包含匹配；顶层命中直录，子回复命中带父评论作「问」上下文）/ `sanitizeCommentText`（**剥掉含 `~~~` 的行**——评论是外部文本，围栏标记能伪造 `blocknotes-database` 信封块，去围栏即解除武装；三连换行压段落间距；2000 字截断）。
+- **编排**（`collectAiComments`）：详情落库前插入——等首屏评论到达 → 匹配；没命中且 `has_more` 就滚评论容器（`COMMENT_SCROLL_EXPR`：类名含 comment 的可滚动容器跳底，页面自己加载下一页，仍是三通抄送、不构造请求）再等再 drain，最多 3 页，找到即停；**评论面任何异常一律降级为无回答**（风控即停只属于列表翻页），外层再兜 `.catch(() => [])`——评论功能永远不拖垮单篇落库。
+- **配置**：`aiRepliers`（默认 `["点点ai"]`，设置页「AI 回答采集」输入框，顿号/逗号/分号/空白分隔，trim 去重上限 5、单个截 60 字符；空列表 = 不采集，完全跳过 drain）。
+- **文档节**：`## AI 回答`——问（`> 问（昵称）：内容`）在前、答（`**点点AI**（23 赞）：` + 正文）在后；无命中不出节。
+- **取舍**：索引表不加「有 AI 回答」字段（老索引表的字段集固定在创建时，加字段要走 schema 迁移，收益小——文档正文可检索已够）；`limit` 等既有配置键不变。
+- **验证**：单测 39（parser +7：comment/page 解析/防御映射/净化/匹配/AI 节渲染；collector +4：aiRepliers 清洗、首屏命中、滚动翻页命中、留空跳过）、`smoke_xhs` 38（+3：aiRepliers 默认值与 PUT 回显、设置页 text 输入框回显）。内核无改动。
+- **待真实账号复核**：真实「点点ai」账号的昵称精确写法与评论楼层深度（默认昵称表按用户口述写「点点ai」；若真实昵称不同，改设置页配置即可，无需改代码）。

@@ -1,7 +1,7 @@
 # RSS 订阅插件(rss-reader)设计
 
 - 日期:2026-12-16
-- 状态:M1 已落地(本文档各节尾注验收记录);M2/M3 未开工
+- 状态:M1/M2 已落地(本文档各节尾注验收记录);M3 未开工
 - 里程碑取舍(用户确认):M1 手动刷新闭环(订阅源管理 + 条目列表 + 面板内阅读 + 一键存为笔记),M2 定时自动拉取,M3 AI 摘要
 
 ## 1. 一句话
@@ -25,7 +25,7 @@
 
 ```
 <空间>/siyuan-storage/petal/rss-reader/
-  config.json        notebookName(RSS 阅读)/ intervalMinutes(M2)/ keepPerFeed(300)
+  config.json        notebookName(RSS 阅读)/ intervalMinutes(0=关,M2 起生效)/ keepPerFeed(300)
                      —— 与前端 ctx.storage 共享同一份文件(feishu-collector 模式)
   feeds.json         [{id(sha1(url) 前 12 位), url, title, siteUrl, addedAt,
                        lastFetchedAt, lastStatus(pending|ok|error), lastError}]
@@ -46,7 +46,8 @@
 | `POST /feeds {url}` | 添加:立即抓取验证并回填标题,失败拒入库(不留下坏源);重复 409 FEED_EXISTS |
 | `PATCH/DELETE /feeds/:id` | 改名 / 删除(连带条目文件) |
 | `POST /sync {feedId?}` | 全量/单源;逐源 try/catch 记 lastStatus;进行中重复调用返回当前状态不排队 |
-| `GET /status` | running/progress/lastError/lastSync/feeds/unread/entries/counts |
+| `GET /status` | running/progress/lastError/lastSync/feeds/unread/entries/counts;M2 起附 `autoSync` 快照(enabled/intervalMinutes/consecutiveFailures/nextRunAt) |
+| `GET/PUT /opml` | 导出全部源为 OPML 2.0;导入逐源走 addFeed 同款可达性验证(并发 4),返回 `{total,added,skipped,failed[]}` |
 | `GET /entries?feedId&filter=all\|unread\|starred&limit` | 合并列表(新→旧,带 feedTitle),**不带正文** |
 | `GET /entry?feedId&guid` | 单篇全文 |
 | `POST /entries/state {feedId,guid,read?,starred?}` | 状态写 |
@@ -58,6 +59,7 @@
 - React 岛(`createRoot`),三栏:`.rss-feeds`(源+徽标) / `.rss-list`(条目卡) / `.rss-reader`(标题头 + 净化正文);容器查询 `container-type: inline-size` + `@container (max-width:900px)` 三栏降级纵向(json-render 同款手段)。
 - 正文净化:白名单标签(DROP_TAGS 整删 / 其余剥壳保内容),属性只留 href/src/alt/title,href/src 只放行 `http(s)`,链接补 `target=_blank rel=noopener`。
 - 同步进行中条件轮询(1.5s,xhs 同款);冒烟观察点落 DOM dataset(`data-rss-ready/-feeds/-entries/-unread/-reading`),不暴露内部对象。
+- M2:管理对话框加「自动刷新」档位(关/5/15/30/60/360/1440 分钟,经 PUT /config 下发,服务端重排定时器)与下次运行提示;底栏 OPML 导入(文件选择 → PUT 原文)/导出(Blob 下载)。
 - dock 图标走 SVG symbol `iconBnRss`(`sy-svg-defs` 注入,knowledge-graph 同款);命令面板入口 `open-rss-reader`;语言切换重挂 dock/命令。
 
 ## 6. 验收记录(M1,2026-12-16)
@@ -68,11 +70,14 @@
 - 主题适配抽查(`scratch/rss-theme-check.mjs`,计算样式 diff):亮/暗两态下阅读底色(--card)、源列表活动态(color-mix 强调色)、圆角(--radius 12px)全部跟随令牌。
 - 开发期坑(已修):`fetchFeed` 返回键名 `feed` 而 addFeed 解构成 `updated`(取到 undefined);夹具 `__PORT__` 两处出现 `String.replace` 只换第一处(replaceAll);sync 返回的 `running:false` 被 status() 展开覆盖(显式放最后)。
 
-## 7. M2 规划(未开工)
+## 7. M2 定时拉取与 OPML(已落地,2026-12-16)
 
-- 服务端定时拉取:`startAutoSync()` 在 index.mjs 挂点已留注释;intervalMinutes 生效,失败退避(连续失败翻倍间隔,成功复位),抓取错峰 jitter;同步以「进行中不排队」语义复用 /sync 管线。
-- OPML 导入导出:`GET/PUT /opml`,feed.mjs 加 OPML 序列化(纯文本模板,无需新解析器——OPML 是固定形状 XML)。
-- 正文提取增强:多候选 `<article>`/密度打分(readability-lite → 真 readability),解决纯 JS 渲染页抓不到正文;可选图片本地化(uploadAsset,照 xhs fetchImage)。
+- 服务端定时拉取:新模块 `service/autosync.mjs`(`AutoSync` + 纯函数 `nextDelayMs`);intervalMinutes 生效(0=关),失败退避(连续失败翻倍,封顶 24h,成功复位),每次排程 ±10% 错峰 jitter;tick 复用 /sync 管线,撞上进行中的同步按「不排队」跳过且不记失败;手动 /sync 的结果也回灌退避计数;PUT /config 改 intervalMinutes 即重排;定时器/随机源可注入,单测用假 setTimeout。
+- OPML 导入导出:`GET/PUT /opml`(内核反代请求体原样透传,导入收 text/xml 原文);feed.mjs 加 `feedsToOpml`(纯文本模板)与 `parseOpml`(只认带 xmlUrl 的 outline,兼容单引号/小写 xmlurl/嵌套文件夹);导入逐源走 addFeed 同款可达性验证,并发 4,已存在计 skipped、失败进 failed[] 不中断;OPML 提供的初始标题保留(fetch 只在原名为 URL 时才回填)。
+- 正文提取增强:article.mjs 加 `pickArticleHtml` readability-lite——多候选(`<article>`/`<main>`/class·id·role 含 article|post|entry|content|story|main|text 提示的 div/section,配平扫描取整块,上限 40)按「文本量×(1−链接密度)+段落数」打分,候选正文低于 120 字不给分,没有够格候选退全文转换;htmlToMarkdown 改走该入口,侧栏小卡片/推荐位不再因「第一个 article」赢走正文。纯 JS 渲染页依旧无解(要真 readability/无头抓取,未做)。
+- 前端:管理对话框「自动刷新」档位 + 下次运行提示(连续失败轮数可见);底栏 OPML 导入导出;`/status` 暴露 `autoSync` 快照。
+- 验收(M2,2026-12-16):单测 32/32(新增 autosync 退避数学/定时器状态机、OPML 往返与畸形兼容、readability 多候选/嵌套配平/兜底、importOpml 新增-跳过-失败闭环);冒烟 `smoke_rss_reader.mjs` 50/50(新增 [F] 段:导出含全源、导入新增/跳过/失败各 1、OPML 标题保留、坏源不入库、无源 OPML 400、定时开/关与 nextRunAt 快照;UI 段加档位与 OPML 按钮在场断言)。内核零改动,无需重建 bin。
+- 遗留:M2 清单里「可选图片本地化(uploadAsset)」未做——RSS 图片多为长期可热链,与 xhs 的过期防盗链场景不同,收益低;若要做挂在存为笔记路径上照 xhs fetchImage 即可。
 
 ## 8. M3 规划(未开工)
 

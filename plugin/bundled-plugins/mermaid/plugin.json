@@ -2,13 +2,14 @@
   "name": "mermaid",
   "displayName": { "default": "Mermaid Diagrams", "zh_CN": "Mermaid 图表" },
   "description": { "default": "Render Mermaid flowcharts as envelope blocks in Block Notes.", "zh_CN": "在印记里以信封块渲染 Mermaid 流程图。" },
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "blocknotes",
   "api": "blocknotes",
   "engines": { "blocknotes": ">=0.2.0" },
   "main": "index.js",
   "css": "index.css",
   "capabilities": [],
+  "platforms": ["desktop", "mobile"],
   "frontends": ["all"],
   "backends": ["all"]
 }

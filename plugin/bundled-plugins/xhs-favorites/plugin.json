@@ -10,7 +10,7 @@
     "zh_CN": "把小红书收藏同步成可检索的笔记：每条收藏一篇文档（全文 + 图片本地资产），外加一张多维表格索引。经 CDP 驱动独立配置目录的本机 Edge，扫码登录一次。以伴生服务运行，需要本机安装 Node.js（≥ 22）。",
     "en_US": "Sync your Xiaohongshu (RED) favorites into searchable notes: one doc per favorite with full text and locally saved images, plus a database index. Drives a dedicated Edge profile via CDP — sign in once with a QR code. Runs as a companion service (Node.js ≥ 22 required)."
   },
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "blocknotes",
   "api": "blocknotes",
   "engines": {

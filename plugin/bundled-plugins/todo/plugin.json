@@ -1,0 +1,23 @@
+{
+  "name": "todo",
+  "displayName": {
+    "default": "Todo List",
+    "zh_CN": "待办清单",
+    "en_US": "Todo List"
+  },
+  "description": {
+    "default": "A GTD-style todo list in a main tab: a lunar calendar and tasks grouped by date, with quick filters for overdue, today, tomorrow and the next 7 days (overdue tasks are marked in red and can be postponed to today in one go). Drag any open task onto the calendar or a date group to reschedule. Clicking a task opens a detail panel with inline title/description editing, subtasks and a checklist with a progress bar. Completing a task dissolves it into particles; edit, tag, color and link notes to tasks, with due-time system reminders; data lives in the plugin's private storage and follows the space (sync/snapshots/migration). No backend or companion service required.",
+    "zh_CN": "主区页签里的 GTD 风格待办清单：带农历节气的日历、按日期分组的任务，已过期/今日/明天/最近 7 天快速筛选（过期任务标红，档内可一键全部顺延到今天）；拖动任意未完成任务到日历或日期分组即可改期；点击任务在右侧详情面板查看与编辑（标题/描述/子任务/带进度条的检查项）。勾选完成任务时碎解成粒子消散；支持增删改、标签、颜色、关联笔记（搜索笔记并一键跳转）与到点系统提醒；数据存插件私有存储，随空间同步/快照/迁移，无需后端或伴生服务。",
+    "en_US": "A GTD-style todo list in a main tab: a lunar calendar and tasks grouped by date, with quick filters for overdue, today, tomorrow and the next 7 days (overdue tasks are marked in red and can be postponed to today in one go). Drag any open task onto the calendar or a date group to reschedule. Clicking a task opens a detail panel with inline title/description editing, subtasks and a checklist with a progress bar. Completing a task dissolves it into particles; edit, tag, color and link notes to tasks, with due-time system reminders; data lives in the plugin's private storage and follows the space (sync/snapshots/migration). No backend or companion service required."
+  },
+  "version": "1.9.0",
+  "author": "blocknotes",
+  "api": "blocknotes",
+  "engines": { "blocknotes": ">=0.6.0" },
+  "main": "index.js",
+  "css": "index.css",
+  "capabilities": ["storage"],
+  "platforms": ["desktop", "mobile"],
+  "frontends": ["all"],
+  "backends": ["all"]
+}

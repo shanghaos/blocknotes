@@ -3,7 +3,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decodeEntities, parseFeed, parseTime } from "./feed.mjs";
+import { decodeEntities, feedsToOpml, parseFeed, parseOpml, parseTime } from "./feed.mjs";
 
 const RSS_FIXTURE = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/">
@@ -115,4 +115,38 @@ test("坏输入：空内容抛错、无条目返回空数组", () => {
   assert.throws(() => parseFeed(""), /feed 内容为空/);
   const bare = parseFeed('<?xml version="1.0"?><rss version="2.0"><channel><title>空</title></channel></rss>');
   assert.deepEqual(bare.items, []);
+});
+
+// ---------- OPML 导入导出（M2） ----------
+
+test("OPML：序列化 → 解析往返保真", () => {
+  const feeds = [
+    { url: "https://a.example.com/feed.xml", title: "源 A & 伙伴", siteUrl: "https://a.example.com/" },
+    { url: "https://b.example.com/rss", title: "源 <B>", siteUrl: "" },
+  ];
+  const text = feedsToOpml(feeds, { title: "我的订阅" });
+  assert.ok(text.includes('<?xml version="1.0" encoding="UTF-8"?>'));
+  assert.ok(text.includes('<opml version="2.0">'));
+  assert.ok(text.includes("我的订阅"));
+  assert.deepEqual(parseOpml(text), feeds); // 实体转义在往返中还原
+});
+
+test("OPML：解析兼容单引号/小写 xmlurl/文件夹节点/嵌套 outline", () => {
+  const text = `<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0"><head><title>x</title></head><body>
+  <outline text="科技" title="科技">
+    <outline type="rss" text="阮一峰" xmlurl='https://ruanyifeng.com/feed.xml' htmlUrl="https://ruanyifeng.com/"/>
+    <outline text="没有地址的文件夹项"/>
+  </outline>
+  <outline type="rss" title="Atom 源" xmlUrl="https://example.com/feed.atom"/>
+</body></opml>`;
+  const parsed = parseOpml(text);
+  assert.equal(parsed.length, 2); // 文件夹节点（无 xmlUrl）跳过
+  assert.deepEqual(parsed[0], { url: "https://ruanyifeng.com/feed.xml", title: "阮一峰", siteUrl: "https://ruanyifeng.com/" });
+  assert.equal(parsed[1].title, "Atom 源");
+});
+
+test("OPML：非 OPML 文本解析为空、序列化跳过无 url 项", () => {
+  assert.deepEqual(parseOpml("<html><body>不是 OPML</body></html>"), []);
+  assert.ok(!feedsToOpml([{ url: "", title: "x" }]).includes("<outline "));
 });

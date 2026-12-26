@@ -39,6 +39,19 @@ function docIdFromPath(path) {
   return (segments[segments.length - 1] || "").replace(/\.sy$/i, "");
 }
 
+// 思源的笔记本图标按码点存（"1f4da" = 📚、"1f5c2-fe0f" = 🗄️），印记存 Emoji 文本本身——
+// 导入时还原。原样写进印记会把 "1f5c2-fe0f" 当图标文字显示出来（首段至少 4 位十六进制，
+// 免得 "cafe" 这类恰好是十六进制的词被误转；不是这个形态的值原样保留）
+function siyuanIconToEmoji(icon) {
+  const raw = String(icon || "").trim();
+  if (!/^[0-9a-f]{4,6}(?:-[0-9a-f]{1,6})*$/i.test(raw)) return raw;
+  try {
+    return raw.split("-").map((hex) => String.fromCodePoint(Number.parseInt(hex, 16))).join("");
+  } catch {
+    return "";
+  }
+}
+
 function titleFromHPath(hPath) {
   const segments = String(hPath || "").split("/").filter(Boolean);
   return segments.length ? segments[segments.length - 1] : "未命名";
@@ -537,7 +550,7 @@ export default definePlugin({
       }
       const existing = st.bnNotebooks.find((item) => item.name === nb.name);
       if (existing) return existing.id;
-      const created = await bn("/api/notebooks", "POST", { name: nb.name, icon: nb.icon || "" });
+      const created = await bn("/api/notebooks", "POST", { name: nb.name, icon: siyuanIconToEmoji(nb.icon) });
       st.bnNotebooks.push(created);
       log(`${L("新建印记笔记本")}：${nb.name}`, "dim");
       return created.id;

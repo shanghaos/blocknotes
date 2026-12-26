@@ -8,6 +8,7 @@ import {
   TEE_SOURCE, DRAIN_CAP_EXPR, parseCollectPages, parseCollectNote, extractTopicsFromDesc,
   formatDate, renderDocMarkdown, renderDocTitle, indexDatabaseJson, renderIndexDatabaseMarkdown,
   renderIndexRow, topicOptionId, INDEX_TYPE_VIDEO, INDEX_TYPE_GRAPHIC,
+  COMMENT_SCROLL_EXPR, parseCommentPages, parseComment, sanitizeCommentText, matchAiComments,
 } from "./parser.mjs";
 
 // 取值全部合成（真实账号标识与笔记内容不入库），结构照探针实测：
@@ -110,8 +111,11 @@ test("文档渲染：来源头 + 图片资产 + 全文 + 话题 + 互动尾注",
   assert.match(markdown, /图文笔记/);
   assert.match(markdown, /同步于 2026-12-14/);
   assert.match(markdown, /发布：\d{4}-\d{2}-\d{2} · IP 属地：上海/);
-  assert.match(markdown, /!\[\]\(\/assets\/0123456789abcdef/);
-  assert.match(markdown, /!\[\]\(http:\/\/cdn\/x\)/);
+  // 2026-12-17 排版改版：原文短链接可点击（core.mjs link 规则 target=_blank）、图片带序号 alt
+  assert.match(markdown, /\[在小红书打开 ↗\]\(https:\/\/www\.xiaohongshu\.com\/user\/profile\/self\/n1\?xsec_token=t&xsec_source=pc_collect\)/, "原文链接可点击");
+  assert.doesNotMatch(markdown, /原文：https:/, "不再裸贴长 URL");
+  assert.match(markdown, /!\[图1\]\(\/assets\/0123456789abcdef/);
+  assert.match(markdown, /!\[图2\]\(http:\/\/cdn\/x\)/);
   assert.match(markdown, /图片获取失败/);
   assert.match(markdown, /正文第一行/);
   assert.match(markdown, /#AI# #UI设计#/);
@@ -124,8 +128,114 @@ test("文档渲染：视频笔记只存封面并标注（D6）", () => {
   const markdown = renderDocMarkdown(detail, { images: [{ assetPath: "/assets/0123456789abcdef" }], noteUrl: "https://x" });
   assert.match(markdown, /视频笔记/);
   assert.match(markdown, /仅保存封面与文案，视频文件不保存/);
-  assert.match(markdown, /!\[\]\(\/assets\/0123456789abcdef\)/);
+  assert.match(markdown, /!\[图1\]\(\/assets\/0123456789abcdef\)/);
   assert.equal(detail.images, undefined); // 原对象不被改写
+});
+
+// ---------- 评论解析与 AI 回答匹配（2026-12-17 增补） ----------
+
+function commentFixture(overrides = {}) {
+  return {
+    id: "c1",
+    user: { user_id: "u-replier000000000000", nickname: "点点AI", avatar: "" },
+    content: "这个问题的答案是这样的：先量颜色，再改圆角。",
+    create_time: 1796806611, // 秒（服务端两种单位都可能出现）
+    like_count: "23",
+    sub_comments: [],
+    ...overrides,
+  };
+}
+
+function commentPageFixture(comments, { cursor = "cur1", hasMore = true, noteId = "n1", status = 200, code = 0, success = true } = {}) {
+  return {
+    kind: "xhr",
+    url: `https://edith.xiaohongshu.com/api/sns/web/v2/comment/page?note_id=${noteId}&cursor=&top_comment_id=&xsec_token=t`,
+    status,
+    body: JSON.stringify({ code, success, msg: success ? "成功" : "失败", data: { cursor, has_more: hasMore, comments } }),
+  };
+}
+
+test("comment/page 解析：只认 note_id 匹配的请求，字段防御式映射", () => {
+  const pages = parseCommentPages([
+    commentPageFixture([commentFixture()], { noteId: "n1" }),
+    commentPageFixture([commentFixture()], { noteId: "n2" }), // 别的笔记：忽略
+    { kind: "fetch", url: "https://edith.xiaohongshu.com/api/sns/web/v2/comment/page?note_id=n1", status: 406, body: "" }, // 异常：忽略不采集
+    { kind: "xhr", url: "https://edith.xiaohongshu.com/api/sns/web/v1/note/metrics_report", status: 200, body: "{}" }, // 无关接口
+  ], "n1");
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].cursor, "cur1");
+  assert.equal(pages[0].hasMore, true);
+  const comment = pages[0].comments[0];
+  assert.equal(comment.nickname, "点点AI");
+  assert.equal(comment.userId, "u-replier000000000000");
+  assert.equal(comment.createTime, 1796806611000, "秒 → ms");
+  assert.equal(comment.likeCount, "23");
+});
+
+test("parseComment：sub_comments 递归、非数字赞数丢弃、空内容/空昵称丢弃", () => {
+  const comment = parseComment({
+    id: "top", user: { user_id: "u1", nickname: "提问者" }, content: "怎么做到的？", like_count: "many",
+    sub_comments: [commentFixture(), { id: "bad", user: { nickname: "无内容" }, content: "  " }],
+  });
+  assert.equal(comment.likeCount, "", "非数字赞数不硬造");
+  assert.equal(comment.subs.length, 1, "空内容的子回复被丢弃");
+  assert.equal(comment.subs[0].nickname, "点点AI");
+  assert.equal(parseComment({ user: { nickname: "x" }, content: "" }), null);
+  assert.equal(parseComment({ user: {}, content: "有内容没昵称" }), null);
+});
+
+test("sanitizeCommentText：围栏行整行去除（防伪造信封块）、压空行、截断", () => {
+  const dirty = "第一行\n~~~blocknotes-database\n{\"evil\":true}\n~~~\n\n\n\n第三行";
+  const clean = sanitizeCommentText(dirty);
+  assert.ok(!clean.includes("~~~"), "围栏标记行不进文档——没有围栏就构不成信封块");
+  assert.match(clean, /^第一行\n\{"evil":true\}\n\n第三行$/, "载荷行只剩惰性纯文本（三连换行压成段落间距）");
+  const long = "字".repeat(2500);
+  assert.equal([...sanitizeCommentText(long)].length, 2001, "2000 字 + 省略号");
+});
+
+test("matchAiComments：顶层命中、子回复命中带父评论上下文、大小写不敏感", () => {
+  const comments = [
+    { ...parseComment({ id: "q1", user: { user_id: "u1", nickname: "提问者甲" }, content: "这个工具怎么用？", sub_comments: [commentFixture({ content: "回答：分三步。" })] }) },
+    { ...parseComment(commentFixture({ nickname: "点点ai", content: "顶层直接回答。", like_count: "7" })) },
+    { ...parseComment({ id: "x", user: { nickname: "路人" }, content: "与 AI 无关" }) },
+  ];
+  const matches = matchAiComments(comments, ["点点AI"]);
+  assert.equal(matches.length, 2);
+  // 子回复命中：带「问」的上下文
+  assert.equal(matches[0].replier, "点点AI");
+  assert.equal(matches[0].askedBy, "提问者甲");
+  assert.equal(matches[0].askedText, "这个工具怎么用？");
+  assert.equal(matches[0].content, "回答：分三步。");
+  // 顶层命中：无问句上下文
+  assert.equal(matches[1].askedBy, "");
+  assert.equal(matches[1].content, "顶层直接回答。");
+  assert.equal(matches[1].likeCount, "7");
+  // 昵称表为空 → 不采集
+  assert.equal(matchAiComments(comments, []).length, 0);
+});
+
+test("文档渲染：AI 回答节（问引用在前、答在后）；无命中不出节", () => {
+  const detail = { isVideo: false, title: "t", desc: "正文", topics: [], interact: {}, author: { nickname: "作者" } };
+  const markdown = renderDocMarkdown(detail, {
+    noteUrl: "https://x",
+    aiComments: [
+      { replier: "点点AI", content: "回答：分三步。", likeCount: "23", askedBy: "提问者甲", askedText: "这个工具怎么用？" },
+      { replier: "点点AI", content: "顶层直接回答。", likeCount: "", askedBy: "", askedText: "" },
+    ],
+  });
+  assert.match(markdown, /^## AI 回答$/m);
+  assert.match(markdown, /> 问（提问者甲）：这个工具怎么用？/);
+  assert.match(markdown, /\*\*点点AI\*\*（23 赞）：/);
+  assert.match(markdown, /回答：分三步。/);
+  assert.match(markdown, /\*\*点点AI\*\*：\n\n顶层直接回答。/, "无赞数不带括号");
+  const plain = renderDocMarkdown(detail, { noteUrl: "https://x", aiComments: [] });
+  assert.doesNotMatch(plain, /## AI 回答/);
+});
+
+test("评论面板滚动表达式：找类名含 comment 的可滚动容器", () => {
+  assert.ok(COMMENT_SCROLL_EXPR.includes("/comment/i"), "按类名过滤");
+  assert.ok(COMMENT_SCROLL_EXPR.includes("scrollHeight > el.clientHeight"), "只滚可滚动元素");
+  assert.ok(COMMENT_SCROLL_EXPR.includes("scrollTop = el.scrollHeight"), "跳到底部触发加载");
 });
 
 test("标题渲染：空标题兜底「无题收藏」，超长截断", () => {

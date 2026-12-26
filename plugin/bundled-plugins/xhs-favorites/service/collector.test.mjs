@@ -58,7 +58,7 @@ function fakeKernel({ notebooks = [], docs = [], database } = {}) {
 }
 
 /** 假页面：按表达式特征分发返回值 */
-function fakePage({ capQueue = [], detailById = {}, selfUserId = "a1b2c3d4e5f6a7b8c9d0e1f2", user = { userId: "a1b2c3d4e5f6a7b8c9d0e1f2", nickname: "测试者" }, cookies = [{ name: "web_session" }] } = {}) {
+function fakePage({ capQueue = [], detailById = {}, onCommentScroll = null, selfUserId = "a1b2c3d4e5f6a7b8c9d0e1f2", user = { userId: "a1b2c3d4e5f6a7b8c9d0e1f2", nickname: "测试者" }, cookies = [{ name: "web_session" }] } = {}) {
   const calls = { evals: [], navigations: [] };
   return {
     calls,
@@ -78,6 +78,10 @@ function fakePage({ capQueue = [], detailById = {}, selfUserId = "a1b2c3d4e5f6a7
         return drained;
       }
       if (expression.includes("document.body.scrollHeight")) return true;
+      if (expression.includes("/comment/i")) {
+        if (onCommentScroll) onCommentScroll(); // 滚动评论容器：测试用它惰性入队下一页评论
+        return true;
+      }
       if (expression.includes("noteDetailMap")) {
         const match = expression.match(/map\["([^"]+)"\]/);
         const detail = detailById[match?.[1] || ""];
@@ -143,6 +147,28 @@ function collectEntry(noteIds, { cursor = "c1", hasMore = true } = {}) {
   };
 }
 
+/** 评论页响应入队（parseCommentPages 的输入；URL 必须带 note_id 才会被认领） */
+function commentEntry(noteId, comments, { cursor = "cc1", hasMore = false } = {}) {
+  return {
+    kind: "xhr",
+    url: `https://edith.xiaohongshu.com/api/sns/web/v2/comment/page?note_id=${noteId}&cursor=&top_comment_id=&xsec_token=t`,
+    status: 200,
+    body: JSON.stringify({ code: 0, success: true, msg: "成功", data: { cursor, has_more: hasMore, comments } }),
+  };
+}
+
+function commentFixture(overrides = {}) {
+  return {
+    id: "c1",
+    user: { user_id: "u-replier000000000000", nickname: "点点AI", avatar: "" },
+    content: "回答：分三步，先量颜色。",
+    create_time: 1796806611,
+    like_count: "23",
+    sub_comments: [],
+    ...overrides,
+  };
+}
+
 // ---------- 配置 ----------
 
 test("配置合并：limit 边界与拒绝、destination 保留", () => {
@@ -154,6 +180,14 @@ test("配置合并：limit 边界与拒绝、destination 保留", () => {
   const merged = mergeConfig(structuredClone(DEFAULT_CONFIG), { destination: { notebookId: "nb1" }, limit: 10 });
   assert.equal(merged.destination.notebookId, "nb1");
   assert.equal(merged.limit, 10);
+});
+
+test("配置合并：aiRepliers 清洗（trim/去重/上限 5/截长 60），非数组沿用旧值", () => {
+  assert.equal(DEFAULT_CONFIG.aiRepliers[0], "点点ai");
+  const merged = mergeConfig(structuredClone(DEFAULT_CONFIG), { aiRepliers: [" 点点AI ", "", "diandian", "点点AI", "n".repeat(70), "b", "c"] });
+  assert.deepEqual(merged.aiRepliers, ["点点AI", "diandian", "n".repeat(60), "b", "c"], "trim 后去重，截长 60，上限 5");
+  assert.deepEqual(mergeConfig(structuredClone(DEFAULT_CONFIG), { aiRepliers: [] }).aiRepliers, [], "空列表 = 不采集");
+  assert.deepEqual(mergeConfig(structuredClone(DEFAULT_CONFIG), { aiRepliers: "not-array" }).aiRepliers, ["点点ai"], "非法输入沿用旧值");
 });
 
 // ---------- seen ----------
@@ -306,7 +340,7 @@ test("单篇：详情→图片下载上传→文档→seen 顺序（设计 §3.3
   assert.equal(kernel.calls.uploadAsset[0].name, "xhs-n1-1.webp");
   const docCall = kernel.calls.importMarkdown[1]; // [0] 是索引表建库
   assert.equal(docCall.title, "视频笔记标题");
-  assert.match(docCall.markdown, /!\[\]\(\/assets\/aaaa+\)/);
+  assert.match(docCall.markdown, /!\[图1\]\(\/assets\/aaaa+\)/);
   assert.match(docCall.markdown, /仅保存封面与文案，视频文件不保存/);
   assert.match(docCall.markdown, /#AI#/);
   assert.ok(listNote.docId, "docId 回填给调用方记 seen");
@@ -322,6 +356,77 @@ test("图片下载：全候选失败 → 保留外链并标注（D5）", async (
   const image = await collector.fetchImage(["http://cdn/a", "http://cdn/b"], "n1", 0);
   assert.equal(image.failed, true);
   assert.equal(image.externalUrl, "http://cdn/a");
+});
+
+// ---------- 评论 AI 回答采集（2026-12-17 增补） ----------
+
+test("评论采集：首屏命中 → 文档含 AI 回答节（问引用 + 答）", async () => {
+  const kernel = fakeKernel();
+  const detail = {
+    found: true, noteId: "n1", type: "imagery", isVideo: false, title: "有回答的笔记",
+    desc: "正文", topics: [], images: [],
+    interact: {}, publishedAt: null, ipLocation: "", author: { nickname: "作者" },
+  };
+  const capQueue = [commentEntry("n1", [{
+    id: "q1", user: { user_id: "u1", nickname: "提问者" }, content: "这个怎么做到的？", like_count: "2",
+    sub_comments: [commentFixture()],
+  }], { cursor: "cc1", hasMore: true })];
+  const page = fakePage({ capQueue, detailById: { n1: detail } });
+  const collector = makeCollector({ kernel, browser: fakeBrowser(page), fetchImpl: async () => ({ ok: false, status: 403 }) });
+  const notebookId = await collector.ensureNotebook();
+  const indexTable = await collector.ensureIndexTable(notebookId);
+  const listNote = { noteId: "n1", xsecToken: "t", title: "有回答的笔记", author: {} };
+  await collector.collectOne(page, "self", listNote, { notebookId, indexTable, syncDate: "2026-12-17" });
+  const docCall = kernel.calls.importMarkdown[1]; // [0] 是索引表建库
+  assert.match(docCall.markdown, /## AI 回答/);
+  assert.match(docCall.markdown, /> 问（提问者）：这个怎么做到的？/);
+  assert.match(docCall.markdown, /\*\*点点AI\*\*（23 赞）：/);
+  assert.match(docCall.markdown, /回答：分三步，先量颜色。/);
+  // 首屏已命中：不滚动评论容器
+  assert.equal(page.calls.evals.filter((expr) => expr.includes("/comment/i")).length, 0);
+});
+
+test("评论采集：首屏没命中且 has_more → 滚动评论容器取下一页", async () => {
+  const kernel = fakeKernel();
+  const detail = {
+    found: true, noteId: "n2", type: "imagery", isVideo: false, title: "回答在第二页",
+    desc: "正文", topics: [], images: [],
+    interact: {}, publishedAt: null, ipLocation: "", author: { nickname: "作者" },
+  };
+  const capQueue = [commentEntry("n2", [{ id: "q0", user: { user_id: "u0", nickname: "路人" }, content: "无关评论" }], { cursor: "cc1", hasMore: true })];
+  const page = fakePage({
+    capQueue, detailById: { n2: detail },
+    onCommentScroll: () => capQueue.push(commentEntry("n2", [commentFixture({ content: "第二页才出现的回答。" })], { cursor: "cc2", hasMore: false })),
+  });
+  const collector = makeCollector({ kernel, browser: fakeBrowser(page), fetchImpl: async () => ({ ok: false, status: 403 }) });
+  const notebookId = await collector.ensureNotebook();
+  const indexTable = await collector.ensureIndexTable(notebookId);
+  await collector.collectOne(page, "self", { noteId: "n2", xsecToken: "t", title: "回答在第二页", author: {} }, { notebookId, indexTable, syncDate: "2026-12-17" });
+  const docCall = kernel.calls.importMarkdown[1];
+  assert.match(docCall.markdown, /第二页才出现的回答。/);
+  assert.ok(page.calls.evals.some((expr) => expr.includes("/comment/i")), "滚动过评论容器");
+  // 第二页 has_more=false：不再继续滚动（正好一次）
+  assert.equal(page.calls.evals.filter((expr) => expr.includes("/comment/i")).length, 1);
+});
+
+test("评论采集：aiRepliers 留空 → 完全跳过（不 drain 不滚动）", async () => {
+  const kernel = fakeKernel();
+  const detail = {
+    found: true, noteId: "n3", type: "imagery", isVideo: false, title: "不采集评论",
+    desc: "正文", topics: [], images: [], interact: {}, publishedAt: null, ipLocation: "", author: { nickname: "作者" },
+  };
+  const capQueue = [commentEntry("n3", [commentFixture()], { cursor: "cc1", hasMore: true })];
+  const page = fakePage({ capQueue, detailById: { n3: detail } });
+  const collector = makeCollector({ kernel, browser: fakeBrowser(page), fetchImpl: async () => ({ ok: false, status: 403 }) });
+  collector.saveConfig({ aiRepliers: [] });
+  const notebookId = await collector.ensureNotebook();
+  const indexTable = await collector.ensureIndexTable(notebookId);
+  await collector.collectOne(page, "self", { noteId: "n3", xsecToken: "t", title: "不采集评论", author: {} }, { notebookId, indexTable, syncDate: "2026-12-17" });
+  const docCall = kernel.calls.importMarkdown[1];
+  assert.doesNotMatch(docCall.markdown, /## AI 回答/);
+  // 首屏 drain 之后缓冲里还剩那条评论响应（说明采集轮没跑过）
+  assert.equal(capQueue.length, 1);
+  assert.equal(page.calls.evals.some((expr) => expr.includes("/comment/i")), false);
 });
 
 test("图片下载：首选 403 → 带 Referer → 换下一候选（D5 实测变体时效）", async () => {

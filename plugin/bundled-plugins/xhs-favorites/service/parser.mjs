@@ -4,7 +4,7 @@
 //   发自己的请求，我们把 /api/ 响应文本抄进 window.__xhsCap，服务端再 splice 读走。
 //   页面代码跑之前注入（Page.addScriptToEvaluateOnNewDocument），对后续每次导航生效。
 // - NOTE_DETAIL_EXPR：详情页 __INITIAL_STATE__.note.noteDetailMap 的提取表达式。
-// - 其余导出为纯函数：collect/page 响应解析、详情结构解析、Markdown 渲染、索引表定义。
+// - 其余导出为纯函数：collect/page 与 comment/page 响应解析、详情结构解析、Markdown 渲染、索引表定义。
 // 全部只读：绝无点赞/收藏/发布/评论的表达式。
 
 // ---------- 页面侧：三通注入源 ----------
@@ -198,6 +198,116 @@ export function extractTopicsFromDesc(desc) {
   return out;
 }
 
+// ---------- 评论解析（AI 回答采集，2026-12-17 增补；评论接口为页面自然发出的 comment/page） ----------
+
+const COMMENT_PAGE_PATH = "/api/sns/web/v2/comment/page";
+
+/**
+ * 从三通缓冲解析详情页的 comment/page 响应（只挑 note_id 匹配的请求；probe2 实测
+ * URL 形如 …/v2/comment/page?note_id=<id>&cursor=&top_comment_id=&…）。
+ * 评论面异常一律降级不采集，不算风控信号（风控即停只属于列表翻页，D10）。
+ * 返回 pages: [{ cursor, hasMore, comments: [parseComment 形状] }]。
+ */
+export function parseCommentPages(entries, noteId) {
+  const pages = [];
+  const wanted = `note_id=${encodeURIComponent(noteId)}`;
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const url = String(entry?.url || "");
+    if (!url.includes(COMMENT_PAGE_PATH) || !url.includes(wanted)) continue;
+    if (String(entry.kind || "").endsWith("-err")) continue;
+    if (Number(entry.status) !== 200) continue;
+    const parsed = parseJsonBody(entry.body);
+    if (!parsed || parsed.code !== 0 || parsed.success !== true) continue;
+    const data = parsed.data || {};
+    const comments = Array.isArray(data.comments) ? data.comments.map(parseComment).filter(Boolean) : [];
+    pages.push({ cursor: String(data.cursor || ""), hasMore: data.has_more === true, comments });
+  }
+  return pages;
+}
+
+/** 单条评论 → 紧凑结构（字段名防御式映射；create_time ms/s 自适应；sub_comments 递归一层展开） */
+export function parseComment(raw) {
+  const content = sanitizeCommentText(raw?.content);
+  const user = raw?.user || {};
+  const nickname = String(user.nickname || user.nick_name || "").trim();
+  if (!content || !nickname) return null;
+  let createTime = Number(raw?.create_time) || 0;
+  if (createTime > 0 && createTime < 10 ** 12) createTime *= 1000; // 秒 → ms
+  const subs = Array.isArray(raw?.sub_comments) ? raw.sub_comments.map(parseComment).filter(Boolean) : [];
+  const likeRaw = String(raw?.like_count ?? "").trim();
+  return {
+    id: String(raw?.id || ""),
+    nickname,
+    userId: String(user.user_id || user.userId || ""),
+    content,
+    createTime: createTime || null,
+    likeCount: /^\d+$/.test(likeRaw) ? likeRaw : "",
+    subs,
+  };
+}
+
+/**
+ * 评论原文进文档前净化：外部文本不可信——
+ * 去掉含围栏标记（~~~）的行（防伪造成 blocknotes-database 等信封块）、
+ * 压掉三连以上换行、截断超长（2000 字符）。
+ */
+export function sanitizeCommentText(raw) {
+  const text = String(raw ?? "")
+    .replace(/\r/g, "")
+    .split("\n")
+    .filter((line) => !line.includes("~~~"))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (!text) return "";
+  return text.length > 2000 ? `${[...text].slice(0, 2000).join("")}…` : text;
+}
+
+/**
+ * 在评论树里找 AI 回答者（昵称表大小写不敏感的包含匹配；M2 起可配）：
+ * 顶层命中直接收录；子回复命中则带上父评论作「问」的上下文。
+ * 返回 [{ replier, content, likeCount, createTime, askedBy, askedText }]，按发现序。
+ */
+export function matchAiComments(comments, repliers) {
+  const wanted = (Array.isArray(repliers) ? repliers : []).map((name) => String(name || "").trim().toLowerCase()).filter(Boolean);
+  if (!wanted.length) return [];
+  const isReplier = (nickname) => {
+    const value = String(nickname || "").toLowerCase();
+    return wanted.some((name) => value.includes(name));
+  };
+  const truncate = (text) => {
+    const chars = [...String(text || "")];
+    return chars.length > 160 ? `${chars.slice(0, 160).join("")}…` : String(text || "");
+  };
+  const matches = [];
+  const visit = (comment, parent) => {
+    if (isReplier(comment.nickname)) {
+      matches.push({
+        replier: comment.nickname,
+        content: comment.content,
+        likeCount: comment.likeCount,
+        createTime: comment.createTime,
+        askedBy: parent ? parent.nickname : "",
+        askedText: parent ? truncate(parent.content) : "",
+      });
+    }
+    for (const sub of comment.subs || []) visit(sub, comment);
+  };
+  for (const comment of Array.isArray(comments) ? comments : []) visit(comment, null);
+  return matches;
+}
+
+/**
+ * 评论面板滚动表达式：找类名含 comment 的可滚动容器，跳到底部触发页面自己加载下一页
+ * （三通抄响应；与列表翻页同一机制，不主动构造请求）。
+ */
+export const COMMENT_SCROLL_EXPR = `(() => {
+  const els = [...document.querySelectorAll("div, section")].filter((el) => /comment/i.test(String(el.className || "")) && el.scrollHeight > el.clientHeight + 40);
+  let scrolled = false;
+  for (const el of els.slice(0, 3)) { el.scrollTop = el.scrollHeight; scrolled = true; }
+  return scrolled;
+})()`;
+
 // ---------- 渲染（纯函数） ----------
 
 /** epoch ms → 本地 YYYY-MM-DD（多维表格 date 字段要求 ^\d{4}-\d{2}-\d{2}） */
@@ -213,10 +323,11 @@ function escapeMarkdownLinkText(text) {
 }
 
 /**
- * 一条收藏 → 一篇文档的 Markdown（设计 §3.5）：
- * 来源头（作者主页链接/发布时间/IP/类型/同步时间）→ 图片 → 正文全文 → 话题行 →
- * 视频标注（D6）→ 图片失败标注（D5）→ 互动数据尾注（采集时点快照）。
+ * 一条收藏 → 一篇文档的 Markdown（设计 §3.5，2026-12-17 排版改版）：
+ * 来源头（作者主页链接/发布时间/IP/类型/同步时间/原文短链接可点击）→ 图片（带序号 alt）→
+ * 正文全文 → 话题行 → 视频标注（D6）→ AI 回答节（评论采集命中时）→ 互动数据尾注。
  * images: [{ assetPath("/assets/<id>") | externalUrl, failed }]，与 imageList 一一对应。
+ * aiComments: matchAiComments 的返回（replier/content/likeCount/askedBy/askedText）。
  */
 export function renderDocMarkdown(detail, options = {}) {
   const lines = [];
@@ -228,23 +339,45 @@ export function renderDocMarkdown(detail, options = {}) {
   lines.push(`> 来源：${authorLine} · ${detail.isVideo ? "视频笔记" : "图文笔记"} · 同步于 ${syncDate}`);
   const published = formatDate(detail.publishedAt);
   if (published) lines.push(`> 发布：${published}${detail.ipLocation ? ` · IP 属地：${detail.ipLocation}` : ""}`);
-  lines.push(`> 原文：${options.noteUrl || ""}`);
+  // 行内链接规则要求 URL 无空格无右括号（core.mjs link 正则）；XHS 链接含编码 token，满足
+  if (options.noteUrl) lines.push(`> 原文：[在小红书打开 ↗](${options.noteUrl})`);
   lines.push("");
   const images = Array.isArray(options.images) ? options.images : [];
-  for (const image of images) {
-    if (image.assetPath) lines.push(`![](${image.assetPath})`);
-    else if (image.externalUrl) lines.push(`![](${image.externalUrl})`);
+  images.forEach((image, index) => {
+    const alt = `图${index + 1}`;
+    if (image.assetPath) lines.push(`![${alt}](${image.assetPath})`);
+    else if (image.externalUrl) lines.push(`![${alt}](${image.externalUrl})`);
     if (image.failed) lines.push(`（图片获取失败，仅保留外链）`);
-  }
+  });
   const desc = String(detail.desc || "").trim();
   if (desc) { lines.push(""); lines.push(desc); }
   const topics = Array.isArray(detail.topics) ? detail.topics : [];
   if (topics.length) { lines.push(""); lines.push(topics.map((t) => `#${t}#`).join(" ")); }
   if (detail.isVideo) { lines.push(""); lines.push("> 注：这是一条视频笔记，仅保存封面与文案，视频文件不保存。"); }
+  renderAiCommentsSection(lines, options.aiComments);
   const it = detail.interact || {};
   const stats = [`赞 ${it.likedCount || "—"}`, `藏 ${it.collectedCount || "—"}`, `评 ${it.commentCount || "—"}`].join(" · ");
   if (it.likedCount || it.collectedCount || it.commentCount) { lines.push(""); lines.push(`> 互动数据（采集时点快照）：${stats}`); }
   return `${lines.join("\n").replace(/\n{3,}/g, "\n\n").trim()}\n`;
+}
+
+/** AI 回答节：问（父评论上下文，引用块）在前、答（回答者昵称加粗 + 内容）在后 */
+function renderAiCommentsSection(lines, aiComments) {
+  const matches = Array.isArray(aiComments) ? aiComments.filter((item) => item && item.content) : [];
+  if (!matches.length) return;
+  lines.push("");
+  lines.push("## AI 回答");
+  for (const match of matches) {
+    lines.push("");
+    if (match.askedText) {
+      lines.push(`> 问（${match.askedBy || "匿名提问"}）：${match.askedText}`);
+      lines.push("");
+    }
+    const likes = match.likeCount ? `（${match.likeCount} 赞）` : "";
+    lines.push(`**${match.replier || "AI 回答"}**${likes}：`);
+    lines.push("");
+    lines.push(match.content);
+  }
 }
 
 /** 文档标题：display_title，空则「无题收藏」（设计 §3.5），超长截断 */

@@ -152,6 +152,7 @@ export default definePlugin({
       id: "model-center",
       label: t("模型中心"),
       icon: "🧠",
+      slot: "modelCenter", // 显式声明槽位：设置导航随用户图标包解析，缺字形走内核字形兜底
       mount(host) {
         disposed = false; // 设置页可反复挂载/卸载：重挂时复位
         renderPage(host);

@@ -200,3 +200,24 @@ test("entries：过滤与合并排序", async () => {
   reader.store.setEntryState(entries[0].feedId, "g1", { starred: true });
   assert.deepEqual(reader.entries({ filter: "starred" }).map((entry) => entry.guid), ["g1"]);
 });
+
+test("importOpml：新增/跳过已存在/坏源不中断不入库，OPML 标题保留", async () => {
+  const { reader } = makeReader();
+  await reader.addFeed("https://ok.example.com/feed.xml");
+  const opml = `<?xml version="1.0"?><opml version="2.0"><body>
+    <outline type="rss" text="另一源" xmlUrl="https://another.example.com/rss"/>
+    <outline type="rss" text="示例源" xmlUrl="https://ok.example.com/feed.xml"/>
+    <outline type="rss" text="坏源" xmlUrl="https://bad.example.com/feed.xml"/>
+  </body></opml>`;
+  const result = await reader.importOpml(opml);
+  assert.equal(result.total, 3);
+  assert.equal(result.added, 1);
+  assert.equal(result.skipped, 1);
+  assert.equal(result.failed.length, 1);
+  assert.ok(result.failed[0].error.includes("订阅源不可达"));
+  const feeds = reader.store.loadFeeds();
+  assert.equal(feeds.length, 2); // 坏源不入库
+  // OPML 提供的初始标题保留（fetch 只在原名为 URL 时才回填）
+  assert.equal(feeds.find((feed) => feed.url === "https://another.example.com/rss").title, "另一源");
+  await assert.rejects(() => reader.importOpml("<html/>"), /没有可识别的订阅源/);
+});

@@ -1,7 +1,9 @@
-// rss-reader 插件冒烟（M1 手动刷新闭环）：
+// rss-reader 插件冒烟（M2：定时自动拉取 + OPML 导入导出 + readability 正文提取）：
 // 本地 fixture HTTP server 伺服 RSS XML 与原文页（外网不可依赖）→ 起内核 →
 // 默认安装含 rss-reader → 伴生服务 running（T0 免批）→ 经反代添加源/同步/
-// 条目/状态/存为笔记 → 文档与笔记本落库 → 删除源连带条目 → 收尾。
+// 条目/状态/存为笔记 → 文档与笔记本落库 → 删除源连带条目 →
+// OPML 导出/导入（新增/跳过/失败记账）→ 定时拉取开/关与 /status 快照 →
+// 无头 Edge UI 段 → 收尾。
 // 用法：node smoke/smoke_rss_reader.mjs（可用 BLOCKNOTES_RUST_BIN 覆盖内核产物）
 
 import { spawn } from "node:child_process";
@@ -117,12 +119,26 @@ const FEED_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <description>只有一句话</description></item>
 </channel></rss>`;
 
+const FEED2_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+<title>第二测试源</title>
+<link>https://fixture.example/2/</link>
+<item><title>第二源文章一</title><link>http://127.0.0.1:__PORT__/article/21</link><guid>i1</guid>
+<pubDate>Sat, 12 Dec 2026 08:00:00 GMT</pubDate>
+<description><![CDATA[<p>第二源的正文。</p>]]></description></item>
+</channel></rss>`;
+
 async function startFixtureServer(port) {
   const server = http.createServer((request, response) => {
     const url = new URL(request.url, `http://127.0.0.1:${port}`);
-    if (url.pathname === "/feed.xml") {
+    if (url.pathname === "/feed.xml" || url.pathname === "/feed3.xml") {
       response.writeHead(200, { "content-type": "application/rss+xml; charset=utf-8" });
       response.end(FEED_XML.replaceAll("__PORT__", String(port)));
+      return;
+    }
+    if (url.pathname === "/feed2.xml") {
+      response.writeHead(200, { "content-type": "application/rss+xml; charset=utf-8" });
+      response.end(FEED2_XML.replaceAll("__PORT__", String(port)));
       return;
     }
     if (url.pathname === "/article/2") {
@@ -223,8 +239,50 @@ try {
   const missing = await api(kernelPort, "GET", `${proxy}/entry?feedId=${feedId}&guid=g1`);
   check("单篇查询 404", missing.status === 404);
 
-  // ---------- [F] UI（无头 Edge 驱动真实加载链路：dock → 页签 → 管理 → 阅读） ----------
-  console.log("[F] UI（无头 Edge）");
+  // ---------- [F] OPML 与定时拉取（M2） ----------
+  console.log("[F] OPML 与定时拉取");
+  const reAdded = await api(kernelPort, "POST", `${proxy}/feeds`, { url: feedUrl });
+  check("重建主源", reAdded.status === 200, JSON.stringify(reAdded.data));
+  const feed2Url = `http://127.0.0.1:${fixturePort}/feed2.xml`;
+  const addedFeed2 = await api(kernelPort, "POST", `${proxy}/feeds`, { url: feed2Url });
+  check("添加第二源", addedFeed2.status === 200 && addedFeed2.data?.feed?.title === "第二测试源", JSON.stringify(addedFeed2.data));
+
+  const opmlExport = await fetch(`http://127.0.0.1:${kernelPort}${proxy}/opml`);
+  const opmlText = await opmlExport.text();
+  check("导出 OPML 含两个源", opmlExport.status === 200 && opmlText.includes(feedUrl) && opmlText.includes(feed2Url) && opmlText.includes("<opml"), opmlText.slice(0, 200));
+
+  const feed3Url = `http://127.0.0.1:${fixturePort}/feed3.xml`;
+  const opmlBody = `<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0"><body>
+<outline type="rss" text="第二测试源（重复）" xmlUrl="${feed2Url}"/>
+<outline type="rss" text="第三源" xmlUrl="${feed3Url}"/>
+<outline type="rss" text="坏源" xmlUrl="http://127.0.0.1:${fixturePort}/missing.xml"/>
+</body></opml>`;
+  const opmlImport = await fetch(`http://127.0.0.1:${kernelPort}${proxy}/opml`, {
+    method: "PUT", headers: { "content-type": "text/xml; charset=utf-8" }, body: opmlBody,
+  }).then((res) => res.json());
+  check("导入 OPML：新增/跳过/失败各 1", opmlImport.added === 1 && opmlImport.skipped === 1 && opmlImport.failed?.length === 1, JSON.stringify(opmlImport));
+  check("导入的源保留 OPML 标题且坏源不入库", (await api(kernelPort, "GET", `${proxy}/feeds`)).data?.feeds?.length === 3
+    && (await api(kernelPort, "GET", `${proxy}/feeds`)).data.feeds.find((feed) => feed.url === feed3Url)?.title === "第三源");
+  const badOpml = await fetch(`http://127.0.0.1:${kernelPort}${proxy}/opml`, {
+    method: "PUT", headers: { "content-type": "text/xml" }, body: "<html>不是 OPML</html>",
+  });
+  check("无源 OPML 400", badOpml.status === 400);
+
+  const cfgOn = await api(kernelPort, "PUT", `${proxy}/config`, { intervalMinutes: 5 });
+  check("开启定时拉取（config + 快照）", cfgOn.data?.config?.intervalMinutes === 5 && cfgOn.data?.autoSync?.enabled === true, JSON.stringify(cfgOn.data));
+  const statusAuto = await api(kernelPort, "GET", `${proxy}/status`);
+  check("/status 暴露下次运行时间", Boolean(statusAuto.data?.autoSync?.nextRunAt), JSON.stringify(statusAuto.data?.autoSync));
+  const cfgOff = await api(kernelPort, "PUT", `${proxy}/config`, { intervalMinutes: 0 });
+  check("关闭定时拉取", cfgOff.data?.autoSync?.enabled === false);
+
+  // 清场：删掉全部源，让 UI 段从空状态重新添加
+  const feedsNow = (await api(kernelPort, "GET", `${proxy}/feeds`)).data?.feeds || [];
+  for (const feed of feedsNow) await api(kernelPort, "DELETE", `${proxy}/feeds/${feed.id}`);
+  check("OPML 段收尾清空", ((await api(kernelPort, "GET", `${proxy}/feeds`)).data?.feeds || []).length === 0);
+
+  // ---------- [G] UI（无头 Edge 驱动真实加载链路：dock → 页签 → 管理 → 阅读） ----------
+  console.log("[G] UI（无头 Edge）");
   const edge = [
     "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
     "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
@@ -283,6 +341,7 @@ try {
       check("输入框可注入", await cdp.eval(setInput));
       await cdp.eval(`[...document.querySelectorAll('.rss-dialog button')].find((b) => b.textContent.includes("添加"))?.click()`);
       check("源出现在管理列表", await waitFor(() => cdp.eval("Boolean([...document.querySelectorAll('.rss-dialog-feed-title')].some((el) => el.textContent.includes('冒烟测试源')))"), 15000));
+      check("自动刷新档位与 OPML 按钮在", await cdp.eval(`Boolean(document.querySelector('.rss-dialog .rss-interval-select')) && [...document.querySelectorAll('.rss-dialog button')].some((b) => b.textContent.includes("导入 OPML")) && [...document.querySelectorAll('.rss-dialog button')].some((b) => b.textContent.includes("导出 OPML"))`));
       await cdp.eval(`[...document.querySelectorAll('.rss-dialog-foot button')].find((b) => b.textContent.includes("关闭"))?.click()`);
 
       // 立即刷新 → 条目列表出 2 条 → 点开第一篇 → 阅读视图渲染净化正文

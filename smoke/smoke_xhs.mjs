@@ -164,6 +164,8 @@ async function settingsPageCheck(kernelPort) {
 
     const limitValue = await cdp.eval(`document.querySelector("${PANEL} input[type=number]")?.value`);
     check("上限输入框回显已保存的配置值（5）", limitValue === "5", `实际：${limitValue}`);
+    const aiValue = await cdp.eval(`document.querySelector("${PANEL} input[type=text]")?.value`);
+    check("AI 回答采集输入框回显默认昵称（点点ai）", aiValue === "点点ai", `实际：${JSON.stringify(aiValue)}`);
 
     // 插件样式表：manifest 的 css 已加载且有本插件作用域的规则
     const cssLoaded = await cdp.eval(`(() => {
@@ -256,6 +258,10 @@ async function main() {
     check("新内核下 rootDirMissing=false", config?.config?.rootDirMissing === false);
     check("笔记本自动建名为「小红书收藏」", config?.config?.notebookName === "小红书收藏");
     check("默认上限 200（D10）", config?.config?.limit === 200);
+    check("默认 AI 回答者昵称（点点ai）", JSON.stringify(config?.config?.aiRepliers) === JSON.stringify(["点点ai"]));
+    const aiSaved = await http(kernelPort, "PUT", "/api/plugins/xhs-favorites/api/config", { aiRepliers: ["点点AI", "diandian"] });
+    check("aiRepliers 合法值生效", aiSaved.status === 200 && JSON.stringify(aiSaved.data?.config?.aiRepliers) === JSON.stringify(["点点AI", "diandian"]));
+    await http(kernelPort, "PUT", "/api/plugins/xhs-favorites/api/config", { aiRepliers: ["点点ai"] }); // 还原默认，供后续断言
     check("状态面：浏览器未跑、未登录", config?.status?.login?.browser === "down" && config?.status?.login?.loggedIn === false);
     check("状态面：Edge 探测可用（本机应有 Edge）", config?.status?.edgeAvailable === true);
     check("状态面：空闲、seen 为 0", config?.status?.running === false && config?.status?.seenCount === 0);

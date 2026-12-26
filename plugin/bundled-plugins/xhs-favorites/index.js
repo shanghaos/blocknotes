@@ -55,6 +55,7 @@ function XhsFavoritesTab({ ctx }) {
   const [status, setStatus] = useState(null);
   const [serviceDown, setServiceDown] = useState(false);
   const [limitDraft, setLimitDraft] = useState("");
+  const [aiDraft, setAiDraft] = useState("");
   const [busy, setBusy] = useState("");
   const [waitingLogin, setWaitingLogin] = useState(false);
 
@@ -64,6 +65,7 @@ function XhsFavoritesTab({ ctx }) {
     setStatus(data.status);
     setServiceDown(false);
     setLimitDraft(String(data.config.limit));
+    setAiDraft((data.config.aiRepliers || []).join("、"));
     return data;
   };
   useEffect(() => { load().catch((error) => { setServiceDown(true); toast(error.message, "error"); }); }, []);
@@ -91,6 +93,16 @@ function XhsFavoritesTab({ ctx }) {
   const progress = status?.progress;
   const lastSync = status?.lastSync;
   const limitDirty = limitDraft !== String(config.limit);
+  const aiDirty = aiDraft !== (config.aiRepliers || []).join("、");
+  const parseAiDraft = () => aiDraft.split(/[、,，;；\s]+/).map((item) => item.trim()).filter(Boolean);
+  const saveAi = async () => {
+    setBusy("ai");
+    try {
+      const data = await serviceApi("PUT", "/config", { aiRepliers: parseAiDraft() });
+      setConfig(data.config); setStatus(data.status); setAiDraft((data.config.aiRepliers || []).join("、"));
+      toast(tr("配置已保存"));
+    } catch (error) { toast(error.message, "error"); } finally { setBusy(""); }
+  };
   const saveLimit = async () => {
     setBusy("limit");
     try {
@@ -181,6 +193,9 @@ function XhsFavoritesTab({ ctx }) {
     h(Field, { label: tr("单次同步上限"), hint: tr("每次「立即同步」最多落库的篇数（1–1000）。首次全量建议分多次跑。") },
       h("input", { className: "cfg-input", type: "number", min: "1", max: "1000", value: limitDraft, onChange: (event) => setLimitDraft(event.target.value), disabled: running }),
       limitDirty ? h("button", { type: "button", className: "bn-btn", disabled: Boolean(busy) || running, onClick: saveLimit }, busy === "limit" ? tr("保存中…") : tr("保存")) : null),
+    h(Field, { label: tr("AI 回答采集"), hint: tr("同步每篇收藏时，顺带抓取评论区里这些昵称（大小写不敏感）的回答，存进文档「AI 回答」一节。多个昵称用顿号或逗号分隔；留空则不采集。") },
+      h("input", { className: "cfg-input", type: "text", value: aiDraft, placeholder: tr("如：点点ai"), onChange: (event) => setAiDraft(event.target.value), disabled: running }),
+      aiDirty ? h("button", { type: "button", className: "bn-btn", disabled: Boolean(busy) || running, onClick: saveAi }, busy === "ai" ? tr("保存中…") : tr("保存")) : null),
     h("div", { className: "cfg-actions" },
       running
         ? h("button", { type: "button", className: "bn-btn", disabled: Boolean(busy), onClick: doStop }, busy === "stop" ? tr("停止中…") : tr("停止同步（关闭采集窗口）"))
@@ -209,6 +224,7 @@ export default definePlugin({
         id: "xhs-favorites",
         label: ctx.i18n.t("小红书收藏"),
         icon: "📕",
+        slot: "bookmark", // 显式声明槽位：设置导航随用户图标包解析，缺字形走内核字形兜底
         mount,
         unmount,
       });

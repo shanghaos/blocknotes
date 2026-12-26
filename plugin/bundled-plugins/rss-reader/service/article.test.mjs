@@ -3,7 +3,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { articleMarkdown, fetchArticle, htmlToMarkdown, htmlToText } from "./article.mjs";
+import { articleMarkdown, fetchArticle, htmlToMarkdown, htmlToText, pickArticleHtml } from "./article.mjs";
 
 const ARTICLE_HTML = `<!doctype html>
 <html><head><style>body{color:red}</style><script>window.tracker=1</script></head>
@@ -57,6 +57,44 @@ test("htmlToMarkdown：<article> 缺省取 <main>，再退全文", () => {
 test("htmlToText：纯文本无标签无实体", () => {
   const text = htmlToText("<p>a &amp; b &lt;c&gt;</p><p>第二段</p>");
   assert.equal(text, "a & b <c>\n第二段");
+});
+
+// ---------- readability-lite 多候选抽取（M2） ----------
+
+const NOISY_PAGE = `<!doctype html><html><body>
+<article class="card teaser"><h2>侧栏小卡片</h2><p>推荐位摘要。推荐位摘要。推荐位摘要。</p><a href="/x">阅读更多</a></article>
+<article class="post full"><h1>正文大标题</h1><p>${"这是真正的正文段落，密度高链接少。".repeat(30)}</p><p>${"第二段继续写正文内容。".repeat(30)}</p></article>
+</body></html>`;
+
+test("readability-lite：多个 article 取正文大块，跳过侧栏小卡片", () => {
+  const markdown = htmlToMarkdown(NOISY_PAGE);
+  assert.ok(markdown.includes("正文大标题"));
+  assert.ok(markdown.includes("这是真正的正文段落"));
+  assert.ok(!markdown.includes("侧栏小卡片")); // 候选正文低于门槛，打分输给正文大块
+});
+
+test("readability-lite：无 article/main 时取 class 提示块", () => {
+  const page = `<html><body>
+  <div class="sidebar"><a href="/a">热榜链接甲</a><a href="/b">热榜链接乙</a>推荐位文字不多。</div>
+  <div class="post-content"><h1>提示块正文</h1><p>${"正文内容在提示块里。".repeat(30)}</p></div>
+  </body></html>`;
+  const markdown = htmlToMarkdown(page);
+  assert.ok(markdown.includes("提示块正文"));
+  assert.ok(!markdown.includes("热榜链接甲"));
+});
+
+test("readability-lite：嵌套同名标签按配平整块收录", () => {
+  const page = `<article><div class="wrap"><article><p>${"内层正文。".repeat(40)}</p></article></div><p>${"外层补充。".repeat(40)}</p></article>`;
+  const markdown = htmlToMarkdown(page);
+  assert.ok(markdown.includes("内层正文"));
+  assert.ok(markdown.includes("外层补充"));
+});
+
+test("readability-lite：够格候选都没有时退全文转换", () => {
+  assert.equal(pickArticleHtml("<div><p>太短的候选</p></div>"), "");
+  const markdown = htmlToMarkdown("<div><p>短碎片一</p><p>短碎片二</p></div>");
+  assert.ok(markdown.includes("短碎片一"));
+  assert.ok(markdown.includes("短碎片二"));
 });
 
 test("fetchArticle / articleMarkdown：注入假 fetch，不出网", async () => {
