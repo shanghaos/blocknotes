@@ -38,6 +38,9 @@ static ZH: AtomicBool = AtomicBool::new(true);
 /// 内核地址（"127.0.0.1:4399"）。RwLock 而非 OnceLock：监督线程重启内核拿到
 /// 新端口后要整体刷新——buddy 用 OnceLock，二次 set 静默失败（移植修正①）。
 static ADDRESS: RwLock<Option<String>> = RwLock::new(None);
+/// 开发热更新：BLOCKNOTES_SHELL_URL 覆盖主窗页面地址（指向 Vite dev server，
+/// 前端改动即时 HMR）。内核地址仍负责 API/偏好/通知，不参与页面导航。
+static DEV_SHELL_URL: RwLock<Option<String>> = RwLock::new(None);
 /// 数据目录：退出钩子的归属判定要用。
 static DATA_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 static POPUP_SEQ: AtomicU32 = AtomicU32::new(0);
@@ -48,6 +51,9 @@ static LAST_PAGE_READY: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 static MAIN_WINDOW_BUILT_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 /// 陈旧页面对账已触发的重载次数：连续 3 次后收手（内核连页面都伺服不好时别兜圈）。
 static PAGE_RELOADS: AtomicU32 = AtomicU32::new(0);
+/// 更新交接进行中（三期 §6.6）：置位后监督线程不再拉起内核——安装器正在替换文件，
+/// 旧内核再被拉起会跟安装器抢文件锁。
+static UPDATE_HANDOFF: AtomicBool = AtomicBool::new(false);
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -166,12 +172,19 @@ enum SpawnError {
 /// spawn 内核并等就绪（发现文件 pid == 子进程 pid 且 /api/health 200）。
 /// 成功时已把 SPAWNED_KERNEL_PID 记下；失败路径一律清零，退出钩子不会误杀。
 fn spawn_kernel(program: &Path, data_dir: &Path, port: &str) -> Result<(String, u32), SpawnError> {
-    let mut child = std::process::Command::new(program)
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
+    let mut command = std::process::Command::new(program);
+    command
         .arg("serve")
         .arg("--port")
         .arg(port)
         .arg("--data")
-        .arg(data_dir)
+        .arg(data_dir);
+    // 内核是控制台子系统：GUI 壳直接 spawn 会闪一个 cmd 窗口（docs §1 约定）。
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    let mut child = command
         .spawn()
         .map_err(|e| SpawnError::Io(format!("{}: {e}", program.display())))?;
     let pid = child.id();
@@ -241,8 +254,18 @@ fn data_dir(app: &tauri::AppHandle) -> PathBuf {
 
 // ---------- 窗口 ----------
 
+/// 开发态 URL 闸门：只接受本机 http，别让环境变量把窗口导航到外网/任意站点。
+fn parse_dev_shell_url(value: &str) -> Option<String> {
+    let url = value.parse::<tauri::Url>().ok()?;
+    if url.scheme() != "http" { return None; }
+    if !matches!(url.host_str(), Some("127.0.0.1" | "localhost")) { return None; }
+    Some(url.to_string())
+}
+
 fn build_main_window(app: &tauri::AppHandle, address: &str) -> Result<(), tauri::Error> {
-    let url = format!("http://{address}").parse::<tauri::Url>().expect("kernel url");
+    let url = DEV_SHELL_URL.read().unwrap().clone()
+        .unwrap_or_else(|| format!("http://{address}"));
+    let url = url.parse::<tauri::Url>().expect("shell url");
     let app_for_new_window = app.clone();
     let app_for_download = app.clone();
     WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
@@ -271,9 +294,7 @@ fn new_window_response(app: &tauri::AppHandle, url: tauri::Url) -> NewWindowResp
             open_in_browser(url.as_str());
             return NewWindowResponse::Deny;
         }
-    } else if address.is_empty()
-        || !url.as_str().starts_with(&format!("blob:http://{address}/"))
-    {
+    } else if !is_shell_blob_origin(&address, &url) {
         // 地址未知或 blob 来源非本源：一律拒绝（blob 只出现在导出预览等页内场景）
         return NewWindowResponse::Deny;
     }
@@ -292,7 +313,24 @@ fn new_window_response(app: &tauri::AppHandle, url: tauri::Url) -> NewWindowResp
 /// 同源判定：host 与端口都等于内核地址（前缀比对会把 :4399 误吞 :43990，逐字段比）。
 fn is_kernel_origin(address: &str, url: &tauri::Url) -> bool {
     let Some((host, port)) = address.split_once(':') else { return false };
-    url.host_str() == Some(host) && url.port() == port.parse::<u16>().ok()
+    if url.host_str() == Some(host) && url.port() == port.parse::<u16>().ok() {
+        return true;
+    }
+    // 热更新开发态：页面由 Vite 伺服，同源弹窗/导出预览仍留在壳内，不能误送系统浏览器。
+    let dev = DEV_SHELL_URL.read().unwrap();
+    dev.as_deref()
+        .and_then(|value| value.parse::<tauri::Url>().ok())
+        .is_some_and(|dev_url| url.origin() == dev_url.origin())
+}
+
+/// blob: URL 的源校验：内核页面与热更新 Vite 页面各自生成的 blob 都算本壳同源。
+fn is_shell_blob_origin(address: &str, url: &tauri::Url) -> bool {
+    let text = url.as_str();
+    if !address.is_empty() && text.starts_with(&format!("blob:http://{address}/")) {
+        return true;
+    }
+    DEV_SHELL_URL.read().unwrap().as_deref()
+        .is_some_and(|dev| text.starts_with(&format!("blob:{dev}")))
 }
 
 fn pick_download_name(current: Option<&str>, url_last_segment: Option<&str>) -> String {
@@ -531,6 +569,15 @@ fn spawn_background_services(app: &tauri::AppHandle) {
             notify_undelivered(&app);
         });
     }
+    // 更新交接轮询（5s，三期 §6.6）：状态中枢在内核，壳只认 installRequested。
+    // dev 热更新态整线程不启动——开发壳绝不交接安装（内核是 bin/ 里的开发产物）。
+    if DEV_SHELL_URL.read().unwrap().is_none() {
+        let app = app.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            poll_update_install(&app);
+        });
+    }
 }
 
 // ---------- 深链（P3 §6.5）：blocknotes://doc/<id>?f=<block> ----------
@@ -658,51 +705,161 @@ fn open_markdown_files(app: &tauri::AppHandle, paths: &[PathBuf]) {
 
 // ---------- 退出与监督 ----------
 
-/// 壳退出时结束本壳拉起的内核（exitStopsKernel 偏好可关）：仅当发现文件里的 pid
-/// 仍是本壳 spawn 的实例才动手——复用实例、壳死后内核易主（用户手工另起）的一律
-/// 保留。先走优雅停机端点（在途请求跑完再退）；409 = 忙（写入在途）保留并提示，
-/// 语义同 buddy；旧内核（无端点 404）或连接失败再 taskkill 兜底——SQLite 崩溃安全，
-/// 硬终止不损数据；伴生服务随内核 Job Object（KILL_ON_JOB_CLOSE）连带回收。
-fn kill_spawned_kernel(app: &tauri::AppHandle) {
+/// 壳退出时结束正在服务的内核（exitStopsKernel 偏好可关；BLOCKNOTES_SHELL_KEEP_KERNEL=1
+/// 供开发调试保留常驻内核）。目标不再限于本壳拉起的实例：收养的孤儿内核（上次退出
+/// 忙被保留、壳崩溃残留、手工 serve 后开壳）若不处置，会作为后台守护进程永远驻留，
+/// 且每次启动都被复用、每次退出都跳过。先走优雅停机端点让在途写入跑完；409 = 忙，
+/// 每 1s 重试最长 8s 等排空，超时仍忙则强制 taskkill——SQLite 崩溃安全，硬终止不损
+/// 数据；旧内核（无端点 404）或连接失败同样 taskkill 兜底（内核已死时无害）。伴生
+/// 服务随内核 Job Object（KILL_ON_JOB_CLOSE）连带回收，内核一死服务必死。
+fn stop_kernel_on_exit(app: &tauri::AppHandle) {
     if KEEP_KERNEL_ON_EXIT.load(Ordering::SeqCst) || !EXIT_STOPS_KERNEL.load(Ordering::SeqCst) {
         return;
     }
-    let pid = SPAWNED_KERNEL_PID.load(Ordering::SeqCst);
-    if pid == 0 {
-        return;
-    }
-    let Some(data_dir) = DATA_DIR.read().unwrap().clone() else { return };
-    let owned = kernel_info(&data_dir).map(|info| info.1).is_some_and(|file_pid| file_pid == pid);
-    if !owned {
-        return;
-    }
-    let address = ADDRESS.read().unwrap().clone().unwrap_or_default();
-    match http::shutdown_kernel(&format!("http://{address}")) {
-        Some(200..=299) => {
-            eprintln!("blocknotes desktop: 壳退出，内核优雅停机完成（pid {pid}）");
-            return;
-        }
-        Some(409) => {
-            // 忙则保留：内核继续作为孤儿运行，下次壳启动会复用它
-            eprintln!("blocknotes desktop: 内核忙（写入进行中），保留运行（pid {pid}）");
-            notify_busy_kept(app);
-            return;
-        }
-        // 404（旧内核无端点）或其他状态/连接失败：taskkill 兜底（内核已死时无害）
-        _ => {}
-    }
-    let killed = kill_process(pid);
-    eprintln!("blocknotes desktop: 壳退出，结束拉起的内核 pid {pid}（killed={killed}）");
+    terminate_kernel(app);
 }
 
-/// 409 保留的用户可见提示（托盘仍在，可从托盘再开窗口）。
-fn notify_busy_kept(app: &tauri::AppHandle) {
-    let (title, body) = if ZH.load(Ordering::SeqCst) {
-        ("印记", "内核仍有写入进行中，已保持运行")
+/// 停内核本体（退出钩子与更新交接共用，三期 §6.6 抽取）：更新安装不走上面的偏好
+/// 开关——装包必须停内核，被替换的旧内核没有「继续运行」的语义。
+fn terminate_kernel(app: &tauri::AppHandle) {
+    let Some(address) = ADDRESS.read().unwrap().clone() else { return };
+    let spawned = SPAWNED_KERNEL_PID.load(Ordering::SeqCst);
+    // 收养实例（spawned==0）用「发现文件 pid + 健康可达」双证认定：文件会残留死
+    // 内核的旧 pid，内核已死时单凭文件会误杀 pid 复用后的无辜进程；本壳 spawn 的
+    // 记录在 spawn_kernel 里验证过文件 pid == 子进程 pid，可直接用。
+    let adopted = if kernel_healthy(&address) {
+        DATA_DIR.read().unwrap().as_deref().and_then(kernel_info).map(|(_, pid)| pid)
     } else {
-        ("BlockNotes", "Kernel is busy and keeps running")
+        None
+    };
+    let Some(pid) = adopted.or_else(|| (spawned != 0).then_some(spawned)) else { return };
+
+    if drain_and_wait_kernel(&address, &mut || notify_forced_stop(app), STOP_BUDGETS) {
+        eprintln!("blocknotes desktop: 壳退出，内核优雅停机完成（pid {pid}）");
+        return;
+    }
+    let killed = kill_process(pid);
+    eprintln!("blocknotes desktop: 壳退出，结束内核 pid {pid}（killed={killed}）");
+}
+
+/// 停机等待预算（生产值）：409 忙态最长等 8s（每 1s 重试一次），优雅停机后再等 5s 消亡。
+struct StopBudgets {
+    busy_wait: std::time::Duration,
+    busy_tick: std::time::Duration,
+    exit_wait: std::time::Duration,
+}
+const STOP_BUDGETS: StopBudgets = StopBudgets {
+    busy_wait: std::time::Duration::from_secs(8),
+    busy_tick: std::time::Duration::from_secs(1),
+    exit_wait: std::time::Duration::from_secs(5),
+};
+
+/// 停机序列核心（壳钩子与单测共用）：反复请求优雅停机直至内核消亡或预算耗尽。
+/// 返回 true = 优雅停机完成（内核已失联）；false = 转硬杀（409 忙超时 / 200 后
+/// exit_wait 内未退 / 404 或连接失败）。on_forced 只在「忙超时强制结束」一路回调
+/// （真实钩子里发 toast——进程退出后通知仍可见；测试里记账）。
+fn drain_and_wait_kernel(address: &str, on_forced: &mut dyn FnMut(), budgets: StopBudgets) -> bool {
+    let wait_deadline = std::time::Instant::now() + budgets.busy_wait;
+    loop {
+        match http::shutdown_kernel(&format!("http://{address}")) {
+            Some(200..=299) => {
+                // 内核自行排完在途请求后退出：轮询等消亡（Job Object 在进程死亡
+                // 瞬间收割伴生服务），超时未死视为排空卡住，转硬杀
+                let exit_deadline = std::time::Instant::now() + budgets.exit_wait;
+                while kernel_healthy(address) && std::time::Instant::now() < exit_deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                return !kernel_healthy(address);
+            }
+            Some(409) => {
+                if std::time::Instant::now() >= wait_deadline {
+                    on_forced();
+                    return false;
+                }
+                std::thread::sleep(budgets.busy_tick);
+            }
+            // 404（旧内核无端点）/其他状态/连接失败：转硬杀（内核已死时无害）
+            _ => return false,
+        }
+    }
+}
+
+/// 忙超时强制结束前的用户可见提示：写入没等完就硬杀，知情权要有。
+fn notify_forced_stop(app: &tauri::AppHandle) {
+    let (title, body) = if ZH.load(Ordering::SeqCst) {
+        ("印记", "内核仍有写入进行中，已强制结束")
+    } else {
+        ("BlockNotes", "Kernel was busy and has been stopped")
     };
     show_toast(app, title, body);
+}
+
+// ---------- 更新交接（三期 §6.6，docs/2026-12-13-blocknotes-desktop-shell.zh-CN.md） ----------
+// 状态中枢在内核（desktop_update.rs）：壳 5s 轮询 GET /api/desktop/update，只认
+// installRequested 请求（前端「重启并安装」按钮在 isTauriShell 下才会点亮）。交接 =
+// 无条件停内核 → 延迟 2s 拉起安装器 → 退出壳。dev 壳（BLOCKNOTES_SHELL_URL）整线程
+// 不启动，绝不交接安装。
+
+/// 从更新状态 JSON 判定是否该执行安装交接（纯函数，单测覆盖）：ready + installRequested
+/// + 安装器路径非空。文件存在性由调用方核（IO 不进纯函数）。
+fn update_install_target(status: &serde_json::Value) -> Option<String> {
+    if status.get("phase").and_then(serde_json::Value::as_str) != Some("ready") {
+        return None;
+    }
+    if !status.get("installRequested").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        return None;
+    }
+    status.get("installerPath").and_then(serde_json::Value::as_str).map(str::trim).filter(|path| !path.is_empty()).map(str::to_string)
+}
+
+fn poll_update_install(app: &tauri::AppHandle) {
+    let Some(address) = address_string() else { return };
+    let Some(status) = http::get_json(&format!("http://{address}"), "/api/desktop/update")
+        .and_then(|value| value.get("update").cloned())
+    else {
+        return;
+    };
+    let Some(installer) = update_install_target(&status) else { return };
+    if !Path::new(&installer).is_file() {
+        eprintln!("blocknotes desktop: 更新交接跳过：安装包不在了（{installer}）");
+        return;
+    }
+    install_update_and_exit(app, &installer);
+}
+
+/// 安装交接：置位 UPDATE_HANDOFF（先于停内核，防监督线程复活旧内核）→ 无条件停
+/// 内核（装包必须停内核，不走 exitStopsKernel 偏好）→ 延迟拉起安装器 → 退出壳。
+/// 延迟 2s 让本壳进程先死，NSIS 不撞壳 exe 文件锁；cmd wrapper 藏窗（CREATE_NO_WINDOW），
+/// 安装器本体显示 UI。
+fn install_update_and_exit(app: &tauri::AppHandle, installer: &str) {
+    eprintln!("blocknotes desktop: 更新交接：停内核 → 安装器 {installer}");
+    UPDATE_HANDOFF.store(true, Ordering::SeqCst);
+    terminate_kernel(app);
+    if let Err(e) = spawn_delayed_installer(installer) {
+        // 拉起失败也要退：内核已停、监督已哑，留着只会是个没内核的空壳
+        eprintln!("blocknotes desktop: 安装器拉起失败（{e}），仍退出壳");
+    }
+    app.exit(0);
+}
+
+#[cfg(windows)]
+fn spawn_delayed_installer(installer: &str) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("cmd")
+        .args(["/C", "timeout", "/t", "2", "/nobreak", ">nul", "&&", installer])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+}
+
+#[cfg(not(windows))]
+fn spawn_delayed_installer(installer: &str) -> std::io::Result<()> {
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg("sleep 2; exec \"$0\"")
+        .arg(installer)
+        .spawn()
+        .map(|_| ())
 }
 
 #[cfg(windows)]
@@ -733,6 +890,10 @@ fn supervise(app: tauri::AppHandle, data_dir: PathBuf) {
     let mut attempt = 0u32;
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3));
+        // 更新交接进行中：安装器正在替换安装目录，旧内核绝不复活（壳马上就退出）
+        if UPDATE_HANDOFF.load(Ordering::SeqCst) {
+            return;
+        }
         let Some(address) = address_string() else { continue };
         if kernel_healthy(&address) {
             dead_streak = 0;
@@ -756,15 +917,20 @@ fn supervise(app: tauri::AppHandle, data_dir: PathBuf) {
                 SPAWNED_KERNEL_PID.store(spawned, Ordering::SeqCst);
                 if new_address != address {
                     set_address(&new_address);
-                    let url = format!("http://{new_address}");
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.eval(&format!("location.replace('{url}')"));
-                        // 页面跳转到新地址后要重新加载、重新发心跳，宽限基准也顺延
-                        *LAST_PAGE_READY.lock().unwrap() = Some(std::time::Instant::now());
-                    } else if let Err(e) = build_main_window(&app, &new_address) {
-                        eprintln!("blocknotes desktop: 主窗口重建失败：{e}");
+                    if DEV_SHELL_URL.read().unwrap().is_some() {
+                        // 热更新态页面归 Vite：内核换址只换 API 基址，别把窗口拽离 HMR 页面。
+                        eprintln!("blocknotes desktop: 开发热更新态，内核换址 {new_address}，页面保持 Vite URL");
                     } else {
-                        *MAIN_WINDOW_BUILT_AT.lock().unwrap() = Some(std::time::Instant::now());
+                        let url = format!("http://{new_address}");
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.eval(&format!("location.replace('{url}')"));
+                            // 页面跳转到新地址后要重新加载、重新发心跳，宽限基准也顺延
+                            *LAST_PAGE_READY.lock().unwrap() = Some(std::time::Instant::now());
+                        } else if let Err(e) = build_main_window(&app, &new_address) {
+                            eprintln!("blocknotes desktop: 主窗口重建失败：{e}");
+                        } else {
+                            *MAIN_WINDOW_BUILT_AT.lock().unwrap() = Some(std::time::Instant::now());
+                        }
                     }
                 }
             }
@@ -848,6 +1014,12 @@ fn main() {
                 std::env::var("BLOCKNOTES_SHELL_LANG").map(|v| v != "en").unwrap_or(true),
                 Ordering::SeqCst,
             );
+            if let Ok(value) = std::env::var("BLOCKNOTES_SHELL_URL") {
+                match parse_dev_shell_url(&value) {
+                    Some(url) => *DEV_SHELL_URL.write().unwrap() = Some(url),
+                    None => eprintln!("blocknotes desktop: 忽略非法的 BLOCKNOTES_SHELL_URL（仅允许本机 http）"),
+                }
+            }
             #[cfg(windows)]
             register_toast_identity(); // toast 身份注册（幂等）：横幅来源显示「印记」而非 PowerShell
             let dir = data_dir(&handle);
@@ -901,7 +1073,7 @@ fn main() {
         .run(|app, event| {
             // 所有退出路径的统一钩子：托盘退出、致命错误、任务栏关闭汇聚到 ExitRequested
             if let tauri::RunEvent::ExitRequested { .. } = event {
-                kill_spawned_kernel(app);
+                stop_kernel_on_exit(app);
             }
         });
 }
@@ -1061,6 +1233,15 @@ mod tests {
     }
 
     #[test]
+    fn dev_shell_url_only_allows_local_http() {
+        assert!(parse_dev_shell_url("http://127.0.0.1:5183/").is_some());
+        assert!(parse_dev_shell_url("http://localhost:5183/").is_some());
+        assert!(parse_dev_shell_url("https://127.0.0.1:5183/").is_none());
+        assert!(parse_dev_shell_url("http://example.com:5183/").is_none());
+        assert!(parse_dev_shell_url("not-a-url").is_none());
+    }
+
+    #[test]
     fn kernel_origin_matches_host_and_port_exactly() {
         let url: tauri::Url = "http://127.0.0.1:4399/d/abc".parse().unwrap();
         assert!(is_kernel_origin("127.0.0.1:4399", &url));
@@ -1078,5 +1259,172 @@ mod tests {
         assert_eq!(pick_download_name(Some("download"), Some("notes-export.md")), "notes-export.md");
         assert_eq!(pick_download_name(None, None), "export.md");
         assert_eq!(pick_download_name(Some(""), Some("a.txt")), "a.txt");
+    }
+
+    // ---- 退出停机序列（mock 生命周期内核） ----
+
+    /// 生命周期 mock：/api/shutdown 按脚本逐个应答（脚本用尽后一律 409，覆盖「一直
+    /// 忙」场景）；/api/health 在 alive_hits 次内应 200，之后不回包直接断连——request
+    /// 读到空流解析失败，与连接拒绝同判失联（真实内核消亡的最小模拟）。
+    /// 返回 (地址, shutdown 收到的请求数)。
+    fn mock_lifecycle_kernel(
+        shutdown_script: Vec<u16>,
+        alive_hits: u32,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read as _, Write as _};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering as AtomicOrdering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let script = Arc::new(Mutex::new(shutdown_script));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let health = Arc::new(AtomicU32::new(alive_hits));
+        let (script2, hits2, health2) = (Arc::clone(&script), Arc::clone(&hits), Arc::clone(&health));
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                // 客户端发完请求头就等响应，read_to_end 会互相等死——读到 \r\n\r\n 即止
+                let mut buf: Vec<u8> = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).to_string();
+                let respond = |stream: &mut std::net::TcpStream, status: u16| {
+                    let resp = format!(
+                        "HTTP/1.1 {status} MOCK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                };
+                if req.starts_with("POST /api/shutdown") {
+                    hits2.fetch_add(1, AtomicOrdering::SeqCst);
+                    let status = {
+                        let mut script = script2.lock().unwrap();
+                        if script.is_empty() { 409 } else { script.remove(0) }
+                    };
+                    respond(&mut stream, status);
+                } else if req.starts_with("GET /api/health") {
+                    let left = health2.load(AtomicOrdering::SeqCst);
+                    if left == 0 {
+                        return; // 不回包即断连 = 内核消亡（accept 循环随之结束）
+                    }
+                    health2.store(left - 1, AtomicOrdering::SeqCst);
+                    respond(&mut stream, 200);
+                }
+            }
+        });
+        (addr, hits)
+    }
+
+    /// 测试用小预算：只验分流逻辑，不等真实时长
+    fn tiny_budgets() -> StopBudgets {
+        StopBudgets {
+            busy_wait: std::time::Duration::from_millis(300),
+            busy_tick: std::time::Duration::from_millis(50),
+            exit_wait: std::time::Duration::from_millis(500),
+        }
+    }
+
+    #[test]
+    fn shutdown_drain_graceful_when_kernel_exits() {
+        let (addr, hits) = mock_lifecycle_kernel(vec![200], 1);
+        let mut forced = 0usize;
+        assert!(
+            drain_and_wait_kernel(&addr, &mut || forced += 1, tiny_budgets()),
+            "200 后内核失联 → 优雅停机完成"
+        );
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(forced, 0, "优雅路径不发强制通知");
+    }
+
+    #[test]
+    fn shutdown_drain_retries_409_until_drained() {
+        let (addr, hits) = mock_lifecycle_kernel(vec![409, 409, 200], 1);
+        let mut forced = 0usize;
+        assert!(
+            drain_and_wait_kernel(&addr, &mut || forced += 1, tiny_budgets()),
+            "忙态重试，写入排空后优雅停机完成"
+        );
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3, "409×2 + 排空后的 200×1");
+        assert_eq!(forced, 0, "排空成功不发强制通知");
+    }
+
+    #[test]
+    fn shutdown_drain_forces_when_busy_past_budget() {
+        let (addr, hits) = mock_lifecycle_kernel(vec![409], 1);
+        let mut forced = 0usize;
+        assert!(
+            !drain_and_wait_kernel(&addr, &mut || forced += 1, tiny_budgets()),
+            "忙到预算耗尽 → 转硬杀"
+        );
+        assert_eq!(forced, 1, "强制结束前先回调通知（toast）");
+        assert!(
+            hits.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+            "预算内按 busy_tick 多次重试"
+        );
+    }
+
+    #[test]
+    fn shutdown_drain_forces_when_graceful_exit_hangs() {
+        let (addr, _) = mock_lifecycle_kernel(vec![200], 999);
+        let mut forced = 0usize;
+        assert!(
+            !drain_and_wait_kernel(&addr, &mut || forced += 1, tiny_budgets()),
+            "200 后内核迟迟不退（排空卡住）→ 转硬杀"
+        );
+        assert_eq!(forced, 0, "排空卡住不是忙态，不发强制通知");
+    }
+
+    #[test]
+    fn shutdown_drain_falls_back_on_old_kernel_and_dead_connection() {
+        // 旧内核：无停机端点（404）→ 立即转硬杀，不重试也不发强制通知
+        let (addr, hits) = mock_lifecycle_kernel(vec![404], 1);
+        let mut forced = 0usize;
+        assert!(!drain_and_wait_kernel(&addr, &mut || forced += 1, tiny_budgets()));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(forced, 0);
+        // 连接失败（内核多半已死）：None → 立即转硬杀
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead = listener.local_addr().unwrap().to_string();
+        drop(listener);
+        let mut forced = 0usize;
+        assert!(!drain_and_wait_kernel(&dead, &mut || forced += 1, tiny_budgets()));
+        assert_eq!(forced, 0);
+    }
+
+    // ---- 更新交接决策（三期 §6.6，纯函数） ----
+
+    fn update_status(phase: &str, install_requested: bool, installer: &str) -> serde_json::Value {
+        serde_json::json!({
+            "phase": phase,
+            "installRequested": install_requested,
+            "installerPath": installer,
+        })
+    }
+
+    #[test]
+    fn update_install_target_needs_ready_requested_and_path() {
+        // 三条件齐备才交接
+        assert_eq!(
+            update_install_target(&update_status("ready", true, "C:\\inst\\setup.exe")).as_deref(),
+            Some("C:\\inst\\setup.exe")
+        );
+        // 未请求 / 未就绪 / 路径缺失或空白 → 不交接
+        assert_eq!(update_install_target(&update_status("ready", false, "C:\\inst\\setup.exe")), None);
+        assert_eq!(update_install_target(&update_status("downloading", true, "C:\\inst\\setup.exe")), None);
+        assert_eq!(update_install_target(&update_status("failed", true, "C:\\inst\\setup.exe")), None);
+        assert_eq!(update_install_target(&update_status("ready", true, "")), None);
+        assert_eq!(update_install_target(&update_status("ready", true, "  ")), None);
+        // 字段缺失（旧内核无端点形状）一律不交接
+        assert_eq!(update_install_target(&serde_json::json!({})), None);
+        assert_eq!(update_install_target(&serde_json::json!({ "phase": "ready", "installRequested": true })), None);
     }
 }

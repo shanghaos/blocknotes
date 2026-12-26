@@ -66,12 +66,16 @@ scripts/start-desktop.sh      开发启动脚本
 ## 4. 开发与构建
 
 ```bash
-bash scripts/start-desktop.sh        # 开发：复用 .dev-data 里驻留的 dev:all 内核（24391），不另拉进程
-BLOCKNOTES_SHELL_PORT=4399 bash scripts/start-desktop.sh   # 内核没在跑时壳自己拉起
+node scripts/start-desktop.mjs       # 热更新开发：dev:all（内核+Vite HMR）+ 壳窗口指向 Vite（前端改动即时生效）
+scripts/start-desktop.bat            # Windows 双击入口，等价上一条
+bash scripts/start-desktop.sh        # 同上（Bash 入口，转发到 start-desktop.mjs）
+node scripts/start-desktop.mjs --built  # 旧行为：壳加载 web/ 构建产物，不启 dev:all
+cd web-src && pnpm dev:desktop       # npm 脚本入口
 cd desktop && cargo tauri build      # NSIS 安装包 → desktop/target/release/bundle/nsis/
 ```
 
-- 壳窗口加载的是**内核伺服的 `web/` 构建产物**（与 buddy 一致，壳内无 vite HMR）；改前端后 `pnpm build` 再重开窗口即可。
+- 热更新路径：`BLOCKNOTES_SHELL_URL`（仅允许本机 http，见 `desktop/src/main.rs::parse_dev_shell_url`）覆盖主窗地址，指向 Vite dev server；内核地址仍走 API/偏好/通知，监督线程换址不再把窗口拽离 HMR 页面；同源弹窗与 blob 预览同步放行 Vite 源。
+- 旧路径（生产/验收）：壳窗口加载**内核伺服的 `web/` 构建产物**（与 buddy 一致，壳内无 vite HMR）；改前端后 `pnpm build` 再重开窗口。
 - 本机前置已备：cargo-tauri CLI 2.11.4、NSIS/WiX 在 `%LOCALAPPDATA%\tauri` 缓存、WebView2 Runtime 158、VS18 + MSVC 14.50。
 - dev 与 release 的内核二进制都走 `bin/blocknotes.exe`（壳按 `BLOCKNOTES_KERNEL_PATH` / exe 旁 / `../../../bin` 三级找）。
 
@@ -130,6 +134,15 @@ P3: 深链、开机自启（自启依赖 P1）
 
 - **自动更新**：发布通道（LAN Gitea `192.168.3.66:3000` / GitHub Pages）、更新清单 + SHA-256 校验、最低版本门禁页、安装器交接（壳退出前 spawn 安装包）。buddy 仅 updates.rs 就 37.5KB；当前无发布节奏，做了没东西可发。
 - **macOS/Linux**：壳代码已留 cfg 分支（`kill -TERM`、`open`/`xdg-open`），但内核 bin 只有 Windows（`plugin.json` 写死 `bin/blocknotes.exe`）——跨平台是内核构建的前置，不是壳的事。
+
+**自动更新落地记录（2026-12-23）**：按 §2 架构分工实施——网络归内核（壳刻意无 TLS 栈），进程交接归壳，状态中枢在内核（壳与前端轮询同一份状态）：
+
+- 内核 `rust/src/desktop_update.rs`：清单 `latest.json`（`version/url/sha256/size/notes/minVersion`，version 进安装包文件名故字符集收紧到点分数字）；同名 `.sig` 为 ed25519 分离签名（复用集市 `SIGNING_PUBKEY`，base64 一行同 `index.json.sig` 口径）——缺失放行记 `signed=unsigned`（bootstrap 期），验而不过一律拒收；端点 `GET /api/desktop/update` + `POST …/update/check|download|install`（写头门禁同 `/api/desktop/*`；check 恒 200 由 `phase=failed` 承载错误，状态冲突走 `UPDATE_BUSY`→409）；下载复用 `fetch_package`（流式 + SHA-256 校验，不符删残留报 `BAZAAR_HASH`），完成入队 `update.ready` 通知（壳 4s 轮询弹 toast，壳零改动）；持久化 `<data>/desktop-update.json`（重启后安装包文件在即 ready 直回；`installRequested` 仅内存态——壳不在线时无人能点安装，重启即清防误装）；自动检查 ticker（照 reminders 模式）30s 首查 + 每 6h，偏好键 `autoUpdateCheck`（缺省开）；`minVersion` 低于当前透 `required=true`。
+- 壳 `desktop/src/main.rs`：5s 轮询同一状态、只认 `installRequested`（`update_install_target` 纯函数三条件：ready + requested + 路径非空）→ `UPDATE_HANDOFF` 置位（监督线程见位即收手，防安装期间复活旧内核）→ 无条件停内核（`terminate_kernel` 从退出钩子抽出共用，装包不走 `exitStopsKernel` 偏好）→ cmd wrapper 延迟 2s 拉起安装器（本壳进程先死，NSIS 不撞壳 exe 文件锁）→ 退出壳；dev 壳（`BLOCKNOTES_SHELL_URL`）整线程不启动，绝不交接安装。
+- 前端：设置「关于」页「软件更新」面板（检查/下载/重启安装三态按钮，checking/downloading 期间 2s 轮询；浏览器直开时安装钮置灰）+「桌面」页自动检查开关；`i18n.js` 补 en 词条。
+- 发布：`scripts/make-update-manifest.mjs`（sha256/size/版本推断 + 可选 ed25519 签名自验，私钥 `--private-key-hex` 或 env `BLOCKNOTES_UPDATE_SIGNING_KEY`）；默认清单源 = LAN Gitea raw `desktop-release/latest.json`，env `BLOCKNOTES_UPDATE_MANIFEST_URL` 覆盖，渠道无关。
+- 验证：`desktop_update` 5 组单测（清单解析/evaluate 三态/下载守卫/持久化恢复/通知去重）+ 壳交接决策单测 + `smoke/smoke_desktop_update.mjs`（签名 verified/tampered/unsigned 三态、409 互斥、篡改 sha256 → failed 且半截文件不残留、重启恢复、uptodate 不可下载）。
+- 遗留：全局阻断式最低版本门禁页（`required` 标志已透出）、自动下载与断点续传、macOS/Linux。
 
 ## 7. 落地记录（2026-12-13）
 
@@ -218,3 +231,19 @@ P3: 深链、开机自启（自启依赖 P1）
 ### 8.9 后续修复：通知横幅来源显示「Windows PowerShell」（用户实测报障，2026-12-14）
 
 WinRT toast 必须挂在系统注册过的 AppUserModelID（AUMID）下才显示正确来源名。两层叠加导致来源成了 PowerShell：① 通知插件（`tauri-plugin-notification` 2.8.1 `desktop.rs`）**只在 exe 不位于 `target\debug|release` 时**才设 app_id（拿目录当「已安装」的启发式）——开发态壳回落 PowerShell AppID；② 即便设了 AUMID，系统里没人注册它，横幅来源依旧不可信。修法：壳 setup 里做**纯注册表 toast 身份注册**（`HKCU\Software\Classes\AppUserModelId\app.blocknotes.desktop` 挂 DisplayName「印记」，Win10 1903+ 支持，幂等写）；Windows 下绕开插件、直接 `tauri_winrt_notification::Toast::new(<AUMID>)` 发布（0.8.1 API 是 `.title/.text1/.show`）；`notify_undelivered`/`notify_busy_kept` 统一走 `show_toast()`。验证：注册表键实况（DisplayName=印记）→ test 端点入队 → 壳 4s 轮询弹出 → 右下角截图横幅来源为「印记」。**注册是全局按 AUMID 生效的**——安装位旧壳（插件路径设同一 identifier）不发新代码横幅也立即正确；release 产物随后补编。
+
+### 8.10 退出语义变更：结束正在服务的内核，含收养的孤儿（用户需求，2026-12-15）
+
+用户需求「退出桌面端时同时结束后台守护进程」。旧退出钩子（`kill_spawned_kernel`）有两道闸门导致守护进程残留：① **只对本壳拉起的内核负责**（`SPAWNED_KERNEL_PID==0` 直接跳过）——内核一旦被保留过一次（409）或壳崩溃过，残留内核被下次启动收养，之后每次退出都跳过，复合成永久守护进程；② **409 忙时故意保留**（「语义同 buddy」）。伴生服务（agent-serve、feishu-collector 等）随内核进程消亡经 Job Object（`KILL_ON_JOB_CLOSE`）连带收割——内核一死服务必死，所以只需保证「退出 ⇒ 内核必死」。
+
+**新语义**（`stop_kernel_on_exit` 取代 `kill_spawned_kernel`，**本节取代 §0 决策 4 的「只结束自己拉起的内核」与 §6.3/§8 的「409 保留」裁决**）：
+
+1. **目标 = 正在服务的内核**：收养实例（`spawned==0`）用「发现文件 pid + 健康可达」双证认定——文件会残留死内核的旧 pid，内核已死时单凭文件会误杀 pid 复用后的无辜进程；本壳 spawn 的记录在 `spawn_kernel` 里验证过文件 pid == 子进程 pid，可直接用。
+2. **停机序列有界排空**（`drain_and_wait_kernel`，预算参数化、toast 以闭包注入供单测）：`POST /api/shutdown` 200 → 轮询等内核消亡最长 5s（Job Object 在进程死亡瞬间收割伴生服务）；**409 → 每 1s 重试最长 8s 等写入排空**，排空后走优雅路径，超时仍忙 → toast「仍有写入进行中，已强制结束」（`notify_busy_kept` 改名 `notify_forced_stop`，进程退出前先发）→ taskkill（SQLite 崩溃安全，硬终止不损数据）；404/连接失败 → taskkill 兜底（不变）。
+3. **两道人工闸门保留**：env `BLOCKNOTES_SHELL_KEEP_KERNEL=1`、偏好 `exitStopsKernel=false`（缺省开）。`scripts/start-desktop.sh` 导出 KEEP=1——驻留 dev:all 的内核与手工 serve 是用户常驻进程，dev 壳退出只关壳不杀内核（正式壳则会连收养的一起停）。
+
+壳单测 15→17（`mock_lifecycle_kernel`：shutdown 应答脚本 + health 计次后断连，覆盖优雅/409 排空/忙超时强制/200 后挂死/404 与断连五路分流）。
+
+**验证**（本机，隔离数据目录）：A 常规退出（壳拉起内核于随机端口回落）→ 内核+agent-serve+feishu-collector 全消失，他目录孤儿内核不受影响；B 造孤儿（taskkill 壳模拟崩溃 → 内核残留 → 重启壳收养 → `--quit`）→ 收养内核被结束（旧代码会永久残留，即用户遇的现象）；C/D 两道闸门各验一轮 → 内核保留。`cargo test` 17/17 零告警；`smoke_desktop.mjs` 24 项回归全绿（停机端点语义未动）。
+
+**已知边界**：① 忙超时（>8s）硬杀会截断在途写——SQLite 崩溃安全是既有兜底；② 退出钩子在 `RunEvent::ExitRequested` 同步执行，最坏阻塞 ~13s（8s 忙等 + 5s 消亡等）才落 taskkill；③ 忙路径端到端未造真实忙态（409 分流由单测背书）；④ `--quit` 无实例时仍会自己成为新主实例（§8.4 既有语义，未动）。

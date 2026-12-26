@@ -104,8 +104,8 @@ pub fn post_json(base: &str, path: &str, body: &serde_json::Value) -> Option<ser
 }
 
 /// 优雅停机（二期 /api/shutdown）：返回内核应答的状态码；None = 连接都没建立
-/// （内核多半已死）。200 = 已触发优雅退出；409 = 忙（写入在途）保留；其他 =
-/// 旧内核（无端点）走 taskkill 兜底。
+/// （内核多半已死）。200 = 已触发优雅退出；409 = 忙（写入在途），调用方按 1s
+/// 节奏重试等排空；其他 = 旧内核（无端点）走 taskkill 兜底。
 pub fn shutdown_kernel(base: &str) -> Option<u16> {
     request(
         "POST",
