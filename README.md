@@ -32,7 +32,7 @@ Rust HTTP 服务（单文件二进制 `bin/blocknotes.exe`，无运行时依赖�
 - **同文档双窗对照**：顶栏拆分按钮把工作区切成左右两栏，并排显示**同一篇笔记**——一栏编辑、另一栏只读镜像，共用同一份块模型与保存队列（改一处另一处同步、只存一次）；点击任一栏即可切换编辑焦点（可编辑/只读互换），块引用、选区与撤销历史连续；分隔条可拖动/方向键微调（25–75%），支持滚动联动开关；切到 Markdown 模式时镜像栏自动隐藏（该模式自带源码对照），窄屏退化为单栏；开关与比例按空间持久化。
 - **知识网络**：块引用悬停预览卡（跳转/转嵌入）、引用计数角标、反向链接面板（含嵌入途径）、嵌入块（`block:<id>` 单块实时渲染，同文档可编辑；查询语法 `tag:标签` / `bookmark:书签` / `type:块类型` / `todo:open|done`）、块属性 IAL（书签/命名/备注/custom-*）、标签与书签索引面板。
 - **周边**：大纲面板、全库全文检索（Ctrl+K，标题加权 + 片段高亮，空查询回退最近文档）、文档历史快照（自动 10 分钟一档 + 手动 + 回滚前备份，每文档保留 30 份）、**空间级数据快照**（内容寻址去重、完整校验、备注/标签、搜索、版本对比、恢复前自动备份与删除）、Markdown / Kramdown 导入导出（`{: id="..."}` IAL 保留）、亮色（整页藕粉→天青渐变）/ 墨夜两套主题、预设/自定义主题色、人机协作上下文桥（UI 上报当前文档/聚焦块/选区，Agent 经工具读取对齐意图）。
-- **手机适配**（≤640px 单纸视图）：笔记本/笔记列收进左侧抽屉（dock 书脊按钮开合、蒙层或 Esc 关闭、打开文档自动合上）；大纲/反链/历史转为底部整宽面板（从纸缘掀起，含把手条）；顶栏两行——上行笔记本名 + 搜索/新建/更多菜单（白板/导入/保存/宽度/设置/主题收拢于此），下行页签横滚；触屏（pointer: coarse）下悬停专属控件常显、块标 gutter 改为聚焦块右上角浮出胶囊（拖拽柄隐藏）；搜索/弹窗/设置窄屏贴边可滚、设置全屏化且导航横排；输入 16px 防 iOS 聚焦缩放；viewport-fit/safe-area 与 100dvh 适配。宽屏（>640px）布局不受影响（`.left-drawer` 为 display:contents 透传）。
+- **手机适配**（专用手机壳，`web-src/src/mobile/`）：视口 ≤767px，或触屏且矮窗（横屏手机）时走手机壳，平板与宽屏仍是桌面布局；`?view=mobile|desktop` 可强制切换（记在 sessionStorage，≤640px 的窗口忽略 `desktop`）。手机上一屏一纸、只留单行顶栏（返回 / 标题 / 搜索 / 「批」印助手入口 / 更多）；返回键让文档页右滑，露出**导航页**——当前笔记本的笔记是双列纸卡（图标 + 标题 + 更新时间，置顶压一道朱线；上方一排「打开的」文档），再返回是笔记本——带书脊的册页卡（当前笔记本压一枚「印记」角印），其下是标签与书签；点文件夹卡（或卡角的子级签）钻进去，返回键逐级退出；页头右侧是排序与「＋」（新建文档 / 白板 / 多维表格 / 文件夹 / 每日笔记的底部面板），底部一横条书脊放插件入口。桌面顶栏、页签条与面包屑行的动作收进「更多」底部面板（文档面板 / 视图 / 新建 / 位置 / 页签 / 通用）；大纲、反链、历史是整宽底部面板（顶栏标题位换成页签），助手等面板槽位是顶栏之下的整高一页。底部面板（大纲 / 反链 / 历史）、助手页、搜索与锚点菜单（块菜单、笔记行菜单、排序等）打开期间，系统返回 / 边缘返回先关浮层再动路由；浮层开着时直接导航了（如点反链条目），留在历史中段的哨兵会在下次返回时被静默跳过，不留「按了没反应」的条目；触屏下悬停专属控件常显，块标是聚焦块右上角的胶囊（软键盘弹出时收成一颗 ⋯），拖拽柄隐藏；搜索铺满整屏并带「取消」，设置全屏化且导航横排；输入 16px 防 iOS 聚焦缩放，`interactive-widget` / safe-area / `100dvh` / 可视视口适配软键盘。桌面布局不受影响（手机壳的样式全部限定在 `:root[data-shell="mobile"]` 下）。冒烟：`node smoke/smoke_mobile_ui.mjs`。
 - **设置**：顶栏 ⚙ 打开思源风设置对话框（左导航 + 右配置面板）：外观（界面语言
   简体中文 / English、主题模式、主题色、页签顶线开关、界面字体与字号、界面图标库、图标包启停）、
   空间（切换 / 新建 / 重命名 / 打开所在位置 / 数据迁移 / 删除）、数据快照（创建 /
@@ -168,7 +168,7 @@ cp -r <思源插件目录> <dataDir>/siyuan-plugins/siyuan-notehelper
 
 ### 管理思源插件
 
-在 **⚙ 设置 → 插件管理** 中可以查看当前空间已安装的思源插件、版本与加载状态，
+顶栏 🧩 按钮直达「插件管理」页（也可从 **⚙ 设置 → 插件管理** 进入）：在这里可以查看当前空间已安装的思源插件、版本与加载状态，
 直接启停插件或进入插件配置页。只有 `icon.json` / `icon.js` 的纯图标包（如
 `Lucide-icon`）也会显示在这里，启停同步控制外观页中的文档图标包。启停会写入
 当前空间的 `settings.json` 并立即重载；切换笔记空间时也会按目标空间的插件清单重新加载。
@@ -282,6 +282,16 @@ ES module 入口 + `definePlugin`；八张贡献点注册表、docKinds、信封
   （8k token 内）；MCP 工具 `notes_extension_catalog`（可选 section）。防漂移：
   目录直读内核常量 + 宿主探针 `window.__pluginHost.contextShape()`，运行时
   对照冒烟（`smoke_extension_catalog`）守两边同步。
+- **Agent 技能**（2026-12-19）：随内核分发的技能是标准 `SKILL.md`，单一出处
+  `.agents/skills/<id>/SKILL.md`——ZCode 等按 `.agents/skills` 约定自动发现，内核在
+  编译期 `include_str!` 嵌入同一份文件，经 `notes_extension_catalog`（`section: "skills"`
+  列清单，带 `id` 取正文）下发给内置助手，稳定头教触发。目录与渲染稿只列 id 与描述，
+  正文按需加载。首个技能 `publish-plugin`（发布/上架/仓库直装/本机联调/从内置迁出），
+  配套零依赖打包脚本 `scripts/package-plugin.mjs`（按集市远端约束预检、确定性压
+  `package.zip`、出 sha256 与目录条目）。新增技能：建目录 + `extcatalog::SKILLS` 登记
+  + 抬 `CATALOG_VERSION` + 补 `smoke_extension_catalog` 断言；改了 SKILL.md 要重编内核，
+  否则冒烟的「嵌入正文与磁盘同一份」断言会红。内置助手没有 shell，压包/推送/开 PR 仍由
+  用户或有 shell 的 agent 执行。
 - **插件工坊**（§3.11）：对话造插件——Agent 经 MCP `notes_plugin_draft_write`
   写草稿（`<空间>/.plugin-studio/drafts/`，路径/扩展名/体积护栏）、聊天面板出
   预览审批卡（`ui.request kind=plugin.preview`）挂载草稿（`/plugins-dev/` 只读
@@ -300,6 +310,17 @@ ES module 入口 + `definePlugin`；八张贡献点注册表、docKinds、信封
   加密文档如实标注（锁定不出链、内部块引用进 unresolved）、`vault:changed` 即时重拉、
   减少动画分块收敛。停用即回滚，内核不留状态。设计：`docs/2026-12-12-blocknotes-knowledge-graph-plugin.zh-CN.md`；
   冒烟：`node smoke/smoke_graph.mjs`。二期再做右栏局部面板、`notes_graph` MCP 工具与上下文贡献。
+- **待办清单**（内置默认安装，`plugin/bundled-plugins/todo/`）：主区页签里的 GTD 风格待办——
+  带农历节气角标的月历、按日期分组的任务卡（勾选/增删改/标签/四色）、可「全部顺延」的
+  已过期面板；**任意未完成任务可拖到日历或日期分组改期**（中栏普通任务同理），以及**关联笔记**：
+  编辑框内嵌笔记搜索（最近笔记 / 防抖全文检索）选中后以 chip 挂在任务上，任务行回形针
+  一键跳转笔记（多条走菜单，命中块可定位），取消关联即解除；以及**到点提醒**：
+  编辑框设本地时刻或快捷预设，内核后台 15s 扫描到点任务经桌面通知队列弹系统 toast，
+  关闭页签也生效，独立账本防重复。数据存插件私有存储 `ctx.storage`，随空间同步/快照/迁移走，
+  无伴生服务；首次打开播种贴近示例的分组任务。
+  勾选完成时任务碎解成粒子（canvas 全屏层扬散、发光淡出，约 780ms）再移出分组；
+  冒烟：`node smoke/smoke_todo.mjs`（35 项，含原生 DnD 通道、粒子撒出与清空验证，无头 Edge）；
+  提醒内核单测 `cargo test reminders::`。
 
 ### 笔记 harness：反馈面、约定、记忆与定时触发（M7）
 
@@ -339,11 +360,11 @@ ES module 入口 + `definePlugin`；八张贡献点注册表、docKinds、信封
   `material-file-icons`、`siyuan-notehelper`、`feishu-collector`、`mermaid` 均为免下载的本地包，安装不依赖网络。
   其中 `homepage` 源码在 `plugin/siyuan-homepage/`，其余插件包在 `plugin/bundled-plugins/`；
   两个图标包以 `kind: "icons"` 登记，安装后由图标包扫描器识别。
-  **默认安装**：空间首次挂载（含首次启动、新建或切换到空间）会自动安装八个插件
+  **默认安装**：空间首次挂载（含首次启动、新建或切换到空间）会自动安装十二个插件
   （`homepage`、`Lucide-icon`、`material-file-icons`、`siyuan-notehelper`、`feishu-collector`、
-  `model-center`、`agent`、`knowledge-graph`；mermaid 与 search-vector 仅入目录、不默认安装）；
-  已有同名插件不覆盖。`siyuan-plugins/.blocknotes-default-plugins.json` 记录初始化完成，
-  之后手动卸载不会在下次启动时自动补装。
+  `model-center`、`agent`、`knowledge-graph`、`theme-sepia`、`xhs-favorites`、`rss-reader`、`todo`；
+  mermaid 与 search-vector 仅入目录、不默认安装）；已有同名插件不覆盖，老空间下次启动按清单补装新增项。
+  `siyuan-plugins/.blocknotes-default-plugins.json` 记录初始化完成，之后手动卸载不会在下次启动时自动补装。
   远程目录的基址由编译期常量 `DEFAULT_BASE_URL`（`rust/src/bazaar.rs`）给出，指向集市仓库
   `howe1010/blocknotes-plugin` 的 Pages `https://howe1010.github.io/blocknotes-plugin`（索引与上架流程见其 README）；
   环境变量 `BUDDY_BLOCKNOTES_BAZAAR_URL` 可覆盖为任意本机目录或 http(s) 远程镜像：镜像必须原样搬运
@@ -629,6 +650,40 @@ MCP 通道暴露为 `mcp__plugin-blocknotes__<工具名>`。
   buddy 服务形态），清单就只有内置 `notes_*` 工具，伴生服务工具待内核起来后
   下次 `tools/list` 出现。
 
+### 跨 Agent 记忆库与工作接力（M8）
+
+设计见 `docs/2026-12-25-blocknotes-cross-agent-handoff.zh-CN.md`。同一个需求在
+WorkBuddy / ZCode / buddy 之间换 Agent 后可继续实施：状态真身是空间里的普通笔记
+（笔记本「记忆库」与「工作现场」，一块一条 + IAL `custom-*` 属性），经 stdio MCP
+暴露 10 个宿主无关工具——`memory_add / search / list / get / update / delete` 与
+`handoff_open / checkpoint / close / promote`。检查点 append-only（已完成、决策、
+文件路径、下一步、⚠️ 待确认、写者），可见性默认 `public_pool`，也可设
+`private:<client>` 并由 `handoff_promote` 提升为公共；写入受跨进程写锁与
+`expectedVersion` 乐观锁保护，`VERSION_CONFLICT` 后先 `handoff_open` 再续写。
+`handoff_open` 返回 ≤12k 字符的有界交接包（标 `truncated`）。
+
+```json
+{
+  "mcpServers": {
+    "blocknotes-memory": {
+      "command": "E:/.../blocknotes.exe",
+      "args": ["mcp", "--profile", "memory", "--client", "workbuddy", "--space", "default"]
+    }
+  }
+}
+```
+
+- `--profile memory`（或 `BLOCKNOTES_MCP_PROFILE`）只暴露上述 10 个工具；不传则是
+  `notes_*` + 记忆门面的全量清单。
+- `--client`（或 `BLOCKNOTES_CLIENT`）标注写者；未指定时自动取 MCP `initialize` 的
+  `clientInfo.name`，用于 `custom-from-agent` 与私有域归属。
+- `--space`（或 `BLOCKNOTES_SPACE`）把该 stdio 进程固定在指定空间，不随全局活动空间
+  切换（多 Agent 同时在线时不串台）；空间不存在则启动报错。
+- 换 Agent 自动接力的约定写在《空间约定》（每轮现读）：接到持续实施的需求先
+  `handoff_open`，完成阶段或结束会话前 `handoff_checkpoint`。工作现场笔记与约定 / 记忆
+  笔记一样不得加密。
+- 冒烟：`node smoke/smoke_handoff.mjs`（19 项，stdio 全链路，无需启动 HTTP 内核）。
+
 ## 子文档拼接展示 API
 
 - `GET /api/docs/:id/subdocs-preview?docHeadingMode=tree&contentHeadingMode=demote`：返回当前普通笔记全部后代普通笔记的只读拼接块。
@@ -710,11 +765,15 @@ node smoke/smoke_node.mjs          # 23 项：Node 回退实现的对齐冒烟�
 node smoke/smoke_webdav.mjs        # 38 项：WebDAV 认证 / 编码 / 双设备同步冒烟，含同步不阻塞请求、并发改动保全与读超时
 node smoke/smoke_siyuan.mjs        # 56 项：思源兼容层冒烟
 node smoke/smoke_bazaar.mjs        # 110 项：插件市场 HTTP 冒烟（回环夹具扮演集市与 GitHub / Gitea / Gitea 接口，含索引签名三态与多平台直装、源切换、provides 声明校验；BLOCKNOTES_BAZAAR_LIVE=1 追加真实 GitHub 下载）
-node smoke/smoke_bazaar_ui.mjs     # 42 项：插件市场真实浏览器冒烟——安装确认、进度取消、卸载、仓库直装（无头 Edge）
+node smoke/smoke_bazaar_ui.mjs     # 78 项：插件管理真实浏览器冒烟——顶栏入口直达、安装确认、进度取消、卸载、仓库直装（无头 Edge）
 node smoke/smoke_graph.mjs         # 67 项：链接图谱——/api/graph 接口段（解析/focus/截断/确定性）、加密段、
                                    #         页签段（dock 入口、标签与悬停为标题、选中/双击/下钻摘要、vault:changed 重拉、减少动画、启停恢复）（无头 Edge）
 node smoke/smoke_host_bare.mjs     # 5 项：不合规思源插件只显示为加载失败，界面不崩（无头 Edge）
 node smoke/smoke_spaces.mjs        # 45 项：空间创建 / 切换 / 迁移 / 删除 / MCP 跟随
+node smoke/smoke_todo.mjs          # 35 项：待办清单——默认安装+dock 页签、三栏渲染（农历节气）、勾选粒子消散/新建、
+                                    #         拖拽改期（过期+中栏普通任务+原生 DnD 通道）、全部顺延、
+                                    #         关联笔记（搜索/跳转/取消）、提醒（内核通知入队与防重复）、
+                                    #         刷新持久化、主题适配（无头 Edge）
 node smoke/smoke_homepage.mjs      # 21 项：「首页」原生插件 UI 冒烟：dock 入口、面板区块、搜索与跳转（无头 Edge）
 node smoke/smoke_dock_order.mjs    # 40 项：dock 图标拖动排序——真实指针拖动改序并落库、刷新保持、栏外/Esc 取消、拖过不误触点击、
                                     #         新增条目排栏尾、停用插件回原位、减少动态、触屏拖动与轻点（无头 Edge）
@@ -725,7 +784,8 @@ node smoke/smoke_dock_tab.mjs      # 49 项：dock 面板形态——思源方�
                                     #         页签方法不连带写工作区、停用/切到没装它的空间收页签、
                                     #         原生缺省仍是设置形态（无头 Edge）
 node smoke/smoke_siyuan_migrate.mjs # 25 项：「思源迁移」原生插件冒烟：mock 思源内核、迁移落库与二轮原位更新（无头 Edge）
-node smoke/smoke_native_plugin.mjs  # 43 项：原生插件端到端——加载与 React 岛、私有存储、命令面板与热键、设置页、
+node smoke/smoke_native_plugin.mjs  # 51 项：原生插件端到端——加载与 React 岛、私有存储、命令面板与热键、设置页、
+                                    #         端类型声明 platforms（双端透出、仅手机端跳过、管理页徽标）、
                                     #         右栏面板槽位（docScoped、停用自动关闭）、启停、空间切换重载、engines 门槛、
                                     #         静态伺服、replaceDocBlocks（无头 Edge）
 node smoke/smoke_plugin_block.mjs   # 27 项：信封块端到端——两份解析器往返、渲染写回、斜杠插入、降级占位、
@@ -764,8 +824,11 @@ node smoke/smoke_llm.mjs            # 103 项：LLM 网关与 llm 缝——双�
 node smoke/smoke_agent.mjs          # 101 项：Agent 插件协议——脚本化夹具 Agent 验证会话/轮次/审批/SSE snapshot 语义/取消幂等，
                                     #        无头 Edge 面板接线与停用回落（§3.7 契约由此守住）；M7 加协议段（features/
                                     #        展示字段）、规格层（diff/tokenize/归并）与面板段（工具行/审批卡预览/空间菜单）
-node smoke/smoke_extension_catalog.mjs # 16 项：扩展自省目录——REST/markdown/MCP 三形态 + 无头 Edge 运行时对照
-                                       #        （注册表名/事件名/ctx 命名空间与目录逐一相等，防漂移验收）
+node smoke/smoke_extension_catalog.mjs # 26 项：扩展自省目录——REST/markdown/MCP 三形态 + 无头 Edge 运行时对照
+                                       #        （注册表名/事件名/ctx 命名空间与目录逐一相等，防漂移验收；技能按 id 取正文、
+                                       #        内嵌正文与磁盘 SKILL.md 同一份）
+node smoke/smoke_handoff.mjs        # 19 项：跨 Agent 记忆库与工作接力——profile 裁剪/双端检查点/私有域隔离与提升/
+                                    #        VERSION_CONFLICT 重开续写/任务关闭/--space 固定不串台
 node smoke/smoke_search_seam.mjs    # 19 项：检索缝——夹具嵌入上游 + 真实 search-vector 全链路（索引/语义近邻/
                                     #        RRF 标注/lexical 旁路/嵌入未配置降级/停用回落/MCP 吃缝）
 node smoke/smoke_plugin_studio.mjs  # 29 项：插件工坊——草稿校验/预览伺服/无头 Edge（批准后信封块出现/语法错误回显/
@@ -811,18 +874,39 @@ bin/blocknotes.exe serve --port 4391 --data D:/notes --open   # 固定端口 + �
 笔记本并跳转新文档，UTF-8/GBK 自动识别、无 H1 用文件名做标题；开发态用
 `blocknotes-desktop.exe 路径.md` 直接测）。
 
-壳的形态偏好（融入式标题栏、关闭进托盘、退出停内核、系统通知、开机自启）
-存内核 `GET/PUT /api/desktop/settings`（设置页「桌面」分组），壳每 5s 轮询镜像；
-融入式标题栏隐藏系统标题栏、顶栏出窗口按钮与拖拽面（仅壳内生效，浏览器/冒烟
-不受影响）。`POST /api/shutdown`（带 `X-Blocknotes-Shutdown` 头门禁）做优雅停机。
-深链 `blocknotes://doc/<id>?f=<block>`（安装版自动注册，路由到 `#/d/<id>`）。
-Agent 回合完成/失败、等待审批经内核通知队列出系统 toast（agent-serve 直调入队）。
-设计文档与落地记录：`docs/2026-12-13-blocknotes-desktop-shell.zh-CN.md`。
+壳的形态偏好（融入式标题栏、关闭进托盘、退出停内核、系统通知、开机自启、
+自动检查更新）存内核 `GET/PUT /api/desktop/settings`（设置页「桌面」分组），壳
+每 5s 轮询镜像；融入式标题栏隐藏系统标题栏、顶栏出窗口按钮与拖拽面（仅壳内
+生效，浏览器/冒烟不受影响）。`POST /api/shutdown`（带 `X-Blocknotes-Shutdown`
+头门禁）做优雅停机。深链 `blocknotes://doc/<id>?f=<block>`（安装版自动注册，
+路由到 `#/d/<id>`）。Agent 回合完成/失败、等待审批经内核通知队列出系统 toast
+（agent-serve 直调入队）。设计文档与落地记录：
+`docs/2026-12-13-blocknotes-desktop-shell.zh-CN.md`。
+
+**自动更新**（壳+内核一体，NSIS 重装即整体换新）：状态中枢在内核
+`GET /api/desktop/update`（`POST …/check|download|install` 三个动作端点，写头
+门禁同桌面接口）。内核启动 30s 后与每 6h 拉更新清单 `latest.json`（默认源
+LAN Gitea raw `desktop-release/latest.json`，env `BLOCKNOTES_UPDATE_MANIFEST_URL`
+可换渠道），SHA-256 校验安装包，清单可选 ed25519 验签（同集市公钥）；发现新版
+弹系统通知，设置「关于」页「软件更新」面板可手动检查/下载/「重启并安装」——
+安装由壳交接（停内核 → 延迟拉起 NSIS 安装包 → 退出壳），安装完成后重开即新版。
 
 ```bash
 bash scripts/start-desktop.sh        # 开发：复用 .dev-data 里 dev:all 的内核；壳窗口伺服 web/ 构建产物（无 HMR）
 cd desktop && cargo tauri build      # NSIS 安装包 → desktop/target/release/bundle/nsis/（resources 自动带 bin/blocknotes.exe、web/ 等）
 ```
+
+**发布新版本**：构建内核 + `pnpm build` + `cargo tauri build` 后生成清单——
+
+```bash
+node scripts/make-update-manifest.mjs --installer desktop/target/release/bundle/nsis/BlockNotes_<版本>_x64-setup.exe \
+     --url <安装包下载直链> [--notes-zh …] [--notes-en …] [--min-version 0.7.0] \
+     [--private-key-hex <ed25519种子> | env BLOCKNOTES_UPDATE_SIGNING_KEY]   # 给了就顺带出 latest.json.sig
+```
+
+安装包上传 `--url` 指向的下载渠道，清单（连同 `.sig`）更新到 raw 路径
+（`desktop-release/latest.json`）即完成发布；版本比较与 `plugin.json` 的对外
+版本对齐（`/api/health` 的 `version`）。
 
 安装进 buddy：插件市场 → 本地目录安装，源填
 `local-dir:E:\workspace\Project\buddy\plugins\blocknotes`。安装后
