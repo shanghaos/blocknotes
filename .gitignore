@@ -16,3 +16,35 @@ scratch/xhs-probe/report.json
 
 # scratch 里一次性 verify 脚本的截图产物，运行时再生，不入库
 scratch/*.png
+
+# 桌面更新发布渠道的本地产物（清单由 CI 生成推送；签名私钥永不离库）
+desktop-release/
+
+# 手机 App 壳（M1）：生成物与构建产物不入库——assemble 脚本现场再生
+mobile-app/capacitor/node_modules/
+mobile-app/capacitor/android/.gradle/
+mobile-app/capacitor/android/build/
+mobile-app/capacitor/android/app/build/
+mobile-app/capacitor/android/app/src/main/assets/bnroot/
+mobile-app/capacitor/android/app/src/main/jniLibs/
+mobile-app/capacitor/android/local.properties
+mobile-app/capacitor/.smoke/
+mobile-app/harmony/entry/src/main/resources/rawfile/bnroot/
+mobile-app/harmony/entry/libs/
+mobile-app/harmony/build/
+mobile-app/harmony/.hvigor/
+
+# 内核运行时数据（默认数据目录落在仓库根时）：记忆库、空间注册表等一律本地
+data/
+
+# workbuddy 逐日工作日志与预览产物、ZCode 会话计划：本地工作面，不入库
+.workbuddy/
+.zcode/
+
+# scratch 里冒烟用 Edge 的一次性浏览器 profile（上万文件，运行时再生）
+scratch/edge-prof*/
+scratch/edge-headless-profile/
+scratch/mobile-repro/
+
+# 内核二进制的陈旧备份
+bin/*.stale*
