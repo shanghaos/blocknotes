@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#ffffff" />
+    <title>印记</title>
+    <script>
+      // 首帧主题判定（与桌面 api.js 同口径：localStorage bn.theme / 跟随系统），
+      // 在 CSS 加载前挂 data-theme，避免暗色闪白；节日主题（bn.festival）同理挂 data-festival
+      (function () {
+        var theme = null;
+        try { theme = localStorage.getItem("bn.theme"); } catch (e) {}
+        if (theme !== "light" && theme !== "dark") {
+          theme = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        }
+        document.documentElement.dataset.theme = theme;
+        var festival = "";
+        try { festival = String(localStorage.getItem("bn.festival") || ""); } catch (e) {}
+        if (festival) document.documentElement.dataset.festival = festival;
+      })();
+    </script>
+    <!-- 插件依赖解析（platforms P0，与桌面 index.html 同款）：插件包构建时把
+         react/react-dom/blocknotes 设为 external，运行时经 import map 落到 /m/assets/sdk.js
+         （构建产物；dev 下由 vite 插件 mobile-sdk-dev 以同一 URL 走 transform 提供），
+         插件与宿主共享同一份 React 实例 -->
+
+    <script type="importmap">
+      {
+        "imports": {
+          "react": "/m/assets/sdk.js",
+          "react-dom": "/m/assets/sdk.js",
+          "react-dom/client": "/m/assets/sdk.js",
+          "react/jsx-runtime": "/m/assets/sdk.js",
+          "blocknotes": "/m/assets/sdk.js"
+        }
+      }
+    </script>
+    <script type="module" crossorigin src="/m/assets/index.js"></script>
+    <link rel="modulepreload" crossorigin href="/m/assets/react-vendor-CQEy3PqI.js">
+    <link rel="stylesheet" crossorigin href="/m/assets/index.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>
