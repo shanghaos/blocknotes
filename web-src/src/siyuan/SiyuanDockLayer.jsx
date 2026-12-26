@@ -4,6 +4,7 @@
 // 以内松手仍是点击；拖出栏外或按 Esc 取消。顺序的存取见 dock-order.js。
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Files } from "lucide-react";
 import { siyuanHost } from "../plugins/host.js";
 import { useI18n } from "../i18n.js";
 import { dockOrder, moveDock, sortDocks } from "./dock-order.js";
@@ -177,7 +178,7 @@ function useDockSort({ railRef, keys, onMove }) {
   return { drag, onPointerDown: (key) => (event) => api.current?.pointerDown(key, event) };
 }
 
-export function SiyuanDockLayer({ app, notebookOpen, onToggleNotebook }) {
+export function SiyuanDockLayer({ app, notebookOpen, onToggleNotebook, docListOpen = true, onToggleDocList }) {
   const { t } = useI18n();
   useSyncExternalStore(siyuanHost.subscribe, siyuanHost.getSnapshot);
   useSyncExternalStore(dockOrder.subscribe, dockOrder.getSnapshot);
@@ -211,6 +212,20 @@ export function SiyuanDockLayer({ app, notebookOpen, onToggleNotebook }) {
       >
         <span className="bn-icon bn-icon-notebook" aria-hidden="true" />
       </button>
+      {onToggleDocList && (
+        <button
+          type="button"
+          id="dl-dock-toggle"
+          className={"dock__item dock-doclist-toggle" + (docListOpen ? " active" : "")}
+          title={t(docListOpen ? "收起笔记列表" : "展开笔记列表")}
+          aria-label={t(docListOpen ? "收起笔记列表" : "展开笔记列表")}
+          aria-expanded={docListOpen}
+          aria-controls="dl-pane"
+          onClick={() => onToggleDocList()}
+        >
+          <Files size={17} strokeWidth={1.8} aria-hidden="true" />
+        </button>
+      )}
       {docks.map((d, index) => {
         const active = (app.settingsOpen && app.settingsTab === pluginTabId(d.key))
           || (d.open === "tab" && app.view === "plugin" && app.pluginTab?.key === d.key);

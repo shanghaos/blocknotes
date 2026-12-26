@@ -2,16 +2,17 @@
 // 右栏（大纲/反链/历史）、Ctrl+K 搜索浮层、块属性与导入对话框。
 // 与 vanilla 版逐一对齐：类名 / 元素 id / 交互行为保持不变（CSS 与冒烟契约）。
 
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { animate } from "motion";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import {
   ArrowDownToLine, ArrowLeftRight, ArrowUpToLine, Check, ChevronDown, ChevronLeft,
-  ChevronRight, Columns2, Files, History, LayoutGrid, Link2, ListTree, Minus, Pin, PinOff, Plus, RefreshCw, X,
+  ChevronRight, Columns2, Files, History, LayoutGrid, Link2, ListTree, Minus, Pin, PinOff, Plus, RefreshCw, Search, X,
 } from "lucide-react";
 import { api, fmtTime, toast } from "./api.js";
 import { decodeText } from "./db-import.js";
 import { confirmDialog } from "./confirm-dialog.jsx";
+import { matchRank } from "./command-palette.jsx";
 import { t, useI18n } from "./i18n.js";
 import { outlineOf } from "../../core.mjs";
 import { IconGlyph } from "./doc-icon.jsx";
@@ -21,7 +22,9 @@ import {
   backdropVariants, dismissOverlay, mountOverlay, paneClipTransition, paneContentVariants,
   popoverVariants, surfaceVariants, usePresence,
 } from "./ui-motion.js";
-import { panesRegistry, paneEntryFor } from "./plugins/registry.js";
+import { commandsRegistry, panesRegistry, paneEntryFor, searchProvidersRegistry } from "./plugins/registry.js";
+import { isMobileShell, useMobileShell } from "./mobile/shell.js";
+import { armBackButton, dismissBackButton } from "./mobile/back-button.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 // JSX 文本自带转义；esc 仅用于少数拼接属性场景
@@ -44,7 +47,116 @@ const activeFilterFolder = (app, nb) => {
 
 // ---------- 左栏 ----------
 
+// ---------- 左栏杂项：标签册 / 书签 ----------
+// 行式索引替代药丸换行：窄栏里药丸长短参差、多了难扫读。整行条目与文件夹行同语言：
+// 名左数右、等宽计数；行下一条按 √(count/max) 伸缩的细「印力」条（朱砂淡染）呈现相对频次
+// ——印记即盖章，条长即盖章力度；全体同频（max<2）时无对比信息，不画。
+// 大集合（>8）出筛选框与「还有 N 个」渐进披露；展开/筛选态限高内滚，书签区不被顶走。
+
+const TAG_SECTION_THRESHOLD = 8; // 超过此数：筛选框与「还有 N 个」才出现
+
+// 可折叠分区头：与 .nb-sub 同一套 0fr→1fr disclosure（style.css 选择器组）
+function MiscSection({ glyph, title, children }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <div className="sb-misc-sec">
+      <button type="button" className="sb-misc-head" aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}>
+        <span className="sb-misc-glyph">{glyph}</span>
+        <span className="sb-misc-name">{title}</span>
+        <ChevronDown size={12} className={`sb-misc-caret${open ? " open" : ""}`} aria-hidden="true" />
+      </button>
+      <div className={`sb-misc-body${open ? " open" : ""}`} aria-hidden={!open} inert={!open}>
+        <div className="disclosure-inner">
+          <div className="sb-misc-content">{children}</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TagRegister({ app, tags }) {
+  const { t } = useI18n();
+  const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const kw = query.trim().toLowerCase();
+  const filtering = kw.length > 0;
+  const matches = filtering ? tags.filter((x) => x.tag.toLowerCase().includes(kw)) : tags;
+  const maxCount = Math.max(0, ...tags.map((x) => x.count || 0));
+  const showBars = maxCount >= 2;
+  const capped = !filtering && !expanded && tags.length > TAG_SECTION_THRESHOLD;
+  const visible = capped ? matches.slice(0, TAG_SECTION_THRESHOLD) : matches;
+  const hidden = capped ? tags.length - TAG_SECTION_THRESHOLD : 0;
+  // 筛选或展开后交给限高内滚（折叠态短列表平铺，不出滚动条）
+  const scrollable = filtering || expanded;
+  return (
+    <>
+      {tags.length > TAG_SECTION_THRESHOLD && (
+        <div className="sb-tag-filter">
+          <Search size={12} aria-hidden="true" />
+          <input
+            data-tag-filter=""
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Escape") { setQuery(""); e.stopPropagation(); } }}
+            placeholder={t("搜索标签")}
+            aria-label={t("搜索标签")}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </div>
+      )}
+      <div className={`sb-tag-rows${scrollable ? " scrollable" : ""}`}>
+        {visible.map((tag) => (
+          <button key={tag.tag} className="sb-tag-row" data-tag-row={tag.tag}
+            onClick={() => app.openSearch(tag.tag)}>
+            <span className="sb-tag-hash" aria-hidden="true">#</span>
+            <span className="sb-tag-main">
+              <span className="sb-tag-name">{tag.tag}</span>
+              {showBars && (
+                <i className="sb-tag-bar" aria-hidden="true"
+                  style={{ "--w": `${Math.round(Math.sqrt((tag.count || 0) / maxCount) * 100)}%` }} />
+              )}
+            </span>
+            <span className="sb-tag-count">{tag.count}</span>
+          </button>
+        ))}
+        {visible.length === 0 && <div className="sb-tag-empty">{t("没有匹配的标签")}</div>}
+      </div>
+      {!filtering && tags.length > TAG_SECTION_THRESHOLD && (
+        <button type="button" className={`sb-tag-more${expanded ? " open" : ""}`} data-tag-more=""
+          onClick={() => setExpanded((v) => !v)}>
+          {expanded ? t("收起标签") : t("还有 {count} 个标签", { count: tags.length - TAG_SECTION_THRESHOLD })}
+          <ChevronDown size={12} aria-hidden="true" />
+        </button>
+      )}
+    </>
+  );
+}
+
 // ---------- 左一列：笔记本列表（dock 与列表合并为单栏） ----------
+
+// 笔记本行菜单（桌面笔记本栏与手机导航页共用）
+export function openNotebookMenu(app, t, anchor, nb) {
+  app.staticMenu(anchor, [
+    { label: t("在此笔记本新建文档"), action: () => app.newDoc({ notebookId: nb.id }) },
+    { label: t("在此笔记本新建白板"), action: () => app.newWhiteboard({ notebookId: nb.id }) },
+    { label: t("重命名笔记本"), action: async () => {
+      const name = window.prompt(t("新名称"), nb.name);
+      if (!name) return;
+      await api("PATCH", `/api/notebooks/${nb.id}`, { name });
+      await app.refreshBoot();
+    } },
+    { label: t("删除笔记本"), danger: true, action: async () => {
+      if (!window.confirm(t("删除笔记本「{name}」及其全部文档？", { name: nb.name }))) return;
+      try {
+        await api("DELETE", `/api/notebooks/${nb.id}?force=1`);
+        await app.refreshBoot();
+        toast(t("笔记本已删除"));
+      } catch (e) { toast(e.message, "error"); }
+    } },
+  ]);
+}
 
 export function NotebookPane({ app, forceOpen = false }) {
   const { t } = useI18n();
@@ -54,26 +166,7 @@ export function NotebookPane({ app, forceOpen = false }) {
   // 计数从嵌套树取（/api/bootstrap 的 notebooks 是裸元数据，无 docs 字段）
   const docCountById = new Map((app.boot.tree || []).map((n) => [n.id, n.docs?.length ?? 0]));
 
-  const nbMenu = (anchor, nb) => {
-    app.staticMenu(anchor, [
-      { label: t("在此笔记本新建文档"), action: () => app.newDoc({ notebookId: nb.id }) },
-      { label: t("在此笔记本新建白板"), action: () => app.newWhiteboard({ notebookId: nb.id }) },
-      { label: t("重命名笔记本"), action: async () => {
-        const name = window.prompt(t("新名称"), nb.name);
-        if (!name) return;
-        await api("PATCH", `/api/notebooks/${nb.id}`, { name });
-        await app.refreshBoot();
-      } },
-      { label: t("删除笔记本"), danger: true, action: async () => {
-        if (!window.confirm(t("删除笔记本「{name}」及其全部文档？", { name: nb.name }))) return;
-        try {
-          await api("DELETE", `/api/notebooks/${nb.id}?force=1`);
-          await app.refreshBoot();
-          toast(t("笔记本已删除"));
-        } catch (e) { toast(e.message, "error"); }
-      } },
-    ]);
-  };
+  const nbMenu = (anchor, nb) => openNotebookMenu(app, t, anchor, nb);
 
   // 双击展开：就地显示该笔记本下的文件夹（单击仍是切换笔记列）
   const expandedNbs = app.expandedNotebookIds;
@@ -248,28 +341,21 @@ export function NotebookPane({ app, forceOpen = false }) {
       {(tags.length > 0 || bms.length > 0) && (
         <div className="sb-misc">
           {tags.length > 0 && (
-            <div>
-              <div className="sb-misc-title"># {t("标签")}</div>
-              <div className="sb-tag-list">
-                {tags.map((tag) => (
-                  <button key={tag.tag} className="sb-tag" onClick={() => app.openSearch(tag.tag)}>
-                    #{tag.tag}<span>{tag.count}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
+            <MiscSection glyph="#" title={t("标签")}>
+              <TagRegister app={app} tags={tags} />
+            </MiscSection>
           )}
           {bms.length > 0 && (
-            <div>
-              <div className="sb-misc-title">🔖 {t("书签")}</div>
-              <div className="sb-tag-list">
+            <MiscSection glyph="🔖" title={t("书签")}>
+              <div className="sb-tag-rows">
                 {bms.map((b) => (
-                  <button key={b.bookmark} className="sb-tag" onClick={() => app.openSearch(`bookmark:${b.bookmark}`)}>
-                    {b.bookmark}<span>{b.count}</span>
+                  <button key={b.bookmark} className="sb-tag-row" onClick={() => app.openSearch(`bookmark:${b.bookmark}`)}>
+                    <span className="sb-tag-main"><span className="sb-tag-name">{b.bookmark}</span></span>
+                    <span className="sb-tag-count">{b.count}</span>
                   </button>
                 ))}
               </div>
-            </div>
+            </MiscSection>
           )}
         </div>
       )}
@@ -451,7 +537,80 @@ export function FileTreeActions({ app }) {
 
 // ---------- 左二列：当前笔记本的笔记列表 ----------
 
-export function DocListPane({ app, onOpenDoc }) {
+// 笔记行菜单（桌面笔记列与手机导航页共用）：长菜单 + 快捷操作条
+export function openDocMenu(app, t, anchor, d) {
+  const renameDoc = async () => {
+    const title = window.prompt(t("新标题"), d.title);
+    if (!title) return;
+    await api("PATCH", `/api/docs/${d.id}`, { title });
+    if (app.currentDocId === d.id && app.currentDoc) app.currentDoc.title = title;
+    await app.refreshBoot();
+    app.emit();
+  };
+  const deleteDoc = async () => {
+    if (!(await confirmDeleteDoc(anchor, d))) return;
+    try {
+      await api("DELETE", `/api/docs/${d.id}`);
+    } catch (e) { toast(e.message, "error"); return; }
+    if (app.currentDocId === d.id) app.closeTab(d.id, { navigate: true });
+    if (app.sideTabs?.some((tab) => tab.docId === d.id)) app.closeSideTab(d.id);
+    await app.refreshBoot();
+    toast(t("文档已删除"));
+  };
+  const quickActions = [
+    {
+      label: t("右侧栏"),
+      title: t("在右侧栏中打开"),
+      icon: "panel-right",
+      action: () => app.openDocInSide(d.id),
+    },
+    {
+      label: d.pinned ? t("取消固定") : t("固定"),
+      title: d.pinned ? t("取消固定") : t("固定到顶部"),
+      icon: d.pinned ? "pin-off" : "pin",
+      action: () => app.toggleDocPin(d.id),
+    },
+    { label: t("重命名"), title: t("重命名"), icon: "pencil", action: renameDoc },
+    { label: t("删除"), title: t("删除文档"), icon: "trash", danger: true, action: deleteDoc },
+  ];
+  app.staticMenu(anchor, [
+    { label: t("新建子文档"), action: () => app.newDoc({ parentId: d.id, notebookId: d.notebookId }) },
+    { label: t("新建子白板"), action: () => app.newWhiteboard({ parentId: d.id, notebookId: d.notebookId }) },
+    { label: t("新建子多维表格"), action: () => app.newDatabase({ parentId: d.id, notebookId: d.notebookId }) },
+    { label: t("新建子文件夹"), action: () => app.newFolder({ parentId: d.id, notebookId: d.notebookId }) },
+    { label: t("创建副本"), action: async () => {
+      const copy = await api("POST", `/api/docs/${d.id}/duplicate`);
+      await app.refreshBoot();
+      app.openDoc(copy.id);
+    } },
+    { sep: true },
+    { label: t(d.kind === "doc" ? "转为文件夹" : "转为普通笔记"), action: () => app.convertDocKind(d.id, d.kind === "doc" ? "folder" : "doc") },
+    ...(d.kind !== "whiteboard" ? [{ label: t("转为白板笔记"), action: () => app.convertDocKind(d.id, "whiteboard") }] : []),
+    ...(d.kind !== "database" ? [{ label: t("转为多维表格"), action: () => app.convertDocKind(d.id, "database") }] : []),
+    // 加密文档：仅普通笔记（whiteboard/database 的数据在独立落点，v1 不支持）
+    ...(d.kind === "doc" ? [{
+      label: d.encrypted ? t("解除加密") : t("加密…"),
+      title: d.encrypted ? t("解除加密，正文恢复明文落盘") : t("正文加密落盘，需主密码解锁"),
+      action: () => (d.encrypted ? app.decryptDocWithVault(d.id, { anchor }) : app.encryptDocWithVault(d.id, { anchor })),
+    }] : []),
+    { label: t("移动到文件夹…"), action: () => promptMoveDocToFolder({ app, doc: d }) },
+    { label: t("移动到笔记本…"), action: () => promptMoveDocToNotebook({ app, doc: d }) },
+    { label: t("移到顶层"), action: async () => {
+      await api("POST", `/api/docs/${d.id}/move`, { parentId: null });
+      await app.refreshBoot();
+    } },
+    { sep: true },
+    { label: t("导出 Markdown"), action: () => window.open(`/api/docs/${d.id}/export.md`, "_blank") },
+    { label: t("导出 Kramdown"), action: () => window.open(`/api/docs/${d.id}/export.kmd`, "_blank") },
+  ], {
+    quickActions,
+    quickActionsLabel: t("笔记操作"),
+    quickActionsLayout: "icon",
+    menuClass: "bn-note-menu",
+  });
+}
+
+export function DocListPane({ app, onOpenDoc, forceOpen = false }) {
   const { t } = useI18n();
   const uiSnap = useUiIcons();
   const collapsedDocs = app.collapsedDocIds;
@@ -460,77 +619,35 @@ export function DocListPane({ app, onOpenDoc }) {
 
   const toggleSet = (id) => app.toggleDocCollapsed(id);
 
-  const docMenu = (anchor, d) => {
-    const renameDoc = async () => {
-      const title = window.prompt(t("新标题"), d.title);
-      if (!title) return;
-      await api("PATCH", `/api/docs/${d.id}`, { title });
-      if (app.currentDocId === d.id && app.currentDoc) app.currentDoc.title = title;
-      await app.refreshBoot();
-      app.emit();
-    };
-    const deleteDoc = async () => {
-      if (!(await confirmDeleteDoc(anchor, d))) return;
-      try {
-        await api("DELETE", `/api/docs/${d.id}`);
-      } catch (e) { toast(e.message, "error"); return; }
-      if (app.currentDocId === d.id) app.closeTab(d.id, { navigate: true });
-      if (app.sideTabs?.some((tab) => tab.docId === d.id)) app.closeSideTab(d.id);
-      await app.refreshBoot();
-      toast(t("文档已删除"));
-    };
-    const quickActions = [
-      {
-        label: t("右侧栏"),
-        title: t("在右侧栏中打开"),
-        icon: "panel-right",
-        action: () => app.openDocInSide(d.id),
-      },
-      {
-        label: d.pinned ? t("取消固定") : t("固定"),
-        title: d.pinned ? t("取消固定") : t("固定到顶部"),
-        icon: d.pinned ? "pin-off" : "pin",
-        action: () => app.toggleDocPin(d.id),
-      },
-      { label: t("重命名"), title: t("重命名"), icon: "pencil", action: renameDoc },
-      { label: t("删除"), title: t("删除文档"), icon: "trash", danger: true, action: deleteDoc },
-    ];
-    app.staticMenu(anchor, [
-      { label: t("新建子文档"), action: () => app.newDoc({ parentId: d.id, notebookId: d.notebookId }) },
-      { label: t("新建子白板"), action: () => app.newWhiteboard({ parentId: d.id, notebookId: d.notebookId }) },
-      { label: t("新建子多维表格"), action: () => app.newDatabase({ parentId: d.id, notebookId: d.notebookId }) },
-      { label: t("新建子文件夹"), action: () => app.newFolder({ parentId: d.id, notebookId: d.notebookId }) },
-      { label: t("创建副本"), action: async () => {
-        const copy = await api("POST", `/api/docs/${d.id}/duplicate`);
-        await app.refreshBoot();
-        app.openDoc(copy.id);
-      } },
-      { sep: true },
-      { label: t(d.kind === "doc" ? "转为文件夹" : "转为普通笔记"), action: () => app.convertDocKind(d.id, d.kind === "doc" ? "folder" : "doc") },
-      ...(d.kind !== "whiteboard" ? [{ label: t("转为白板笔记"), action: () => app.convertDocKind(d.id, "whiteboard") }] : []),
-      ...(d.kind !== "database" ? [{ label: t("转为多维表格"), action: () => app.convertDocKind(d.id, "database") }] : []),
-      // 加密文档：仅普通笔记（whiteboard/database 的数据在独立落点，v1 不支持）
-      ...(d.kind === "doc" ? [{
-        label: d.encrypted ? t("解除加密") : t("加密…"),
-        title: d.encrypted ? t("解除加密，正文恢复明文落盘") : t("正文加密落盘，需主密码解锁"),
-        action: () => (d.encrypted ? app.decryptDocWithVault(d.id, { anchor }) : app.encryptDocWithVault(d.id, { anchor })),
-      }] : []),
-      { label: t("移动到文件夹…"), action: () => promptMoveDocToFolder({ app, doc: d }) },
-      { label: t("移动到笔记本…"), action: () => promptMoveDocToNotebook({ app, doc: d }) },
-      { label: t("移到顶层"), action: async () => {
-        await api("POST", `/api/docs/${d.id}/move`, { parentId: null });
-        await app.refreshBoot();
-      } },
-      { sep: true },
-      { label: t("导出 Markdown"), action: () => window.open(`/api/docs/${d.id}/export.md`, "_blank") },
-      { label: t("导出 Kramdown"), action: () => window.open(`/api/docs/${d.id}/export.kmd`, "_blank") },
-    ], {
-      quickActions,
-      quickActionsLabel: t("笔记操作"),
-      quickActionsLayout: "icon",
-      menuClass: "bn-note-menu",
+  // 收展（motion）：一条动画逐帧改写 #root 上的无量纲因子 --dl-open-factor（1=展开/0=收起），
+  // 栏裁剪容器与顶栏笔记列轨道都按当前列宽乘该因子计算宽度，逐帧一致、且列宽被拖动后仍自适应。
+  // 动画结束才落 collapsed（子项 display:none、宽 0）。forceOpen（手机抽屉）无视桌面收起态。
+  const paneOpen = forceOpen || app.docListPaneOpen;
+  const [settledOpen, setSettledOpen] = useState(paneOpen);
+  const collapsed = !paneOpen && settledOpen === paneOpen;
+  const paneAnimated = useRef(false);
+  useEffect(() => {
+    if (forceOpen) return undefined;
+    const root = document.getElementById("root");
+    const target = paneOpen ? 1 : 0;
+    const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // 首次按持久化开合落位、或系统「减少动态」：直接设因子不播动画
+    if (!paneAnimated.current || reduceMotion) {
+      paneAnimated.current = true;
+      root?.style.setProperty("--dl-open-factor", String(target));
+      setSettledOpen(paneOpen);
+      return undefined;
+    }
+    const currentFactor = Number.parseFloat(getComputedStyle(root).getPropertyValue("--dl-open-factor"));
+    const fromFactor = Number.isFinite(currentFactor) ? currentFactor : (paneOpen ? 0 : 1);
+    const controls = animate(root, { "--dl-open-factor": [fromFactor, target] }, {
+      ...paneClipTransition,
+      onComplete: () => setSettledOpen(paneOpen),
     });
-  };
+    return () => controls.stop(); // 中途反向：从当前因子续动，被停掉的动画不再回调
+  }, [paneOpen, forceOpen]);
+
+  const docMenu = (anchor, d) => openDocMenu(app, t, anchor, d);
 
   // 顶层分组：真实文件夹在前，未挂文件夹的散笔记统一进「📁 默认」虚拟组
   const folders = docs.filter((d) => d.kind === "folder");
@@ -675,8 +792,8 @@ export function DocListPane({ app, onOpenDoc }) {
     }
   };
 
-  return (
-    <aside id="dl-pane" className="dl-pane">
+  const content = (
+    <>
       <div className="dl-head">
         <FileTreeActions app={app} />
         {filtering && (
@@ -743,7 +860,25 @@ export function DocListPane({ app, onOpenDoc }) {
           </>
         )}
       </div>
-    </aside>
+    </>
+  );
+
+  // 手机抽屉整体滑动，栏本身不包裁剪容器
+  if (forceOpen) return <aside id="dl-pane" className="dl-pane">{content}</aside>;
+  return (
+    <div className="dl-pane-clip">
+      <motion.aside
+        id="dl-pane"
+        className={`dl-pane${collapsed ? " collapsed" : ""}`}
+        aria-hidden={!paneOpen}
+        inert={!paneOpen}
+        initial={false}
+        animate={paneOpen ? "open" : "closed"}
+        variants={paneContentVariants}
+      >
+        {content}
+      </motion.aside>
+    </div>
   );
 }
 
@@ -757,6 +892,7 @@ export function TabsBar({ app }) {
   });
   const renderTab = (tab) => {
     // 左/右/其他的禁用态按 UI 顺序算：preview 页签在普通页签之前
+    // 点页签只是切换：开着的新标签页不被顶替（fromTabBar，见 controller.openDoc）
     const ordered = [...app.tabs.filter((t) => t.preview), ...app.tabs.filter((t) => !t.preview)];
     const idx = ordered.findIndex((t) => t.docId === tab.docId);
     const onContextMenu = (e) => {
@@ -783,7 +919,7 @@ export function TabsBar({ app }) {
         className={`tab${tab.docId === app.currentDocId && (app.view === "doc" || app.view === "folder") ? " active" : ""}${tab.preview ? " preview" : ""}`}
         data-preview={tab.preview ? "true" : undefined}
         title={tab.preview ? t("预览页签（双击笔记可固定）") : undefined}
-        onClick={() => app.openDoc(tab.docId)}
+        onClick={() => app.openDoc(tab.docId, { fromTabBar: true })}
         onDoubleClick={() => app.closeTab(tab.docId, { navigate: true })}
         onContextMenu={onContextMenu}
       >
@@ -805,7 +941,11 @@ export function TabsBar({ app }) {
       onDoubleClick={() => app.closePluginTab(tab.key)}
       onContextMenu={(e) => {
         e.preventDefault();
-        app.staticMenu(pointerAnchor(e), [{ label: t("关闭"), action: () => app.closePluginTab(tab.key) }]);
+        app.staticMenu(pointerAnchor(e), [
+          { label: t("在右侧栏中打开"), action: () => app.openPluginInSide(tab.key) },
+          { sep: true },
+          { label: t("关闭"), action: () => app.closePluginTab(tab.key) },
+        ]);
       }}
     >
       <span className="tab-icon">
@@ -834,6 +974,14 @@ export function TabsBar({ app }) {
     </div>
   ) : null;
   const previewTab = app.tabs.find((tab) => tab.preview);
+  // 新标签页（页签栏「+」）：排在文档页签末尾、随 .tabs-scroll 滚动；刚打开时滚进视口
+  // （页签多到溢出时它落在滚动容器最右，不滚一下就看不见）
+  const newTabRef = useRef(null);
+  useEffect(() => {
+    if (!app.newTabOpen) return;
+    const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    newTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: smooth ? "smooth" : "auto" });
+  }, [app.newTabOpen]);
   return (
     <div id="tabs" className="tabs">
       {app.pluginTabs.map(renderPluginTab)}
@@ -841,7 +989,26 @@ export function TabsBar({ app }) {
       {previewTab && renderTab(previewTab)}
       <div className="tabs-scroll">
         {app.tabs.filter((tab) => !tab.preview).map(renderTab)}
+        {app.newTabOpen && (
+          <div
+            ref={newTabRef}
+            className={`tab tab--newtab${app.view === "newtab" ? " active" : ""}`}
+            data-newtab
+            title={t("新标签页")}
+            onClick={() => app.openNewTab()}
+            onDoubleClick={() => app.closeNewTab()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              app.staticMenu(pointerAnchor(e), [{ label: t("关闭"), action: () => app.closeNewTab() }]);
+            }}
+          >
+            <span className="tab-title" data-title={t("新标签页")}>{t("新标签页")}</span>
+            <button className="tab-close" title={t("关闭")} onClick={(e) => { e.stopPropagation(); app.closeNewTab(); }}>✕</button>
+          </div>
+        )}
       </div>
+      <button type="button" id="tab-new" className="tabs-new" title={t("新建页签")} aria-label={t("新建页签")}
+        onClick={() => app.openNewTab()} />
     </div>
   );
 }
@@ -1029,17 +1196,24 @@ const readRpPos = () => {
     return raw && Number.isFinite(raw.top) && Number.isFinite(raw.left) ? { top: raw.top, left: raw.left } : null;
   } catch { return null; }
 };
-// 与 App 壳 isMobile 同口径（≤640px）：窄屏下工具条里只留文档相关动作
+// 浮卡高度（非固定态）：固定态全高由 CSS 管，这里只记浮卡的手动高度。
+// 缺省不设 height——面板按内容高度浮着；拖过右下角后才落一个具体值。
+const RP_FLOAT_HEIGHT_KEY = "bn:rightpane:float-height";
+const RP_FLOAT_HEIGHT_MIN = 160;
+const readRpFloatHeight = () => {
+  try {
+    const raw = localStorage.getItem(RP_FLOAT_HEIGHT_KEY);
+    const value = Number(raw);
+    return raw && Number.isFinite(value) && value >= RP_FLOAT_HEIGHT_MIN ? Math.round(value) : null;
+  } catch { return null; }
+};
+const rpFloatHeightMax = (pane) => Math.max(
+  RP_FLOAT_HEIGHT_MIN,
+  (pane?.offsetParent?.clientHeight || Math.max(320, window.innerHeight - 88)) - 24,
+);
+// 与 App 壳同口径（mobile/shell.js）：手机壳下面包屑行不渲染，工具条里只剩文档相关动作
 function useNarrow() {
-  const [isNarrow, setIsNarrow] = useState(() => matchMedia("(max-width: 640px)").matches);
-  useEffect(() => {
-    const query = matchMedia("(max-width: 640px)");
-    const onChange = () => setIsNarrow(query.matches);
-    onChange();
-    query.addEventListener("change", onChange);
-    return () => query.removeEventListener("change", onChange);
-  }, []);
-  return isNarrow;
+  return useMobileShell();
 }
 
 // 面板槽位（M4 §3.5）：React 组件形态（props: { app, docId, paneId }）或
@@ -1079,8 +1253,11 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
   const [width, setWidth] = useState(readRpWidth);
   const [resizing, setResizing] = useState(false);
   const [floatPos, setFloatPos] = useState(readRpPos); // 浮卡拖动位置（null = 主题默认落点）
+  const [floatHeight, setFloatHeight] = useState(readRpFloatHeight); // 浮卡手动高度（null = 按内容自适应）
   const [dragging, setDragging] = useState(false);
   const dragRef = useRef(null);
+  const [sizing, setSizing] = useState(false);
+  const sizeRef = useRef(null);
   const [refreshing, setRefreshing] = useState(false);
   const [isNarrow, setIsNarrow] = useState(() => matchMedia("(max-width: 640px)").matches);
   const [backlinks, setBacklinks] = useState(null);
@@ -1115,6 +1292,20 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
   useEffect(() => {
     try { localStorage.setItem(rpWidthKeyFor(paneEntry), String(width)); } catch { /* 隐私模式下忽略持久化失败 */ }
   }, [width, paneEntry]);
+  // 浮卡高度同样记忆；窗口变小时向下钳，避免面板顶破容器。
+  useEffect(() => {
+    try {
+      if (floatHeight == null) localStorage.removeItem(RP_FLOAT_HEIGHT_KEY);
+      else localStorage.setItem(RP_FLOAT_HEIGHT_KEY, String(floatHeight));
+    } catch { /* 隐私模式下忽略持久化失败 */ }
+  }, [floatHeight]);
+  useEffect(() => {
+    if (pinned) return;
+    const clamp = () => setFloatHeight((value) => value == null ? null : Math.min(value, rpFloatHeightMax(paneRef.current)));
+    clamp();
+    window.addEventListener("resize", clamp);
+    return () => window.removeEventListener("resize", clamp);
+  }, [pinned]);
 
   useEffect(() => {
     setOutlineLevelIndex(null);
@@ -1216,6 +1407,18 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
       document.body.style.userSelect = prevSelect;
     };
   }, [dragging]);
+  // 右下角调整大小：左右改宽、上下改高。
+  useEffect(() => {
+    if (!sizing) return;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = side === "left" ? "nesw-resize" : "nwse-resize";
+    document.body.style.userSelect = "none";
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+    };
+  }, [sizing, side]);
 
   const onResizeDown = (e) => {
     if (e.button !== 0) return;
@@ -1278,6 +1481,52 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
     // pointerup 时上一轮 move 的状态已提交，floatPos 即最终位置
     try { if (floatPos) localStorage.setItem(RP_POS_KEY, JSON.stringify(floatPos)); } catch { /* 隐私模式下忽略持久化失败 */ }
+  };
+  // 浮卡右下角调整大小（仅非固定态）：左右拖改宽、上下拖改高；高度上限取容器可用高度。
+  const onFloatSizeDown = (e) => {
+    if (pinned || e.button !== 0) return;
+    const pane = paneRef.current;
+    if (!pane) return;
+    e.preventDefault();
+    sizeRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      width,
+      height: pane.getBoundingClientRect().height,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setSizing(true);
+  };
+  const onFloatSizeMove = (e) => {
+    const start = sizeRef.current;
+    if (!start) return;
+    const dx = side === "left" ? start.x - e.clientX : e.clientX - start.x;
+    setWidth(rpClamp(start.width + dx));
+    setFloatHeight(Math.min(
+      rpFloatHeightMax(paneRef.current),
+      Math.max(RP_FLOAT_HEIGHT_MIN, Math.round(start.height + e.clientY - start.y)),
+    ));
+  };
+  const onFloatSizeUp = (e) => {
+    if (!sizeRef.current) return;
+    sizeRef.current = null;
+    setSizing(false);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+  };
+  const onFloatSizeKeyDown = (e) => {
+    if (pinned) return;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      const direction = e.key === "ArrowRight" ? 1 : -1;
+      setWidth((value) => rpClamp(value + direction * (side === "left" ? -1 : 1) * 10));
+    } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      const direction = e.key === "ArrowDown" ? 1 : -1;
+      setFloatHeight((value) => {
+        const base = value ?? paneRef.current?.getBoundingClientRect().height ?? 260;
+        return Math.min(rpFloatHeightMax(paneRef.current), Math.max(RP_FLOAT_HEIGHT_MIN, Math.round(base + direction * 10)));
+      });
+    }
   };
   const scrollDocTo = (bottom) => {
     const scroller = paneRef.current?.closest(".workarea")?.querySelector(".doc-area");
@@ -1348,7 +1597,7 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
     <aside
       ref={paneRef}
       id="rightpane"
-      className={`rightpane rp-open${pinned ? " rp-pinned" : ""}${resizing ? " rp-resizing" : ""}${dragging ? " rp-dragging" : ""}`}
+      className={`rightpane rp-open${pinned ? " rp-pinned" : ""}${!pinned && floatHeight != null ? " rp-sized" : ""}${resizing || sizing ? " rp-resizing" : ""}${dragging ? " rp-dragging" : ""}`}
       data-tab={tab}
       data-kind={paneEntry ? "pane" : isWhiteboard ? "whiteboard" : "doc"}
       data-side={side}
@@ -1357,6 +1606,8 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
         "--rp-width": `${width}px`,
         // 拖过的浮卡用行内落点盖过主题默认 top/right；固定态贴边停靠，行内值让位给 CSS
         ...(floatPos && !pinned ? { top: `${floatPos.top}px`, left: `${floatPos.left}px`, right: "auto" } : null),
+        // 手动调过高度的浮卡定高，让 .rp-body 在内部滚动；固定态仍由 CSS 全高接管
+        ...(floatHeight != null && !pinned ? { height: `${floatHeight}px` } : null),
       }}
       aria-label={paneEntry ? t(paneEntry.title || paneEntry.id) : t(tab === "outline" ? (isWhiteboard ? "元素面板" : "大纲面板") : tab === "backlinks" ? "反链面板" : "历史面板")}
     >
@@ -1490,6 +1741,24 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
           onKeyDown={onResizeKeyDown}
         />
       )}
+      {/* 浮卡整体缩放（助手等面板槽位）：右下角拖动改宽高，键盘方向键同样可用。 */}
+      {paneEntry && !pinned && (
+        <div
+          className="rp-resize-corner"
+          role="slider"
+          aria-label={t("调整面板大小：左右改宽，上下改高")}
+          aria-orientation="vertical"
+          aria-valuemin={RP_FLOAT_HEIGHT_MIN}
+          aria-valuemax={Math.round(rpFloatHeightMax(paneRef.current))}
+          aria-valuenow={Math.round(floatHeight ?? paneRef.current?.getBoundingClientRect().height ?? 260)}
+          tabIndex={0}
+          onPointerDown={onFloatSizeDown}
+          onPointerMove={onFloatSizeMove}
+          onPointerUp={onFloatSizeUp}
+          onPointerCancel={onFloatSizeUp}
+          onKeyDown={onFloatSizeKeyDown}
+        />
+      )}
       <div ref={bodyRef} className="rp-body">
         {paneEntry ? (
           <PaneSlot entry={paneEntry} app={app} docId={docId} />
@@ -1607,9 +1876,12 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
 
 export function SearchOverlay({ app }) {
   const { t } = useI18n();
+  const [query, setQuery] = useState("");
   const [results, setResults] = useState(null);
+  const [providerGroups, setProviderGroups] = useState([]); // [{ id, label, items }]，空组已滤除
   const [err, setErr] = useState(null);
   const inputRef = useRef(null);
+  const seqRef = useRef(0); // 请求序号守卫：onInput 连发只认最后一发
   const open = Boolean(app.searchOpen);
   const mounted = usePresence(open);
 
@@ -1625,30 +1897,102 @@ export function SearchOverlay({ app }) {
   }, [app.searchNonce, open]);
 
   const runSearch = async (q) => {
-    const query = String(q || "").trim();
-    if (!query) {
-      setResults([]);
-      setErr(null);
-      return;
-    }
-    try {
-      const res = await api("GET", `/api/search?q=${encodeURIComponent(query)}&limit=20`);
-      setErr(null);
-      setResults(res.results || []);
-    } catch (e) {
-      setErr(e.message);
-      setResults([]);
-    }
+    const trimmed = String(q || "").trim();
+    setQuery(trimmed);
+    const seq = ++seqRef.current;
+    // 文档检索与各搜索贡献并行跑，各来源独立 catch 互不影响；seq 守卫丢弃过期轮次
+    const docPromise = trimmed
+      ? api("GET", `/api/search?q=${encodeURIComponent(trimmed)}&limit=20`)
+        .then((res) => ({ results: res.results || [], error: null }))
+        .catch((e) => ({ results: [], error: e.message }))
+      : Promise.resolve({ results: null, error: null });
+    const states = await Promise.all([
+      docPromise,
+      ...searchProvidersRegistry.all().map(async (provider) => {
+        try {
+          const items = await provider.search(trimmed);
+          return { id: provider.id, label: provider.label, items: Array.isArray(items) ? items : [] };
+        } catch (e) {
+          console.error(`[search] 搜索贡献 ${provider.id} 失败`, e);
+          return { id: provider.id, label: provider.label, items: [] };
+        }
+      }),
+    ]);
+    if (seq !== seqRef.current) return;
+    setErr(states[0].error);
+    setResults(states[0].results);
+    setProviderGroups(states.slice(1).filter((g) => g.items.length > 0));
   };
 
   const onInput = (e) => runSearch(e.target.value);
 
+  // 手机壳：搜索铺满整屏，系统返回 / 边缘返回先关搜索（历史哨兵见 mobile/back-button.js）。
+  // 选中结果要导航：先弹哨兵再开文档，否则新历史项落在哨兵之上
+  const isMobile = useMobileShell();
+  useEffect(() => {
+    if (!isMobile || !open) return undefined;
+    return armBackButton(() => app.closeSearch());
+  }, [isMobile, open]);
+  const openResult = (docId, blockId = null) => {
+    if (!isMobile) {
+      app.closeSearch();
+      app.openDoc(docId, { focusBlockId: blockId });
+      return;
+    }
+    dismissBackButton().then(() => app.openDoc(docId, { focusBlockId: blockId }));
+  };
+
+  // 注册表单调版本号：插件激活/卸载改变命令与搜索贡献时驱动重算（参照 command-palette）
+  const commandsVersion = useSyncExternalStore(commandsRegistry.subscribe, () => commandsRegistry.version);
+  const providersVersion = useSyncExternalStore(searchProvidersRegistry.subscribe, () => searchProvidersRegistry.version);
+  const commands = useMemo(() => {
+    return commandsRegistry.all().map((entry) => ({
+      // 插件命令以 owner 前缀展示（与命令面板同形），内核命令保持裸 id
+      id: entry.owner && entry.owner !== "kernel" ? `${entry.owner}:${entry.id}` : entry.id,
+      label: typeof entry.title === "string" ? t(entry.title) : String(entry.title || entry.id),
+      hotkey: entry.hotkey || "",
+      run: entry.run,
+    }));
+  }, [t, commandsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 快捷操作组：空查询按注册序展示前 8 条；有查询走 matchRank（精确 > 前缀 > 包含，label+英文 id 双候选）
+  const quickActions = useMemo(() => {
+    if (!query) return commands.slice(0, 8);
+    return commands
+      .map((item) => ({ ...item, rank: Math.max(matchRank(item.label, query), matchRank(item.id, query)) }))
+      .filter((item) => item.rank >= 0)
+      .sort((a, b) => b.rank - a.rank)
+      .slice(0, 8);
+  }, [commands, query, providersVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const runCommand = (item) => {
+    app.closeSearch();
+    try {
+      Promise.resolve(item.run?.(app))?.catch?.((e) => console.error(`[search] 命令 ${item.id}`, e));
+    } catch (e) {
+      console.error(`[search] 命令 ${item.id}`, e);
+    }
+  };
+
+  const runProviderItem = (item) => {
+    app.closeSearch();
+    try {
+      Promise.resolve(item.onSelect?.(app))?.catch?.((e) => console.error("[search] 搜索贡献条目", e));
+    } catch (e) {
+      console.error("[search] 搜索贡献条目", e);
+    }
+  };
+
   const onKeydown = (e) => {
     if (e.key === "Escape") app.closeSearch();
-    if (e.key === "Enter" && results?.length) {
-      const first = results[0];
-      app.closeSearch();
-      app.openDoc(first.docId, { focusBlockId: first.blockId });
+    // Enter：第一条文档结果优先；无文档结果且有关键词时落到第一个快捷操作
+    //（空查询不落——直接回车不该顺手执行第一条命令）
+    if (e.key === "Enter") {
+      if (results?.length) {
+        openResult(results[0].docId, results[0].blockId);
+        return;
+      }
+      if (query && quickActions[0]) runCommand(quickActions[0]);
     }
   };
 
@@ -1678,32 +2022,66 @@ export function SearchOverlay({ app }) {
           onInput={onInput}
           onKeyDown={onKeydown}
         />
+        {/* 手机壳没有 Esc 可按、搜索框又铺满整屏点不到蒙层：给一枚「取消」 */}
+        {isMobileShell() && (
+          <button type="button" className="m-search-cancel" onClick={() => app.closeSearch()}>{t("取消")}</button>
+        )}
         <div id="search-results" className="search-results">
           {err ? (
             <div className="sr-empty">{t("搜索失败：{error}", { error: err })}</div>
-          ) : !results ? (
-            <div className="sr-empty">{t("输入关键词搜索标题与正文…")}</div>
-          ) : results.length === 0 ? (
-            <div className="sr-empty">{t("无匹配结果")}</div>
           ) : (
-            results.map((doc) => (
-              <div key={doc.docId} className="sr-doc">
-                <div className="sr-doc-title">{doc.title}<span className="sr-doc-nb">{doc.notebookName}</span></div>
-                {doc.titleMatch && (
-                  <button className="sr-row" onClick={() => { app.closeSearch(); app.openDoc(doc.docId); }}>
-                    📄 <b>{t("打开文档")}</b>
-                  </button>
-                )}
-                {(doc.hits || []).map((h) => (
-                  <button key={h.blockId} className="sr-row"
-                    onClick={() => { app.closeSearch(); app.openDoc(doc.docId, { focusBlockId: h.blockId }); }}
-                  >
-                    <span className="sr-type">{h.type}</span>
-                    <span className="sr-snippet">{h.snippet}</span>
-                  </button>
-                ))}
-              </div>
-            ))
+            <>
+              {/* 快捷操作组 → 各搜索贡献组 → 文档结果（现状不变） */}
+              {quickActions.length > 0 && (
+                <div className="sr-group" data-sr-group="quick">
+                  <div className="sr-group-title">{t("快捷操作")}</div>
+                  {quickActions.map((item) => (
+                    <button key={item.id} className="sr-row" onClick={() => runCommand(item)}>
+                      <span className="sr-type">{item.hotkey || "⌘"}</span>
+                      <span className="sr-title">{item.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {providerGroups.map((group) => (
+                <div key={group.id} className="sr-group" data-sr-group={group.id}>
+                  <div className="sr-group-title">{group.label}</div>
+                  {group.items.map((item, at) => (
+                    <button
+                      key={item.id || at}
+                      className={`sr-row${item.done ? " is-done" : ""}`}
+                      data-sr-item={item.id ? `${group.id}:${item.id}` : undefined}
+                      onClick={() => runProviderItem(item)}
+                    >
+                      <span className="sr-title">{item.title}</span>
+                      {item.snippet ? <span className="sr-snippet">{item.snippet}</span> : null}
+                    </button>
+                  ))}
+                </div>
+              ))}
+              {!results ? (
+                <div className="sr-empty">{t("输入关键词搜索标题与正文…")}</div>
+              ) : results.length === 0 ? (
+                <div className="sr-empty">{t("无匹配结果")}</div>
+              ) : (
+                results.map((doc) => (
+                  <div key={doc.docId} className="sr-doc">
+                    <div className="sr-doc-title">{doc.title}<span className="sr-doc-nb">{doc.notebookName}</span></div>
+                    {doc.titleMatch && (
+                      <button className="sr-row" onClick={() => openResult(doc.docId)}>
+                        📄 <b>{t("打开文档")}</b>
+                      </button>
+                    )}
+                    {(doc.hits || []).map((h) => (
+                      <button key={h.blockId} className="sr-row" onClick={() => openResult(doc.docId, h.blockId)}>
+                        <span className="sr-type">{h.type}</span>
+                        <span className="sr-snippet">{h.snippet}</span>
+                      </button>
+                    ))}
+                  </div>
+                ))
+              )}
+            </>
           )}
         </div>
       </motion.div>

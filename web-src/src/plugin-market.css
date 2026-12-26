@@ -1,12 +1,22 @@
-/* 插件市场（plugin-manager.jsx 的「市场」视图）：目录状态条、搜索与筛选、任务进度、仓库地址直装 */
+/* 插件市场（plugin-manager.jsx 的「市场」视图）：顶部工具条、搜索与筛选、任务进度、折叠表单 */
+
+/* 顶部工具条（2026-12-18 重排）：源选择、目录状态与刷新、添加源与仓库直装两处折叠入口收进一行，
+   取代原先各占一通栏的「市场源」块 + 状态行 + 底部直装区。窄面板允许换行堆叠 */
+.cfg-market-bar {
+  display: flex; align-items: center; flex-wrap: wrap;
+  gap: 6px 10px; padding: 8px 14px; border-bottom: 1px solid var(--border);
+}
+.cfg-market-bar .bn-btn { flex: none; padding: 3px 10px; font-size: 12px; }
 .cfg-market-status {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 8px 14px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 8px;
+  flex: 1 1 auto; min-width: 0;
   font-size: 11px; color: var(--fg-faint); line-height: 1.6;
 }
-.cfg-market-status[data-remote-state="stale"],
-.cfg-market-status[data-remote-state="error"] { color: var(--warn); }
-.cfg-market-status .bn-btn { flex: none; padding: 3px 10px; font-size: 12px; }
+.cfg-market-status > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cfg-market-status span[data-remote-state="stale"],
+.cfg-market-status span[data-remote-state="error"] { color: var(--warn); }
+.cfg-market-source-select { width: auto; max-width: 220px; flex: 0 1 auto; }
+.cfg-market-actions { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
 .cfg-market-tools { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
 .cfg-market-tools .cfg-input { flex: 1 1 160px; width: auto; min-width: 0; }
 .cfg-market-job {
@@ -25,35 +35,39 @@
 /* 插件管理里的实心按钮禁用即置灰：全局 button:disabled 只降透明度，强调色淡了仍是一块醒目的色，
    看不出「点了安装/更新以后不可点」。换成中性灰，明暗随令牌走 */
 .cfg-plugins .bn-btn.primary:disabled { background: var(--border); border-color: var(--border); color: var(--fg-mute); opacity: 1; }
-.cfg-market-source { padding: 12px 14px 14px; border-top: 1px solid var(--border); }
-.cfg-market-source .cfg-desc { margin-top: 2px; }
-.cfg-market-source-row { display: flex; gap: 8px; margin-top: 8px; }
-.cfg-market-source-row .cfg-input { flex: 1; width: auto; min-width: 0; }
+/* 折叠表单（2026-12-18）：添加市场源与仓库直装的输入行，展开时紧贴工具条下沿。
+   提示文案（签名验签 / 支持的地址格式）折到整行垫底，不与输入框抢横向空间 */
+.cfg-market-reveal {
+  display: flex; align-items: center; flex-wrap: wrap;
+  gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--border);
+  animation: cfg-market-reveal 0.16s ease;
+}
+.cfg-market-reveal .cfg-input { flex: 1 1 180px; width: auto; min-width: 0; }
+.cfg-market-reveal .bn-btn { flex: none; }
+.cfg-market-reveal > .cfg-desc { flex-basis: 100%; margin: 0; }
 
-/* 市场源选择：官方 + 保存的自定义源；新增一行名称 + 地址 */
-.cfg-market-sources {
-  display: grid;
-  gap: 6px;
-  padding: 10px 14px 0;
-  margin-bottom: 10px;
+/* 折叠入口按钮：描边小钮加一枚自绘 V 字箭头，收起朝右、展开转正朝下 */
+.cfg-market-toggle { display: inline-flex; align-items: center; gap: 6px; }
+.cfg-market-toggle-caret {
+  width: 5px; height: 5px; flex: none;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.15s ease;
 }
-.cfg-market-sources .cfg-market-source-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
+.cfg-market-toggle[aria-expanded="true"] .cfg-market-toggle-caret { transform: rotate(45deg); }
+@keyframes cfg-market-reveal {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: none; }
 }
-.cfg-market-sources select.cfg-input,
-.cfg-market-sources input.cfg-input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.cfg-market-sources .bn-btn {
-  flex: 0 0 auto;
+@media (prefers-reduced-motion: reduce) {
+  .cfg-market-reveal { animation: none; }
 }
 
-/* 伴生服务（2026-12-08 信任模型）：市场卡片的「后台服务」徽标、已安装页待批准行的警示态 */
+/* 伴生服务（2026-12-08 信任模型）：市场卡片的「后台服务」徽标、已安装页待批准行的警示态。
+   待批准的警示底色要压过下面卡片化规则的 --card 底色，故带 .cfg-plugins 提高一级优先级 */
 .cfg-service-badge { color: var(--warn); border-color: var(--warn); background: var(--warn-soft); }
-.cfg-plugin-row[data-awaiting-trust="true"] { background: var(--accent-soft); }
+.cfg-plugins .cfg-plugin-row[data-awaiting-trust="true"] { background: var(--accent-soft); }
 .cfg-trust-hint { color: var(--warn); font-size: 12px; line-height: 1.6; }
 .cfg-trust-hint strong { font-weight: 600; }
 
@@ -103,3 +117,84 @@
 }
 .cfg-seams-select { max-width: 300px; flex: 0 1 260px; }
 .cfg-seams-issue { flex-basis: 100%; margin-top: 0; }
+
+/* 已安装列表卡片化（2026-12-17）：每枚插件一个圆角框，替代分隔线长列表。
+   只作用于带 cfg-installed-row 的已装行，市场行维持原行式布局；
+   卡片只动几何与描边，颜色全走主题令牌（卡片底 var(--card) 浮在面板底 var(--bg) 上）。
+   行仍是 cfg-plugins 的直接子元素，相邻外边距塌缩成统一的 10px 间距 */
+.cfg-plugins .cfg-installed-row {
+  margin: 10px 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+}
+/* 行式列表的 :last-child 去底边规则在此不再适用：卡片四边都是完整的描边 */
+.cfg-plugins .cfg-installed-row:last-child { border-bottom: 1px solid var(--border); }
+
+/* 市场列表小卡片化（2026-12-18）：目录条目一枚一格的多列网格，宽度随面板自适应列数。
+   卡内仍是「图标 | 名称区」一行 + 动作钮整行沉底；空态（没有匹配/错误）横跨整行。
+   行仍带 data-entry 等冒烟钩子，这里只动几何与描边，颜色与已装卡片同一套主题令牌 */
+.cfg-plugins .cfg-space-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  gap: 10px;
+  padding: 12px 14px;
+}
+.cfg-plugins .cfg-space-list .cfg-empty { grid-column: 1 / -1; }
+.cfg-plugins .cfg-space-list .cfg-space-row {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+}
+/* 卡内纵向节律（2026-12-19）：网格把同行卡片拉成等高，多余高度不再按默认 stretch 摊给两行
+  （那会让动作钮跟着简介长短浮在半空），而是全部落进「内容 / 动作钮」之间——动作钮整行沉到
+  卡底，同一网格行里所有按钮落在同一条基线上；行间 gap 10px 仍是最小间隔 */
+.cfg-plugins .cfg-space-list .cfg-space-row { align-content: space-between; }
+/* 简介超过四行以省略号收束：长简介（如待办清单）不再把整行网格撑出参差的高度，
+   全文悬停可见（renderEntryRow 在简介上带了 title） */
+.cfg-plugins .cfg-space-list .cfg-plugin-row .cfg-desc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+.cfg-plugins .cfg-space-list .cfg-space-actions { flex-basis: 100%; justify-content: flex-end; }
+.cfg-plugins .cfg-space-list .cfg-space-actions .bn-btn { flex: 1 1 auto; min-width: 96px; }
+/* 窄卡里徽标不拆字：胶囊内不换行，放不下时整枚掉到名称下一行（长名 + 多徽标的条目，如 Material 文件图标） */
+.cfg-plugins .cfg-space-list .cfg-space-name { flex-wrap: wrap; row-gap: 4px; }
+.cfg-plugins .cfg-space-list .cfg-badge { white-space: nowrap; }
+
+/* 插件详情页（2026-12-19）：点市场/更新卡片进入（点在动作钮上不算）——全文简介、能力声明与安装入口。
+   进出都是 140ms 淡出再换内容（openDetail/closeDetail 编排）：列表淡出→详情淡入，返回反向；
+   动画只有透明度与 4px 上浮，遵循 prefers-reduced-motion */
+.cfg-plugins .cfg-space-list .cfg-space-row { cursor: pointer; }
+/* 悬停描边加深一档提示可点（令牌取色：亮色变深、暗色变亮） */
+.cfg-plugins .cfg-space-list .cfg-space-row:hover { border-color: var(--fg-faint); }
+.cfg-plugin-detail { animation: cfg-detail-in 0.18s ease; }
+.cfg-plugin-detail.cfg-detail-leave { animation: cfg-detail-out 0.14s ease forwards; }
+.cfg-plugins .cfg-list-leave { animation: cfg-detail-out 0.14s ease forwards; }
+@keyframes cfg-detail-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes cfg-detail-out { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .cfg-plugin-detail, .cfg-plugin-detail.cfg-detail-leave, .cfg-plugins .cfg-list-leave { animation: none; }
+}
+.cfg-detail-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+.cfg-detail-title { font-size: 13px; font-weight: 600; letter-spacing: 1px; color: var(--fg-mute); }
+.cfg-detail-body { padding: 12px 14px; }
+.cfg-detail-card {
+  display: flex; flex-wrap: wrap; align-content: space-between; gap: 8px 12px;
+  padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--card);
+}
+.cfg-detail-card .cfg-space-icon { width: 28px; font-size: 22px; text-align: center; line-height: 1; padding-top: 2px; }
+.cfg-detail-card .cfg-space-main { flex: 1 1 auto; min-width: 0; }
+/* 简介全文：比卡片的 11px 弱化字大一档、用正文色——详情页里它就是主角 */
+.cfg-detail-desc { margin-top: 8px; font-size: 12px; color: var(--fg); line-height: 1.8; overflow-wrap: anywhere; white-space: pre-wrap; }
+.cfg-detail-lines { flex-basis: 100%; margin-top: 2px; }
+.cfg-detail-lines .cfg-desc { margin-top: 3px; }
+.cfg-detail-card .cfg-space-actions { flex-basis: 100%; }
+.cfg-detail-card .cfg-space-actions .bn-btn { flex: 1 1 auto; padding: 6px 10px; }

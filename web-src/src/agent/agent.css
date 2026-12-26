@@ -338,16 +338,14 @@
   outline-offset: 2px;
 }
 
-/* ---------- 窄屏：整屏浮层时放大点击区 ---------- */
-@media (max-width: 640px) {
-  .agent-pane { padding: 12px; }
-  .agent-new { min-height: 44px; }
-  .agent-input .agent-send { width: 44px; height: 44px; } /* 圆形键放大触达面 */
-  .agent-input { min-height: calc(1.5 * 14px + 69px); } /* 工具行随之长到 44px */
-  .agent-tool-head { min-height: 44px; }
-  .agent-suggest { min-height: 44px; }
-  .agent-status-text { display: none; } /* 极窄栏只留状态点，title 兜语义 */
-}
+/* ---------- 手机壳：面板页铺满整屏，放大点击区（判定见 mobile/shell.js） ---------- */
+:root[data-shell="mobile"] .agent-pane { padding: 12px; padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+:root[data-shell="mobile"] .agent-new { min-height: 44px; }
+:root[data-shell="mobile"] .agent-input .agent-send { width: 44px; height: 44px; } /* 圆形键放大触达面 */
+:root[data-shell="mobile"] .agent-input { min-height: calc(1.5 * 14px + 69px); } /* 工具行随之长到 44px */
+:root[data-shell="mobile"] .agent-tool-head { min-height: 44px; }
+:root[data-shell="mobile"] .agent-suggest { min-height: 44px; }
+:root[data-shell="mobile"] .agent-status-text { display: none; } /* 极窄栏只留状态点，title 兜语义 */
 
 /* ---------- 减少动态：位移瞬时落位，保留必要的状态反馈 ---------- */
 @media (prefers-reduced-motion: reduce) {

@@ -178,11 +178,16 @@ try {
   check("再次点击隐藏拼接视图", await waitFor(() => cdp.eval(`!document.querySelector('.subdocs-preview') && document.querySelector('#btn-subdocs-preview').getAttribute('aria-pressed') === 'false'`)));
 
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-  await waitFor(() => cdp.eval(`Boolean(document.querySelector('#btn-subdocs-preview'))`));
-  await cdp.eval(`document.querySelector('#btn-subdocs-preview').click()`);
+  // 手机壳：面包屑行不再渲染，拼接开关收进「更多」底部面板（见 smoke_mobile_ui.mjs）
+  await waitFor(() => cdp.eval(`document.documentElement.dataset.shell === "mobile" && Boolean(document.getElementById("btn-more"))`));
+  await cdp.eval(`document.getElementById("btn-more").click()`);
+  await waitFor(() => cdp.eval(`Boolean(document.querySelector(".m-sheet-overlay #btn-subdocs-preview"))`));
+  await cdp.eval(`document.querySelector(".m-sheet-overlay #btn-subdocs-preview").click()`);
   check("移动端可开启拼接视图", await waitFor(() => cdp.eval(`document.querySelectorAll('.subdocs-preview-body .bn-block').length >= 4`)));
+  await cdp.eval(`document.querySelector(".m-sheet-cancel").click()`);
+  await waitFor(() => cdp.eval(`!document.querySelector(".m-sheet-overlay")`));
   const mobile = await cdp.eval(`(() => {
-    const button = document.querySelector('#btn-subdocs-preview').getBoundingClientRect();
+    const button = document.querySelector('#btn-more').getBoundingClientRect();
     const preview = document.querySelector('.subdocs-preview').getBoundingClientRect();
     return { buttonLeft: button.left, buttonRight: button.right, previewLeft: preview.left, previewRight: preview.right, width: innerWidth };
   })()`);
@@ -195,12 +200,15 @@ try {
   check("UI 运行零异常", errors.length === 0, JSON.stringify(errors).slice(0, 300));
   console.log(`截图目录：${shotDir}`);
 } finally {
+  // 先让浏览器自己退：spawn 到的是启动器，只 browser.kill() 会留下整树无头 Edge 僵尸
+  try { await cdp?.send("Browser.close"); } catch { /* 已断开 */ }
   if (cdp) cdp.ws.close();
   browser.kill("SIGTERM");
   server.kill("SIGTERM");
-  await sleep(300);
-  fs.rmSync(dataDir, { recursive: true, force: true });
-  fs.rmSync(profile, { recursive: true, force: true });
+  // 浏览器收到 Browser.close 后还要一小会儿才放开 profile：带重试，占用时保留
+  await sleep(600);
+  try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* 临时目录保留 */ }
+  try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* Edge 退出后自动释放 */ }
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

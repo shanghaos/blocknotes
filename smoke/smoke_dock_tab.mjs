@@ -5,7 +5,8 @@
 // 列这些面板、也不会把它们从页签里搬走；页签切走再切回状态保留；插件管理「配置」按
 // 形态路由；宿主重载后仍在的插件页签保留并换新面板；插件页签刷新后原样恢复（停在
 // 插件页签就翻回插件视图，残留 hash 不抢视图），插件已不在的恢复页签在启动时收掉；
-// 停用插件或切到没装它的空间后页签收掉；原生 settings 形态照旧开在设置里；全程零页面异常。
+// 停用插件或切到没装它的空间后页签收掉；原生 settings 形态照旧开在设置里；插件页签
+// 右键「在右侧栏中打开」主区/侧栏互斥搬入、刷新恢复、✕ 只收侧栏；全程零页面异常。
 // 用法：node smoke/smoke_dock_tab.mjs
 
 import { spawn } from "node:child_process";
@@ -531,6 +532,72 @@ try {
   check("S9 原生页签形态：点 dock 图标开主区页签", naTabOpened && await waitFor(async () => await inPluginView(NA_TAB_KEY, "#native-tab-panel"), 5000, 100));
   await cdp.eval(`window.__bnApp.closePluginTab(${JSON.stringify(NA_TAB_KEY)})`);
   await waitFor(async () => await cdp.eval(`window.__bnApp.view !== "plugin" || window.__bnApp.pluginTab?.key !== ${JSON.stringify(NA_TAB_KEY)}`), 5000, 100);
+
+  // ---------- S9.8 插件页签在右侧栏打开：dock element 单实例，主区/侧栏互斥 ----------
+  // 页签右键「在右侧栏中打开」：主区让位回文档视图，面板搬进侧栏且照常交互（不重挂）；
+  // 点主区页签接管时侧栏让位、面板搬回；刷新后侧栏开着插件面板原样恢复；侧栏 ✕ 只收
+  // 侧栏展示，主区页签保留。
+  const sidePanel = (key) => `.side-plugin-view > ${PANEL(key)}`;
+  await clickDock(SY_KEY);
+  await waitView(SY_KEY);
+  check("S9.8 前置：夹具页签开在主区", await waitFor(async () => await inPluginView(SY_KEY, "#sy-fixture-name"), 8000, 100), await view());
+  await cdp.eval(`(() => {
+    const el = document.querySelector('#tabs .tab[data-plugin-tab="${SY_KEY}"]');
+    el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 60, clientY: 40 }));
+  })()`);
+  const sideMenu = await cdp.eval(`(() => {
+    const menu = document.querySelector(".bn-static-menu");
+    return menu ? [...menu.querySelectorAll(".bn-float-item")].map((b) => b.textContent.trim()) : [];
+  })()`);
+  check("S9.8 插件页签菜单为「在右侧栏中打开 + 关闭」", sideMenu.length === 2 && sideMenu[0] === "在右侧栏中打开" && sideMenu[1] === "关闭", JSON.stringify(sideMenu));
+  await cdp.eval(`[...document.querySelectorAll(".bn-static-menu .bn-float-item")].find((el) => el.textContent.trim() === "在右侧栏中打开")?.click()`);
+  const sideTaken = await waitFor(async () => await cdp.eval(
+    `window.__bnApp.sideOpen === true && window.__bnApp.sidePluginKey === ${JSON.stringify(SY_KEY)} && window.__bnApp.view === "doc"`), 5000, 100);
+  const sidePlaced = await cdp.eval(`(() => ({
+    inSidePane: Boolean(document.querySelector(${JSON.stringify(sidePanel(SY_KEY))})),
+    inMainTab: Boolean(document.querySelector(${JSON.stringify(tabPanel(SY_KEY))})),
+    sideTab: Boolean(document.querySelector(${JSON.stringify(`.side-tab[data-side-plugin="${SY_KEY}"]`)})),
+  }))()`);
+  check("S9.8 右键打开后面板搬进侧栏、主区让位回文档视图",
+    sideTaken && sidePlaced.inSidePane && !sidePlaced.inMainTab && sidePlaced.sideTab, JSON.stringify({ sideTaken, ...sidePlaced }));
+  await cdp.eval(`(() => {
+    const input = document.querySelector(${JSON.stringify(`${sidePanel(SY_KEY)} #sy-fixture-name`)});
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, "side-secret");
+    document.querySelector(${JSON.stringify(`${sidePanel(SY_KEY)} #sy-fixture-save`)}).click();
+  })()`);
+  const sideSaved = await cdp.eval(`document.querySelector(${JSON.stringify(`${sidePanel(SY_KEY)} #sy-fixture-state`)})?.textContent || ""`);
+  check("S9.8 侧栏里的面板照常交互（保存生效）", sideSaved === "已保存", sideSaved);
+  check("S9.8 侧栏面板仍是原实例（init 没有重跑）", await cdp.eval(`window.__syFixture.inits === 1`), await cdp.eval(`JSON.stringify(window.__syFixture)`));
+  // 主区接管：侧栏让位，面板搬回主区页签
+  await cdp.eval(`document.querySelector('#tabs .tab[data-plugin-tab="${SY_KEY}"]')?.click()`);
+  await waitView(SY_KEY);
+  const takeBack = await cdp.eval(`(() => ({
+    view: window.__bnApp.view,
+    sideKey: window.__bnApp.sidePluginKey,
+    inMain: Boolean(document.querySelector(${JSON.stringify(tabPanel(SY_KEY))})),
+    inSide: Boolean(document.querySelector(${JSON.stringify(sidePanel(SY_KEY))})),
+    sideTabGone: !document.querySelector(${JSON.stringify(`.side-tab[data-side-plugin="${SY_KEY}"]`)}),
+  }))()`);
+  check("S9.8 点主区页签接管：侧栏让位，面板搬回主区",
+    takeBack.view === "plugin" && takeBack.sideKey === null && takeBack.inMain && !takeBack.inSide && takeBack.sideTabGone, JSON.stringify(takeBack));
+  // 再开到侧栏，刷新后原样恢复（sidePluginKey 随工作区持久化）
+  await cdp.eval(`window.__bnApp.openPluginInSide(${JSON.stringify(SY_KEY)})`);
+  await waitFor(async () => await cdp.eval(
+    `window.__bnApp.sidePluginKey === ${JSON.stringify(SY_KEY)} && Boolean(document.querySelector(${JSON.stringify(sidePanel(SY_KEY))}))`), 5000, 100);
+  await cdp.send("Page.reload", { ignoreCache: true });
+  const sideRestored = await waitFor(async () => await cdp.eval(
+    `window.__bnApp && window.__bnApp.sideOpen === true && window.__bnApp.sidePluginKey === ${JSON.stringify(SY_KEY)}`
+    + ` && window.__bnApp.view === "doc" && Boolean(document.querySelector(${JSON.stringify(sidePanel(SY_KEY))}))`),
+    25000, 300);
+  check("S9.8 刷新后侧栏插件面板原样恢复（不动主区文档视图）", sideRestored, JSON.stringify(await view()));
+  // 侧栏页签 ✕：只收侧栏展示，主区页签保留
+  await cdp.eval(`document.querySelector(${JSON.stringify(`.side-tab[data-side-plugin="${SY_KEY}"] .tab-close`)})?.click()`);
+  const sideClosed = await waitFor(async () => await cdp.eval(
+    `window.__bnApp.sidePluginKey === null && !document.querySelector(".side-plugin-view") && !document.querySelector(${JSON.stringify(`.side-tab[data-side-plugin="${SY_KEY}"]`)})`), 5000, 100);
+  check("S9.8 侧栏页签 ✕ 收起插件，主区页签保留", sideClosed && await hasTab(SY_KEY), JSON.stringify(await view()));
+  // 收尾：合上侧栏，S10 的布局回归默认
+  await cdp.eval(`if (window.__bnApp.sideOpen) window.__bnApp.toggleSidePane();`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.sideOpen === false`), 5000, 100);
 
   // ---------- S10 切空间：没装的插件页签收掉；还在的保留；在那边停用也收掉 ----------
   // 新空间首次挂载会自动装上全部默认插件（同步助手在内），夹具插件则只在默认空间

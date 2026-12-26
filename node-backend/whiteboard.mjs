@@ -14,8 +14,13 @@ export const MOKI_COLORS = new Set([
 ]);
 
 export const WHITEBOARD_ELEMENT_KINDS = new Set([
-  "note", "text", "rectangle", "ellipse", "triangle", "diamond",
-  "cloud", "star", "arrow", "draw", "image", "file", "link", "mindmap",
+  "note", "text", "arrow", "draw", "image", "file", "link", "mindmap",
+  // 基本形状 + 流程图符号 + 网络与云图示（与 rust/src/whiteboard.rs GEO_KINDS 对齐）
+  "rectangle", "round-rectangle", "ellipse", "triangle", "diamond", "cloud", "star",
+  "terminator", "parallelogram", "document", "predefined-process", "cylinder", "manual-input",
+  "hexagon", "off-page-connector", "delay", "display",
+  "server", "user", "laptop", "monitor", "phone", "router", "exchange", "firewall", "globe",
+  "storage", "dataflow", "document-file", "lock", "gear",
 ]);
 
 export const ALIGNMENT_MODES = new Set([

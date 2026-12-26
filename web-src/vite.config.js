@@ -1,6 +1,31 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+// 清空产物目录但保留 web/m/（移动端独立前端的产物，见 web-mobile/）。
+// 原先 emptyOutDir: true 一次构建会把 web/m/ 连删，移动端就得重装构建。
+function emptyOutDirKeepM() {
+  return {
+    name: "empty-out-dir-keep-m",
+    // 仅构建期生效：vite dev 启动与重启同样会跑 buildStart（initServer），不拦的话
+    // 每次 pnpm dev 都把桌面产物清空——开发页的 import map 指向 /assets/sdk.js
+    // （内核从 web/ 伺服的构建产物），清空后原生插件会全部「Failed to fetch
+    // dynamically imported module」
+    apply: "build",
+    buildStart() {
+      const here = path.dirname(fileURLToPath(import.meta.url));
+      const outDir = path.resolve(here, "../web");
+      if (!fs.existsSync(outDir)) return;
+      for (const entry of fs.readdirSync(outDir)) {
+        if (entry === "m") continue; // 移动端产物保留
+        fs.rmSync(path.join(outDir, entry), { recursive: true, force: true });
+      }
+    },
+  };
+}
 
 // 产物出插件根的 web/（后端静态伺服目录）；base '/' 与服务根一致。
 // 原生插件经 import map 共享宿主依赖（设计 §3.4）：react/react-dom（含 jsx-runtime）
@@ -9,7 +34,7 @@ import tailwindcss from "@tailwindcss/vite";
 // index.html 的 import map 解析到同一份模块实例（React 全局只有一份）。
 // chunkFileNames 去 hash：固定文件名是 import map 的前提（产物本就 no-store）。
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), emptyOutDirKeepM()],
   base: "/",
   resolve: {
     // shadcn 组件约定 @/ 别名（components.json aliases 同源）；
@@ -18,7 +43,7 @@ export default defineConfig({
   },
   build: {
     outDir: "../web",
-    emptyOutDir: true,
+    emptyOutDir: false, // 由 emptyOutDirKeepM 插件接管（保留 m/）
     rollupOptions: {
       // SDK 入口没人 import，必须保住导出面（插件经 import map 消费）
       preserveEntrySignatures: "exports-only",

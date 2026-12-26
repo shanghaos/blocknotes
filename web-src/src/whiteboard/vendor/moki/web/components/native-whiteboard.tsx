@@ -13,7 +13,10 @@ import {
   AlignLeft,
   AlignRight,
   AlertTriangle,
+  ArrowLeftRight,
+  ArrowRight,
   Bold,
+  Check,
   ClipboardPaste,
   ChevronDown,
   ChevronRight,
@@ -40,6 +43,7 @@ import {
   Redo2,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   StepBack,
   StepForward,
   Trash2,
@@ -83,15 +87,24 @@ import {
 } from "../../whiteboard/native-whiteboard-model.js";
 import {
   addMindMapChild,
+  applyMindMapTheme,
+  getMindMapTheme,
   isMindMapNode,
   isMindMapShapeHidden,
+  MIND_MAP_THEMES,
   mindMapChildren,
   mindMapDescendantIds,
+  mindMapMapId,
   mindMapParentId,
+  mindMapThemeId,
   promoteMindMapNode,
   reparentMindMapNode,
   synchronizeMindMapSnapshot,
   toggleMindMapBranch,
+  updateMindMapEdgeStyle,
+  updateMindMapNodeStyle,
+  type MindMapNodeStylePatch,
+  type MindMapThemeId,
 } from "../../whiteboard/mind-map.js";
 import type { DesktopUpdateStatus } from "../../shared/desktop-update-contract.js";
 import type {
@@ -197,13 +210,39 @@ declare global {
   }
 }
 
+// 基本形状 + 流程图符号 + 网络与云图示：渲染集中在 traceGeoPath / traceGeoDetail
 export type NativeGeoShape =
   | "rectangle"
+  | "round-rectangle"
   | "ellipse"
   | "triangle"
   | "diamond"
   | "cloud"
-  | "star";
+  | "star"
+  | "terminator"
+  | "parallelogram"
+  | "document"
+  | "predefined-process"
+  | "cylinder"
+  | "manual-input"
+  | "hexagon"
+  | "off-page-connector"
+  | "delay"
+  | "display"
+  | "server"
+  | "user"
+  | "laptop"
+  | "monitor"
+  | "phone"
+  | "router"
+  | "exchange"
+  | "firewall"
+  | "globe"
+  | "storage"
+  | "dataflow"
+  | "document-file"
+  | "lock"
+  | "gear";
 export type NativeShapeId = string;
 export type NativeEditorSnapshot = WhiteboardSnapshot;
 export type NativeVecLike = { x: number; y: number };
@@ -240,6 +279,21 @@ export const NATIVE_COLOR_OPTIONS = [
   { value: "light-red", label: "浅红", hex: "#f47b7b" },
 ] as const;
 export type NativeCanvasColor = (typeof NATIVE_COLOR_OPTIONS)[number]["value"];
+
+const MIND_MAP_NODE_SHAPES: ReadonlyArray<{ geo: string; label: string; icon: React.ReactNode }> = [
+  { geo: "round-rectangle", label: "圆角矩形", icon: <span className="block h-3 w-4 rounded-[4px] border border-current" /> },
+  { geo: "rectangle", label: "矩形", icon: <span className="block h-3 w-4 border border-current" /> },
+  { geo: "ellipse", label: "椭圆", icon: <span className="block h-3 w-4 rounded-[50%] border border-current" /> },
+  { geo: "diamond", label: "菱形", icon: <span className="block h-3 w-3 rotate-45 border border-current" /> },
+];
+
+const MIND_MAP_EDGE_STYLES: ReadonlyArray<{ style: NativeArrowStyle; label: string; icon: React.ReactNode }> = [
+  { style: "line", label: "直线", icon: <Minus size={16} /> },
+  { style: "single", label: "箭头", icon: <ArrowRight size={16} /> },
+  { style: "double", label: "双向箭头", icon: <ArrowLeftRight size={16} /> },
+  { style: "dashed", label: "虚线", icon: <span className="block w-4 border-t-2 border-dashed border-current" /> },
+];
+
 export type NativeGeoPaintStyle = {
   strokeEnabled: boolean;
   strokeColor: NativeCanvasColor;
@@ -2180,6 +2234,64 @@ export class NativeWhiteboardEditor {
     return mindMapChildren(this.store.snapshot, nodeId).length > 0;
   }
 
+  /** 当前恰好选中单个思维导图节点时返回其 id，供宿主层快捷键复用。 */
+  getSelectedMindMapNodeId(): string | undefined {
+    const ids = this.getSelectedShapeIds();
+    if (ids.length !== 1) return undefined;
+    const shape = this.getShape(ids[0]!);
+    return isMindMapNode(shape) ? shape.id : undefined;
+  }
+
+  /** 选中节点所属导图的主题 id。 */
+  getSelectedMindMapTheme(): MindMapThemeId | undefined {
+    const nodeId = this.getSelectedMindMapNodeId();
+    if (!nodeId) return undefined;
+    const shape = this.getShape(nodeId);
+    const mapId = mindMapMapId(shape);
+    return mapId ? mindMapThemeId(this.store.snapshot, mapId) : undefined;
+  }
+
+  /** 对整个导图应用配色主题。 */
+  applyThemeToSelectedMindMap(themeId: MindMapThemeId): boolean {
+    const nodeId = this.getSelectedMindMapNodeId();
+    if (!nodeId) return false;
+    const mapId = mindMapMapId(this.getShape(nodeId));
+    if (!mapId) return false;
+    let applied = false;
+    this.store.mutate((snapshot) => {
+      applied = applyMindMapTheme(snapshot, mapId, themeId);
+      if (applied) touchPageEdited(snapshot, this.getCurrentPageId());
+    });
+    if (applied) this.refresh?.();
+    return applied;
+  }
+
+  /** 修改选中思维导图节点的样式。 */
+  updateSelectedMindMapNodeStyle(patch: MindMapNodeStylePatch): boolean {
+    const nodeId = this.getSelectedMindMapNodeId();
+    if (!nodeId) return false;
+    let updated = false;
+    this.store.mutate((snapshot) => {
+      updated = updateMindMapNodeStyle(snapshot, nodeId, patch);
+      if (updated) touchPageEdited(snapshot, this.getCurrentPageId());
+    });
+    if (updated) this.refresh?.();
+    return updated;
+  }
+
+  /** 修改选中节点对应入边的线型。 */
+  updateSelectedMindMapEdgeStyle(arrowStyle: NativeArrowStyle): boolean {
+    const nodeId = this.getSelectedMindMapNodeId();
+    if (!nodeId) return false;
+    let updated = false;
+    this.store.mutate((snapshot) => {
+      updated = updateMindMapEdgeStyle(snapshot, nodeId, arrowStyle);
+      if (updated) touchPageEdited(snapshot, this.getCurrentPageId());
+    });
+    if (updated) this.refresh?.();
+    return updated;
+  }
+
   createShapes(input: Array<Partial<NativeWhiteboardShape> & { type: string }>): void {
     const pageId = this.getCurrentPageId();
     this.store.mutate((snapshot) => {
@@ -2909,15 +3021,323 @@ function traceGeoPath(
     context.arc(bounds.center.x, bounds.y + radius, radius * 1.15, Math.PI, 0);
     context.arc(bounds.x + bounds.w - radius, bounds.center.y, radius, -Math.PI / 2, Math.PI / 2);
     context.closePath();
+  } else if (geo === "round-rectangle") {
+    context.roundRect(bounds.x, bounds.y, bounds.w, bounds.h, Math.min(18, bounds.w / 8, bounds.h / 8));
+  } else if (geo === "terminator") {
+    context.roundRect(bounds.x, bounds.y, bounds.w, bounds.h, Math.min(bounds.w, bounds.h) / 2);
+  } else if (geo === "parallelogram") {
+    const slant = Math.min(bounds.w * 0.22, bounds.h * 0.6);
+    context.moveTo(bounds.x + slant, bounds.y);
+    context.lineTo(bounds.x + bounds.w, bounds.y);
+    context.lineTo(bounds.x + bounds.w - slant, bounds.y + bounds.h);
+    context.lineTo(bounds.x, bounds.y + bounds.h);
+    context.closePath();
+  } else if (geo === "document") {
+    const amp = Math.max(2, Math.min(bounds.h * 0.12, bounds.w * 0.06));
+    context.moveTo(bounds.x, bounds.y);
+    context.lineTo(bounds.x + bounds.w, bounds.y);
+    context.lineTo(bounds.x + bounds.w, bounds.y + bounds.h - amp);
+    context.quadraticCurveTo(bounds.x + bounds.w * 0.75, bounds.y + bounds.h + amp * 0.7, bounds.center.x, bounds.y + bounds.h - amp);
+    context.quadraticCurveTo(bounds.x + bounds.w * 0.25, bounds.y + bounds.h - amp * 2.7, bounds.x, bounds.y + bounds.h - amp);
+    context.closePath();
+  } else if (geo === "cylinder") {
+    const rx = bounds.w / 2;
+    const ry = Math.max(2, Math.min(bounds.h * 0.18, bounds.w * 0.14));
+    context.ellipse(bounds.center.x, bounds.y + ry, rx, ry, 0, 0, Math.PI * 2);
+    context.moveTo(bounds.x, bounds.y + ry);
+    context.lineTo(bounds.x, bounds.y + bounds.h - ry);
+    context.ellipse(bounds.center.x, bounds.y + bounds.h - ry, rx, ry, 0, Math.PI, 0, true);
+    context.lineTo(bounds.x + bounds.w, bounds.y + ry);
+    context.closePath();
+  } else if (geo === "manual-input") {
+    const slope = Math.min(bounds.h * 0.42, bounds.w * 0.24);
+    context.moveTo(bounds.x, bounds.y + slope);
+    context.lineTo(bounds.x + bounds.w, bounds.y);
+    context.lineTo(bounds.x + bounds.w, bounds.y + bounds.h);
+    context.lineTo(bounds.x, bounds.y + bounds.h);
+    context.closePath();
+  } else if (geo === "hexagon") {
+    const inset = Math.min(bounds.w * 0.18, bounds.w / 2, bounds.h / 2);
+    context.moveTo(bounds.x + inset, bounds.y);
+    context.lineTo(bounds.x + bounds.w - inset, bounds.y);
+    context.lineTo(bounds.x + bounds.w, bounds.center.y);
+    context.lineTo(bounds.x + bounds.w - inset, bounds.y + bounds.h);
+    context.lineTo(bounds.x + inset, bounds.y + bounds.h);
+    context.lineTo(bounds.x, bounds.center.y);
+    context.closePath();
+  } else if (geo === "off-page-connector") {
+    const nose = Math.min(bounds.h * 0.38, bounds.h / 2);
+    context.moveTo(bounds.x, bounds.y);
+    context.lineTo(bounds.x + bounds.w, bounds.y);
+    context.lineTo(bounds.x + bounds.w, bounds.y + bounds.h - nose);
+    context.lineTo(bounds.center.x, bounds.y + bounds.h);
+    context.lineTo(bounds.x, bounds.y + bounds.h - nose);
+    context.closePath();
+  } else if (geo === "delay") {
+    const r = Math.min(bounds.h / 2, bounds.w);
+    context.moveTo(bounds.x, bounds.y);
+    context.lineTo(bounds.x + bounds.w - r, bounds.y);
+    context.arc(bounds.x + bounds.w - r, bounds.center.y, r, -Math.PI / 2, Math.PI / 2);
+    context.lineTo(bounds.x, bounds.y + bounds.h);
+    context.closePath();
+  } else if (geo === "display") {
+    const r = Math.min(bounds.h / 2, bounds.w);
+    const tip = Math.min(bounds.w * 0.2, r);
+    context.moveTo(bounds.x + tip, bounds.y);
+    context.lineTo(bounds.x + bounds.w - r, bounds.y);
+    context.arc(bounds.x + bounds.w - r, bounds.center.y, r, -Math.PI / 2, Math.PI / 2);
+    context.lineTo(bounds.x + tip, bounds.y + bounds.h);
+    context.lineTo(bounds.x, bounds.center.y);
+    context.closePath();
+  } else if (geo === "user") {
+    const headR = Math.min(bounds.w * 0.18, bounds.h * 0.22);
+    context.ellipse(bounds.center.x, bounds.y + headR + bounds.h * 0.04, headR, headR, 0, 0, Math.PI * 2);
+    context.moveTo(bounds.center.x - bounds.w * 0.3, bounds.y + bounds.h);
+    context.quadraticCurveTo(bounds.center.x - bounds.w * 0.3, bounds.y + bounds.h * 0.52, bounds.center.x, bounds.y + bounds.h * 0.52);
+    context.quadraticCurveTo(bounds.center.x + bounds.w * 0.3, bounds.y + bounds.h * 0.52, bounds.center.x + bounds.w * 0.3, bounds.y + bounds.h);
+    context.closePath();
+  } else if (geo === "laptop") {
+    context.roundRect(bounds.x + bounds.w * 0.22, bounds.y, bounds.w * 0.56, bounds.h * 0.58, Math.min(3, bounds.w * 0.02));
+    context.moveTo(bounds.x + bounds.w * 0.12, bounds.y + bounds.h * 0.58);
+    context.lineTo(bounds.x + bounds.w * 0.88, bounds.y + bounds.h * 0.58);
+    context.lineTo(bounds.x + bounds.w * 0.98, bounds.y + bounds.h * 0.76);
+    context.lineTo(bounds.x + bounds.w * 0.02, bounds.y + bounds.h * 0.76);
+    context.closePath();
+  } else if (geo === "gear") {
+    const radius = Math.min(bounds.w, bounds.h) / 2;
+    const inner = radius * 0.74;
+    const toothHalf = 0.13;
+    const valleyHalf = 0.19;
+    for (let index = 0; index < 8; index += 1) {
+      const angle = index * Math.PI / 4;
+      const points: Array<[number, number, number]> = [
+        [angle - valleyHalf, inner], [angle - toothHalf, radius], [angle + toothHalf, radius], [angle + valleyHalf, inner],
+      ];
+      points.forEach(([offset, r], pointIndex) => {
+        const x = bounds.center.x + Math.cos(angle + offset) * r;
+        const y = bounds.center.y + Math.sin(angle + offset) * r;
+        if (index || pointIndex) context.lineTo(x, y);
+        else context.moveTo(x, y);
+      });
+    }
+    context.closePath();
+  } else if (GEO_PICTOGRAM_OUTLINES.has(geo)) {
+    traceGeoPictogramOutline(context, geo, bounds);
   } else {
-    context.roundRect(
-      bounds.x,
-      bounds.y,
-      bounds.w,
-      bounds.h,
-      Math.min(18, bounds.w / 8, bounds.h / 8),
-    );
+    // rectangle 与未知值：直角矩形
+    context.rect(bounds.x, bounds.y, bounds.w, bounds.h);
   }
+}
+
+// 网络与云图示的外轮廓（填充 + 描边），内部细节线在 traceGeoDetail 里补
+const GEO_PICTOGRAM_OUTLINES = new Set(["server", "monitor", "phone", "router", "exchange", "firewall", "globe", "storage", "dataflow", "document-file", "lock"]);
+
+function traceGeoPictogramOutline(
+  context: CanvasRenderingContext2D,
+  geo: string,
+  bounds: NativeBounds,
+): void {
+  switch (geo) {
+    case "server":
+      context.roundRect(bounds.x, bounds.y, bounds.w, bounds.h, Math.min(6, bounds.w * 0.08, bounds.h * 0.08));
+      break;
+    case "monitor":
+      context.roundRect(bounds.x, bounds.y, bounds.w, bounds.h * 0.68, Math.min(4, bounds.w * 0.04));
+      break;
+    case "phone":
+      context.roundRect(bounds.x + bounds.w * 0.28, bounds.y, bounds.w * 0.44, bounds.h, Math.min(6, bounds.w * 0.1));
+      break;
+    case "router":
+      context.roundRect(bounds.x, bounds.y + bounds.h * 0.52, bounds.w, bounds.h * 0.42, Math.min(4, bounds.w * 0.05));
+      context.moveTo(bounds.x + bounds.w * 0.2, bounds.y + bounds.h * 0.52);
+      context.lineTo(bounds.x + bounds.w * 0.2, bounds.y + bounds.h * 0.08);
+      context.moveTo(bounds.x + bounds.w * 0.8, bounds.y + bounds.h * 0.52);
+      context.lineTo(bounds.x + bounds.w * 0.8, bounds.y + bounds.h * 0.08);
+      break;
+    case "exchange":
+      context.roundRect(bounds.x, bounds.y, bounds.w, bounds.h, Math.min(6, bounds.w * 0.08));
+      break;
+    case "firewall":
+      context.rect(bounds.x, bounds.y, bounds.w, bounds.h);
+      break;
+    case "globe":
+      context.ellipse(bounds.center.x, bounds.center.y, Math.min(bounds.w, bounds.h) / 2, Math.min(bounds.w, bounds.h) / 2, 0, 0, Math.PI * 2);
+      break;
+    case "storage":
+      context.moveTo(bounds.x + bounds.w * 0.24, bounds.y + bounds.h * 0.1);
+      context.lineTo(bounds.x + bounds.w * 0.76, bounds.y + bounds.h * 0.1);
+      context.lineTo(bounds.x + bounds.w, bounds.y + bounds.h * 0.46);
+      context.lineTo(bounds.x + bounds.w, bounds.y + bounds.h * 0.9);
+      context.lineTo(bounds.x, bounds.y + bounds.h * 0.9);
+      context.lineTo(bounds.x, bounds.y + bounds.h * 0.46);
+      context.closePath();
+      break;
+    case "dataflow":
+      context.roundRect(bounds.x, bounds.y + bounds.h * 0.16, bounds.w * 0.74, bounds.h * 0.68, Math.min(4, bounds.w * 0.04));
+      break;
+    case "document-file":
+      context.moveTo(bounds.x + bounds.w * 0.22, bounds.y);
+      context.lineTo(bounds.x + bounds.w * 0.6, bounds.y);
+      context.lineTo(bounds.x + bounds.w * 0.78, bounds.y + bounds.h * 0.17);
+      context.lineTo(bounds.x + bounds.w * 0.78, bounds.y + bounds.h);
+      context.lineTo(bounds.x + bounds.w * 0.22, bounds.y + bounds.h);
+      context.closePath();
+      break;
+    case "lock":
+      context.roundRect(bounds.x + bounds.w * 0.2, bounds.y + bounds.h * 0.44, bounds.w * 0.6, bounds.h * 0.5, Math.min(4, bounds.w * 0.06));
+      break;
+  }
+}
+
+// 图形内部细节：在主路径填充/描边之后用当前描边色补画。
+// 线条走 stroke；实心小点单独走 fill（见 traceGeoDetailDots），避免把椭圆等
+// 有面积的子路径一起填充。
+const GEO_DETAIL_LINES = new Set(["predefined-process", "server", "monitor", "phone", "router", "exchange", "firewall", "globe", "storage", "dataflow", "document-file", "lock", "gear"]);
+
+function traceGeoDetail(
+  context: CanvasRenderingContext2D,
+  geo: string,
+  bounds: NativeBounds,
+): void {
+  if (!GEO_DETAIL_LINES.has(geo)) return;
+  context.beginPath();
+  if (geo === "predefined-process") {
+    const inset = Math.min(bounds.w * 0.12, bounds.w / 2 - 2);
+    context.moveTo(bounds.x + inset, bounds.y);
+    context.lineTo(bounds.x + inset, bounds.y + bounds.h);
+    context.moveTo(bounds.x + bounds.w - inset, bounds.y);
+    context.lineTo(bounds.x + bounds.w - inset, bounds.y + bounds.h);
+  } else if (geo === "server") {
+    for (let index = 1; index <= 2; index += 1) {
+      const y = bounds.y + bounds.h * index / 3;
+      context.moveTo(bounds.x, y);
+      context.lineTo(bounds.x + bounds.w, y);
+    }
+    for (let index = 0; index < 3; index += 1) {
+      const y = bounds.y + bounds.h * (index + 0.5) / 3;
+      context.moveTo(bounds.x + bounds.w * 0.24, y);
+      context.lineTo(bounds.x + bounds.w * 0.82, y);
+    }
+  } else if (geo === "monitor") {
+    context.moveTo(bounds.center.x, bounds.y + bounds.h * 0.68);
+    context.lineTo(bounds.center.x, bounds.y + bounds.h * 0.82);
+    context.moveTo(bounds.x + bounds.w * 0.3, bounds.y + bounds.h * 0.82);
+    context.lineTo(bounds.x + bounds.w * 0.7, bounds.y + bounds.h * 0.82);
+  } else if (geo === "phone") {
+    context.moveTo(bounds.x + bounds.w * 0.42, bounds.y + bounds.h * 0.88);
+    context.lineTo(bounds.x + bounds.w * 0.58, bounds.y + bounds.h * 0.88);
+  } else if (geo === "router") {
+    context.moveTo(bounds.x + bounds.w * 0.42, bounds.y + bounds.h * 0.73);
+    context.lineTo(bounds.x + bounds.w * 0.86, bounds.y + bounds.h * 0.73);
+  } else if (geo === "exchange") {
+    context.moveTo(bounds.x + bounds.w * 0.14, bounds.y + bounds.h * 0.36);
+    context.lineTo(bounds.x + bounds.w * 0.62, bounds.y + bounds.h * 0.36);
+    context.moveTo(bounds.x + bounds.w * 0.62, bounds.y + bounds.h * 0.36);
+    context.lineTo(bounds.x + bounds.w * 0.5, bounds.y + bounds.h * 0.26);
+    context.moveTo(bounds.x + bounds.w * 0.62, bounds.y + bounds.h * 0.36);
+    context.lineTo(bounds.x + bounds.w * 0.5, bounds.y + bounds.h * 0.46);
+    context.moveTo(bounds.x + bounds.w * 0.86, bounds.y + bounds.h * 0.64);
+    context.lineTo(bounds.x + bounds.w * 0.38, bounds.y + bounds.h * 0.64);
+    context.moveTo(bounds.x + bounds.w * 0.38, bounds.y + bounds.h * 0.64);
+    context.lineTo(bounds.x + bounds.w * 0.5, bounds.y + bounds.h * 0.54);
+    context.moveTo(bounds.x + bounds.w * 0.38, bounds.y + bounds.h * 0.64);
+    context.lineTo(bounds.x + bounds.w * 0.5, bounds.y + bounds.h * 0.74);
+  } else if (geo === "firewall") {
+    for (const ratio of [1 / 3, 2 / 3]) {
+      const y = bounds.y + bounds.h * ratio;
+      context.moveTo(bounds.x, y);
+      context.lineTo(bounds.x + bounds.w, y);
+    }
+    const rows = [
+      { left: 0, right: 1 / 3, lines: [1 / 3, 2 / 3] },
+      { left: 1 / 3, right: 2 / 3, lines: [1 / 6, 1 / 2, 5 / 6] },
+      { left: 2 / 3, right: 1, lines: [1 / 3, 2 / 3] },
+    ];
+    for (const row of rows) {
+      for (const line of row.lines) {
+        const x = bounds.x + bounds.w * line;
+        context.moveTo(x, bounds.y + bounds.h * row.left);
+        context.lineTo(x, bounds.y + bounds.h * row.right);
+      }
+    }
+  } else if (geo === "globe") {
+    const radius = Math.min(bounds.w, bounds.h) / 2;
+    context.ellipse(bounds.center.x, bounds.center.y, radius * 0.45, radius, 0, 0, Math.PI * 2);
+    context.moveTo(bounds.center.x - radius, bounds.center.y);
+    context.lineTo(bounds.center.x + radius, bounds.center.y);
+  } else if (geo === "storage") {
+    context.moveTo(bounds.x, bounds.y + bounds.h * 0.46);
+    context.lineTo(bounds.x + bounds.w, bounds.y + bounds.h * 0.46);
+  } else if (geo === "dataflow") {
+    for (const ratio of [0.185, 0.37, 0.555]) {
+      const x = bounds.x + bounds.w * ratio;
+      context.moveTo(x, bounds.y + bounds.h * 0.16);
+      context.lineTo(x, bounds.y + bounds.h * 0.84);
+    }
+    const cy = bounds.center.y;
+    context.moveTo(bounds.x + bounds.w * 0.74, cy);
+    context.lineTo(bounds.x + bounds.w * 0.96, cy);
+    context.moveTo(bounds.x + bounds.w * 0.96, cy);
+    context.lineTo(bounds.x + bounds.w * 0.87, cy - bounds.h * 0.1);
+    context.moveTo(bounds.x + bounds.w * 0.96, cy);
+    context.lineTo(bounds.x + bounds.w * 0.87, cy + bounds.h * 0.1);
+  } else if (geo === "document-file") {
+    context.moveTo(bounds.x + bounds.w * 0.6, bounds.y);
+    context.lineTo(bounds.x + bounds.w * 0.6, bounds.y + bounds.h * 0.17);
+    context.lineTo(bounds.x + bounds.w * 0.78, bounds.y + bounds.h * 0.17);
+    for (const ratio of [0.44, 0.58, 0.72]) {
+      context.moveTo(bounds.x + bounds.w * 0.34, bounds.y + bounds.h * ratio);
+      context.lineTo(bounds.x + bounds.w * 0.66, bounds.y + bounds.h * ratio);
+    }
+  } else if (geo === "lock") {
+    const shackleR = bounds.w * 0.18;
+    context.moveTo(bounds.center.x - shackleR, bounds.y + bounds.h * 0.46);
+    context.lineTo(bounds.center.x - shackleR, bounds.y + bounds.h * 0.26);
+    context.arc(bounds.center.x, bounds.y + bounds.h * 0.26, shackleR, Math.PI, 0);
+    context.lineTo(bounds.center.x + shackleR, bounds.y + bounds.h * 0.46);
+  } else if (geo === "gear") {
+    const inner = Math.min(bounds.w, bounds.h) * 0.74;
+    context.ellipse(bounds.center.x, bounds.center.y, inner * 0.52, inner * 0.52, 0, 0, Math.PI * 2);
+  }
+  context.stroke();
+}
+
+// 细节里的实心小点：与描边同色单独填充
+const GEO_DETAIL_DOTS = new Set(["server", "router", "storage", "lock"]);
+
+function traceGeoDetailDots(
+  context: CanvasRenderingContext2D,
+  geo: string,
+  bounds: NativeBounds,
+): void {
+  if (!GEO_DETAIL_DOTS.has(geo)) return;
+  context.beginPath();
+  if (geo === "server") {
+    for (let index = 0; index < 3; index += 1) {
+      const y = bounds.y + bounds.h * (index + 0.5) / 3;
+      const dotR = Math.max(1.2, bounds.h * 0.035);
+      context.moveTo(bounds.x + bounds.w * 0.1 + dotR, y);
+      context.arc(bounds.x + bounds.w * 0.1, y, dotR, 0, Math.PI * 2);
+    }
+  } else if (geo === "router") {
+    const dotR = Math.max(1.2, bounds.h * 0.04);
+    context.moveTo(bounds.x + bounds.w * 0.14 + dotR, bounds.y + bounds.h * 0.73);
+    context.arc(bounds.x + bounds.w * 0.14, bounds.y + bounds.h * 0.73, dotR, 0, Math.PI * 2);
+    context.moveTo(bounds.x + bounds.w * 0.28 + dotR, bounds.y + bounds.h * 0.73);
+    context.arc(bounds.x + bounds.w * 0.28, bounds.y + bounds.h * 0.73, dotR, 0, Math.PI * 2);
+  } else if (geo === "storage") {
+    for (const ratio of [0.62, 0.76]) {
+      const dotR = Math.max(1.2, bounds.h * 0.04);
+      context.moveTo(bounds.x + bounds.w * ratio + dotR, bounds.y + bounds.h * 0.68);
+      context.arc(bounds.x + bounds.w * ratio, bounds.y + bounds.h * 0.68, dotR, 0, Math.PI * 2);
+    }
+  } else if (geo === "lock") {
+    const keyholeR = Math.max(1.4, bounds.h * 0.05);
+    context.moveTo(bounds.center.x + keyholeR, bounds.y + bounds.h * 0.66);
+    context.arc(bounds.center.x, bounds.y + bounds.h * 0.66, keyholeR, 0, Math.PI * 2);
+  }
+  context.fillStyle = context.strokeStyle;
+  context.fill();
 }
 
 function loadExportImage(source: string): Promise<HTMLImageElement | undefined> {
@@ -3079,6 +3499,8 @@ export async function exportNativeWhiteboardImage(
         context.globalAlpha = (typeof shape.opacity === "number" ? shape.opacity : 1) * paint.strokeOpacity;
         context.strokeStyle = COLORS[paint.strokeColor];
         context.stroke();
+        traceGeoDetail(context, String(shape.props.geo ?? "rectangle"), bounds);
+        traceGeoDetailDots(context, String(shape.props.geo ?? "rectangle"), bounds);
       }
       context.globalAlpha = typeof shape.opacity === "number" ? shape.opacity : 1;
     }
@@ -4170,6 +4592,7 @@ export function NativeWhiteboard({
   const [draftMeasuredSize, setDraftMeasuredSize] = useState<{ width: number; height: number; lines?: number }>();
   const [textColorMenu, setTextColorMenu] = useState<"draft" | "selection">();
   const [selectedPaintMenuOpen, setSelectedPaintMenuOpen] = useState(false);
+  const [mindMapPanel, setMindMapPanel] = useState<"theme" | "style">();
   const [draggingFile, setDraggingFile] = useState(false);
   const [clipboardNotice, setClipboardNotice] = useState("");
   const readonlySpaceRef=useRef(false);
@@ -4649,6 +5072,17 @@ export function NativeWhiteboard({
   }, [selectedPaintMenuOpen]);
 
   useEffect(() => {
+    if (!mindMapPanel) return;
+    const closeMindMapPanel = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setMindMapPanel(undefined);
+    };
+    window.addEventListener("keydown", closeMindMapPanel);
+    return () => window.removeEventListener("keydown", closeMindMapPanel);
+  }, [mindMapPanel]);
+
+  useEffect(() => {
     if (!shapeContextMenu) return;
     const closeOnPointerDown = (event: PointerEvent) => {
       const target = event.target instanceof Node ? event.target : null;
@@ -4865,6 +5299,8 @@ export function NativeWhiteboard({
             context.globalAlpha = (typeof shape.opacity === "number" ? shape.opacity : 1) * paint.strokeOpacity;
             context.strokeStyle = nativeCanvasDisplayColor(paint.strokeColor, darkCanvas);
             context.stroke();
+            traceGeoDetail(context, geo, bounds);
+            traceGeoDetailDots(context, geo, bounds);
           }
           context.globalAlpha = typeof shape.opacity === "number" ? shape.opacity : 1;
         }
@@ -5135,6 +5571,8 @@ export function NativeWhiteboard({
           traceGeoPath(context, editor.getNextGeo(), bounds);
           context.fill();
           context.stroke();
+          traceGeoDetail(context, editor.getNextGeo(), bounds);
+          traceGeoDetailDots(context, editor.getNextGeo(), bounds);
         }
         context.restore();
       }
@@ -6754,6 +7192,30 @@ export function NativeWhiteboard({
   const selectedMindMapHasChildren = selectedMindMapNode
     ? editor.mindMapHasChildren(selectedMindMapNode.id)
     : false;
+  const selectedMindMapTheme = selectedMindMapNode
+    ? editor.getSelectedMindMapTheme()
+    : undefined;
+  const selectedMindMapSize = selectedMindMapNode
+    ? (["s", "m", "l", "xl"].includes(String(selectedMindMapNode.props.size))
+        ? String(selectedMindMapNode.props.size) as NativeStrokeSize
+        : "m")
+    : "m";
+  const selectedMindMapGeo = selectedMindMapNode
+    ? String(selectedMindMapNode.props.geo ?? "round-rectangle")
+    : "round-rectangle";
+  const selectedMindMapArrowStyle = (() => {
+    if (!selectedMindMapNode) return "line" as NativeArrowStyle;
+    const edge = Object.values(store.snapshot.document.store).find((record) => (
+      isNativeShape(record)
+      && record.type === "arrow"
+      && record.props.mokiMindMapEdge === true
+      && String(record.props.mokiMindMapToId ?? "") === selectedMindMapNode.id
+    )) as NativeWhiteboardShape | undefined;
+    const value = String(edge?.props.arrowStyle ?? "line");
+    return value === "single" || value === "double" || value === "dashed"
+      ? value as NativeArrowStyle
+      : "line";
+  })();
   const selectedLinkShapes = shapes(store.snapshot).filter(
     (shape) => shape.type === "link" && selectedShapeIds.has(shape.id),
   );
@@ -7104,7 +7566,7 @@ export function NativeWhiteboard({
           <button
             type="button"
             aria-label={translate("添加子节点")}
-            title={translate("添加子节点")}
+            title={`${translate("添加子节点")} (Tab)`}
             onClick={() => {
               editor.addMindMapChild(selectedMindMapNode.id);
               scheduleDraw();
@@ -7116,7 +7578,7 @@ export function NativeWhiteboard({
           <button
             type="button"
             aria-label={translate("添加同级节点")}
-            title={translate("添加同级节点")}
+            title={`${translate("添加同级节点")} (Enter)`}
             disabled={selectedMindMapNode.props.mokiMindMapRoot === true}
             onClick={() => {
               editor.addMindMapSibling(selectedMindMapNode.id);
@@ -7143,7 +7605,148 @@ export function NativeWhiteboard({
               {selectedMindMapNode.props.mokiMindMapCollapsed === true ? translate("展开") : translate("收起")}
             </button>
           ) : null}
+          <span className="mx-0.5 h-5 w-px bg-[#e3e1f2]" aria-hidden="true" />
+          <button
+            type="button"
+            aria-label={translate("思维导图主题")}
+            title={translate("更换整图配色")}
+            aria-expanded={mindMapPanel === "theme"}
+            onClick={() => setMindMapPanel((current) => current === "theme" ? undefined : "theme")}
+            className={`native-whiteboard-edit-control flex h-8 items-center gap-1 rounded-lg px-2 text-[0.8125rem] font-bold hover:bg-[#efedff] ${mindMapPanel === "theme" ? "bg-[#ebeafd] text-[#5650ae]" : "text-[#5650ae]"}`}
+          >
+            <Palette size={13} />{translate("配色主题")}
+          </button>
+          <button
+            type="button"
+            aria-label={translate("思维导图样式")}
+            title={translate("调整节点与连线样式")}
+            aria-expanded={mindMapPanel === "style"}
+            onClick={() => setMindMapPanel((current) => current === "style" ? undefined : "style")}
+            className={`native-whiteboard-edit-control flex h-8 items-center gap-1 rounded-lg px-2 text-[0.8125rem] font-bold hover:bg-[#efedff] ${mindMapPanel === "style" ? "bg-[#ebeafd] text-[#5650ae]" : "text-[#5650ae]"}`}
+          >
+            <SlidersHorizontal size={13} />{translate("节点样式")}
+          </button>
         </div>
+      ) : null}
+      {!readOnly && !textDraft && selectedMindMapNode && mindMapPanel && selectedMindMapToolbarPosition && rootRef.current ? createPortal(
+        <div
+          role="dialog"
+          aria-label={translate(mindMapPanel === "theme" ? "思维导图主题" : "思维导图样式")}
+          data-whiteboard-control-surface
+          className="absolute z-40 w-64 rounded-xl border border-[#e2e0f2] bg-white p-2.5 shadow-[0_12px_36px_rgba(35,39,61,.2)]"
+          style={{
+            left: Math.max(8, Math.min(
+              selectedMindMapToolbarBeside ? selectedMindMapToolbarPosition.left : selectedMindMapToolbarPosition.left - 128,
+              (rootRef.current?.clientWidth ?? 800) - 264,
+            )),
+            top: selectedMindMapToolbarBeside
+              ? selectedMindMapToolbarPosition.top + toOverlayPixel((selectedMindMapBounds?.h ?? 0) * cameraRef.current.zoom) / 2 + 48
+              : selectedMindMapToolbarPosition.top - 12,
+            transform: selectedMindMapToolbarBeside ? "translateY(-50%)" : "translateY(-100%)",
+          }}
+          onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); }}
+        >
+          {mindMapPanel === "theme" ? (
+            <div className="space-y-1">
+              <p className="px-1 pb-1 text-[0.8125rem] font-bold text-[#6d7284]">{translate("整图配色主题")}</p>
+              {MIND_MAP_THEMES.map((theme) => {
+                const active = selectedMindMapTheme === theme.id;
+                return (
+                  <button
+                    type="button"
+                    key={theme.id}
+                    aria-pressed={active}
+                    onClick={() => { editor.applyThemeToSelectedMindMap(theme.id); scheduleDraw(); }}
+                    className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[0.8125rem] font-semibold transition ${active ? "bg-[#efedff] text-[#5650ae]" : "text-[#454b60] hover:bg-[#f5f5fa]"}`}
+                  >
+                    <span className="flex shrink-0 items-center" aria-hidden="true">
+                      {[theme.rootColor, ...theme.branchColors.slice(0, 3)].map((color, index) => (
+                        <span
+                          key={`${color}-${index}`}
+                          className="-ml-1 size-4 rounded-full border-2 border-white first:ml-0"
+                          style={{ backgroundColor: COLORS[color] }}
+                        />
+                      ))}
+                    </span>
+                    <span className="flex-1">{translate(theme.label)}</span>
+                    {active ? <Check size={14} /> : null}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <p className="px-1 text-[0.8125rem] font-bold text-[#6d7284]">{translate("节点与连线样式")}</p>
+              <div>
+                <p className="mb-1 px-1 text-[0.75rem] font-semibold text-[#8b90a2]">{translate("字号")}</p>
+                <div className="grid grid-cols-4 gap-1">
+                  {([["s", "字号小"], ["m", "字号中"], ["l", "字号大"], ["xl", "字号特大"]] as const).map(([size, label]) => (
+                    <button
+                      type="button"
+                      key={size}
+                      aria-pressed={selectedMindMapSize === size}
+                      onClick={() => { editor.updateSelectedMindMapNodeStyle({ size }); scheduleDraw(); }}
+                      className={`native-whiteboard-edit-control rounded-lg py-1 text-[0.8125rem] font-bold ${selectedMindMapSize === size ? "bg-[#ebeafd] text-[#5650ae]" : "bg-[#f5f5fa] text-[#6d7284] hover:bg-[#ecebfa]"}`}
+                    >{translate(label)}</button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <p className="mb-1 px-1 text-[0.75rem] font-semibold text-[#8b90a2]">{translate("节点形状")}</p>
+                <div className="grid grid-cols-4 gap-1">
+                  {MIND_MAP_NODE_SHAPES.map((shape) => (
+                    <button
+                      type="button"
+                      key={shape.geo}
+                      aria-label={translate(shape.label)}
+                      title={translate(shape.label)}
+                      aria-pressed={selectedMindMapGeo === shape.geo}
+                      onClick={() => { editor.updateSelectedMindMapNodeStyle({ geo: shape.geo }); scheduleDraw(); }}
+                      className={`native-whiteboard-edit-control grid place-items-center rounded-lg py-1.5 ${selectedMindMapGeo === shape.geo ? "bg-[#ebeafd] text-[#5650ae]" : "bg-[#f5f5fa] text-[#6d7284] hover:bg-[#ecebfa]"}`}
+                    >{shape.icon}</button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <p className="mb-1 px-1 text-[0.75rem] font-semibold text-[#8b90a2]">{translate("连线样式")}</p>
+                <div className="grid grid-cols-4 gap-1">
+                  {MIND_MAP_EDGE_STYLES.map((edge) => (
+                    <button
+                      type="button"
+                      key={edge.style}
+                      aria-label={translate(edge.label)}
+                      title={translate(edge.label)}
+                      aria-pressed={selectedMindMapArrowStyle === edge.style}
+                      onClick={() => { editor.updateSelectedMindMapEdgeStyle(edge.style); scheduleDraw(); }}
+                      className={`native-whiteboard-edit-control grid place-items-center rounded-lg py-1.5 ${selectedMindMapArrowStyle === edge.style ? "bg-[#ebeafd] text-[#5650ae]" : "bg-[#f5f5fa] text-[#6d7284] hover:bg-[#ecebfa]"}`}
+                    >{edge.icon}</button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  aria-pressed={selectedMindMapNode.props.bold === true}
+                  onClick={() => { editor.updateSelectedMindMapNodeStyle({ bold: selectedMindMapNode.props.bold !== true }); scheduleDraw(); }}
+                  className={`native-whiteboard-edit-control flex flex-1 items-center justify-center gap-1 rounded-lg py-1.5 text-[0.8125rem] font-bold ${selectedMindMapNode.props.bold === true ? "bg-[#ebeafd] text-[#5650ae]" : "bg-[#f5f5fa] text-[#6d7284] hover:bg-[#ecebfa]"}`}
+                ><Bold size={13} />{translate("加粗")}</button>
+                <button
+                  type="button"
+                  aria-pressed={selectedMindMapNode.props.italic === true}
+                  onClick={() => { editor.updateSelectedMindMapNodeStyle({ italic: selectedMindMapNode.props.italic !== true }); scheduleDraw(); }}
+                  className={`native-whiteboard-edit-control flex flex-1 items-center justify-center gap-1 rounded-lg py-1.5 text-[0.8125rem] italic ${selectedMindMapNode.props.italic === true ? "bg-[#ebeafd] text-[#5650ae]" : "bg-[#f5f5fa] text-[#6d7284] hover:bg-[#ecebfa]"}`}
+                ><Italic size={13} />{translate("斜体")}</button>
+                <button
+                  type="button"
+                  aria-pressed={selectedMindMapNode.props.underline === true}
+                  onClick={() => { editor.updateSelectedMindMapNodeStyle({ underline: selectedMindMapNode.props.underline !== true }); scheduleDraw(); }}
+                  className={`native-whiteboard-edit-control flex flex-1 items-center justify-center gap-1 rounded-lg py-1.5 text-[0.8125rem] underline ${selectedMindMapNode.props.underline === true ? "bg-[#ebeafd] text-[#5650ae]" : "bg-[#f5f5fa] text-[#6d7284] hover:bg-[#ecebfa]"}`}
+                ><Underline size={13} />{translate("下划线")}</button>
+              </div>
+            </div>
+          )}
+        </div>,
+        rootRef.current,
       ) : null}
       {!readOnly && shapeContextMenu ? (
         <div

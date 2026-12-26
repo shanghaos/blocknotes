@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, fmtTime, toast } from "./api.js";
 import { confirmDialog } from "./confirm-dialog.jsx";
 import { siyuanHost } from "./plugins/host.js";
+import { syncPluginUpdates } from "./plugin-updates.js";
 import { useI18n } from "./i18n.js";
 import "./plugin-market.css";
 import {
@@ -17,6 +18,10 @@ function pluginStatus(plugin, loaded, errors, hostStatus) {
   if (plugin.iconOnly) return { label: "已启用", tone: "ok" };
   // 无界面插件（M5 §3.8）：不进页面宿主，没有「已加载」概念
   if (plugin.headless) return { label: "后台插件", tone: "ok" };
+  // 端类型声明（platforms，2026-12-22）：仅手机端的插件桌面宿主直接跳过（host.js），
+  // 不算加载失败也不是「未加载」，如实显示归属端
+  const platforms = Array.isArray(plugin.platforms) && plugin.platforms.length ? plugin.platforms : ["desktop"];
+  if (!platforms.includes("desktop")) return { label: "仅手机端", tone: "ok" };
   if (errors.has(plugin.name)) return { label: "加载失败", tone: "error" };
   if (loaded.has(plugin.name)) return { label: "已启用", tone: "ok" };
   if (hostStatus === "loading") return { label: "加载中", tone: "warn" };
@@ -139,10 +144,22 @@ function RowProgress({ job, children }) {
   );
 }
 
+const PLUGIN_VIEW_KEY = "bn.plugin-manager.view.v1";
+const PLUGIN_VIEWS = ["installed", "updates", "market"];
+function readPluginView() {
+  try {
+    const value = localStorage.getItem(PLUGIN_VIEW_KEY);
+    return PLUGIN_VIEWS.includes(value) ? value : "installed";
+  } catch {
+    return "installed";
+  }
+}
+
 export function PluginsTab({ app }) {
   const { t, language } = useI18n();
   useSyncExternalStore(siyuanHost.subscribe, siyuanHost.getSnapshot);
-  const [view, setView] = useState("installed");
+  // 上次停在哪个页签（已安装/更新/市场）记在本地：重开面板回到原处，而不是每次都弹回已安装
+  const [view, setViewState] = useState(readPluginView);
   const [plugins, setPlugins] = useState(null);
   // 伴生服务运行态（GET /api/services）：与插件清单合并展示，待批准的走审批闭环
   const [services, setServices] = useState([]);
@@ -159,6 +176,17 @@ export function PluginsTab({ app }) {
   // 市场源：官方（默认）+ 保存的自定义源；GET/PUT /api/bazaar/source
   const [sourceInfo, setSourceInfo] = useState(null);
   const [sourceDraft, setSourceDraft] = useState({ label: "", url: "" });
+  // 添加市场源、仓库直装两处输入行默认折叠：点了展开钮才出现，成功后自动收回；两处互斥，同屏只开一个
+  const [sourceFormOpen, setSourceFormOpen] = useState(false);
+  const [repoFormOpen, setRepoFormOpen] = useState(false);
+  const toggleSourceForm = () => {
+    setSourceFormOpen((open) => !open);
+    setRepoFormOpen(false);
+  };
+  const toggleRepoForm = () => {
+    setRepoFormOpen((open) => !open);
+    setSourceFormOpen(false);
+  };
   // 能力缝状态（GET /api/seams）：与伴生服务轮询同拍，候选运行态随之刷新
   const [seams, setSeams] = useState(null);
   const seenActive = useRef(new Set());
@@ -166,6 +194,11 @@ export function PluginsTab({ app }) {
   const [settlingJob, setSettlingJob] = useState(null);
   // 安装/更新/刷新刚点下去、任务还没登记回来：这一小段里安装入口先置灰，不等首拍轮询
   const [starting, setStarting] = useState(false);
+  // 「全部更新」跑批中：入口置灰防重复发起；跑批自己排队（前一任务收尾再起下一个）
+  const [batchUpdating, setBatchUpdating] = useState(false);
+  // 插件详情页：点市场/更新卡片进入（动作钮除外），看全文简介与能力声明；进出都走 140ms 淡出再换内容
+  const [detailName, setDetailName] = useState(null);
+  const [detailFading, setDetailFading] = useState(""); // "open"=列表淡出中还没切详情、"close"=详情淡出中还没切回
 
   const loadServices = async () => {
     try {
@@ -208,6 +241,7 @@ export function PluginsTab({ app }) {
       const data = await api("GET", "/api/bazaar/catalog");
       setCatalog(data);
       setCatalogError("");
+      syncPluginUpdates(data); // 顶栏插件管理入口的「可更新」角标跟着同一份目录走
     } catch (e) {
       setCatalog(null);
       setCatalogError(e.status === 404 ? t("当前后端不支持插件市场") : e.message);
@@ -243,7 +277,7 @@ export function PluginsTab({ app }) {
     }
   };
 
-  // 目录两个视图都要用：市场页靠它列条目，已装页靠它标「更新」——进面板就读一次，不必先去一趟市场
+  // 目录三个视图都要用：市场页靠它列条目，更新页靠它列「可更新」，已装页靠它标「更新」——进面板就读一次，不必先去一趟市场
   useEffect(() => {
     void loadCatalog();
     if (view === "market") void loadSources();
@@ -289,6 +323,7 @@ export function PluginsTab({ app }) {
     list.push({ label, url: normalized });
     void applySources(normalized, list);
     setSourceDraft({ label: "", url: "" });
+    setSourceFormOpen(false);
   };
 
   const removeSource = (url) => {
@@ -326,7 +361,7 @@ export function PluginsTab({ app }) {
       // T2 直装的伴生服务不预授信：装完冻结在 awaiting_trust，提示去已安装页审查批准
       if (job.result?.awaitingTrust) {
         toast(t("「{name}」已安装，但其后台服务需在本机审查批准后才会运行", { name: job.result?.name || job.target }), "warn");
-        setView("installed");
+        switchView("installed");
       }
       // 行内进度条留到收尾（回读清单、重载宿主）结束再撤；按任务号撤，免得撤掉后来那一个
       setSettlingJob(job);
@@ -493,6 +528,74 @@ export function PluginsTab({ app }) {
     await startJob("POST", "/api/bazaar/install", { name: entry.name, reinstall: updating });
   };
 
+  // 等内核任务表清空（没有进行中的任务）：全部更新用它把多个更新串成队，自己轮询不与界面轮询抢状态。
+  // 用户在行内点「取消」任务归零，这里也随之放行——超时兜底就是取消按钮，不另设时限
+  const waitForJobsIdle = async () => {
+    for (;;) {
+      try {
+        const data = await api("GET", "/api/bazaar/jobs");
+        const list = Array.isArray(data?.jobs) ? data.jobs : [];
+        if (!list.some((job) => job.active)) return;
+      } catch { /* 瞬时报错：下一拍再试 */ }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  };
+
+  // 全部更新：按目录顺序逐个走 install（该弹确认的照弹——T1 授权不因批量而免），
+  // 前一个任务结束再起下一个；单个被取消或失败不拦后面的，页签计数随目录回读自然缩
+  const updateAll = async (anchor) => {
+    if (batchUpdating || installBlocked) return;
+    const targets = (catalog?.entries || []).filter((entry) => entry.state === "update");
+    if (targets.length === 0) return;
+    setBatchUpdating(true);
+    try {
+      for (const entry of targets) {
+        await install(entry, anchor);
+        await waitForJobsIdle();
+      }
+    } finally {
+      setBatchUpdating(false);
+    }
+  };
+
+  // ---------- 插件详情页（市场/更新卡片点进） ----------
+
+  // 切页签顺手关掉详情：详情挂在页签内容层，跨页签悬着没有意义（等待批准的跳转同此）
+  const switchView = (next) => {
+    setDetailName(null);
+    setDetailFading("");
+    setViewState(next);
+    try { localStorage.setItem(PLUGIN_VIEW_KEY, next); } catch { /* 存储可选 */ }
+  };
+
+  // 进出详情都是 140ms 淡出再换内容：列表淡出→详情淡入，返回反向；过渡期再点忽略，防连点抖动。
+  // 详情从面板顶开始看，别停在点的那张卡的位置
+  const openDetail = (name) => {
+    if (!name || detailName || detailFading) return;
+    setDetailFading("open");
+    setTimeout(() => {
+      setDetailName(name);
+      setDetailFading("");
+      requestAnimationFrame(() => { document.querySelector(".settings-content")?.scrollTo?.({ top: 0 }); });
+    }, 140);
+  };
+  const closeDetail = () => {
+    if (!detailName || detailFading) return;
+    setDetailFading("close");
+    setTimeout(() => {
+      setDetailName(null);
+      setDetailFading("");
+    }, 140);
+  };
+  const closeDetailRef = useRef(null);
+  closeDetailRef.current = closeDetail;
+  useEffect(() => {
+    if (!detailName) return undefined;
+    const onKey = (e) => { if (e.key === "Escape") closeDetailRef.current(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [detailName]);
+
   // ---------- 伴生服务本机授信（2026-12-08 §4-S3 审批闭环） ----------
 
   const approveService = async (plugin, svc, anchor) => {
@@ -558,10 +661,12 @@ export function PluginsTab({ app }) {
       // 不先记下就收不到尾（没有提示，清单与目录也不回读）
       if (data?.job?.id) seenActive.current.add(data.job.id);
       setPolling(true);
+      return true;
     } catch (e) {
       setStarting(false);
       if (e.code === "BAZAAR_LATEST") void loadCatalog();
       else toast(e.message, "error");
+      return false;
     }
   };
 
@@ -583,8 +688,12 @@ export function PluginsTab({ app }) {
       anchor,
     });
     if (!ok) return;
-    await startJob("POST", "/api/bazaar/install-source", { source: value });
-    setSource("");
+    const started = await startJob("POST", "/api/bazaar/install-source", { source: value });
+    // 任务真发起来了才收起表单并清空地址；发起失败（如已有任务在跑）原样留着，改完再点
+    if (started) {
+      setSource("");
+      setRepoFormOpen(false);
+    }
   };
 
   const uninstall = async (plugin, anchor) => {
@@ -649,6 +758,9 @@ export function PluginsTab({ app }) {
     return haystack.includes(needle);
   });
   const remote = catalog?.source?.remote;
+  // 待更新条目：更新页签的清单与页签计数徽标都从它来（目录进面板就读过，不必先去一趟市场）
+  const updatable = (catalog?.entries || []).filter((entry) => entry.state === "update");
+  const updateCount = updatable.length;
   // 安装入口置灰的三段：刚点下去、任务在跑、任务结束后的收尾（回读清单、重载宿主）——与行内进度条同进退
   const installBlocked = starting || Boolean(activeJob) || settlingJob !== null;
 
@@ -698,6 +810,7 @@ export function PluginsTab({ app }) {
   );
   // 当前视图里的顶部任务条：任务对应的行不在眼前（搜索筛掉了、已装页里还没这一行、仓库直装）才出现
   const marketBanner = bannerJob(visible.map((entry) => entry.name));
+  const updatesBanner = bannerJob(updatable.map((entry) => entry.name));
   const installedBanner = bannerJob((plugins || []).map((plugin) => plugin.name));
 
   const originLabel = (plugin) => {
@@ -711,77 +824,184 @@ export function PluginsTab({ app }) {
   const customSources = (sourceInfo?.sources || []).filter((item) => !presetUrls.has(item.url));
   const isCustomActive = Boolean(sourceInfo?.active) && customSources.some((item) => item.url === sourceInfo.active);
 
+  // 市场与更新两个视图共用的条目行；fromVersion（更新视图传入已装版本）把「当前版本 → 目标版本」一并亮出来。
+  // 整卡可点进详情页（集市动作段的 openDetail），点在按钮上不算——动作照旧，详情不打扰
+  const renderEntryRow = (entry, fromVersion = "") => {
+    const title = catalogText(entry.displayName, language) || entry.name;
+    const size = formatBytes(entry.size);
+    const needsConfirm = !entry.bundled;
+    return (
+      <div
+        key={entry.name}
+        className="cfg-space-row cfg-plugin-row"
+        data-entry={entry.name}
+        data-entry-state={entry.state}
+        onClick={(e) => { if (e.target.closest("button")) return; openDetail(entry.name); }}
+      >
+        <div className="cfg-space-icon" aria-hidden="true">{entry.kind === "icons" ? "🎨" : "🧩"}</div>
+        <div className="cfg-space-main">
+          <div className="cfg-space-name">
+            {/* 徽标放不下整枚换行、名称放不下截断，两者全文都挂在 title 上悬停可见 */}
+            <span className="truncate" title={title}>{title}</span>
+            {entry.bundled && <span className="cfg-badge">{t("内置")}</span>}
+            {entry.service && (
+              <span className="cfg-badge cfg-service-badge" title={t("伴生服务：内核拉起的常驻进程，需要本机提供运行时")}>
+                ⚙ {t("后台服务")}{serviceRuntimeLabel(entry.service) ? ` · ${serviceRuntimeLabel(entry.service)}` : ""}
+              </span>
+            )}
+            {entry.state === "installed" && <span className="cfg-badge ok">{t("已安装")}</span>}
+            {entry.state === "update" && <span className="cfg-badge warn">{t("可更新")}</span>}
+            {entry.compat === "unknown" && <span className="cfg-badge warn">{t("未验证")}</span>}
+          </div>
+          <div className="cfg-space-meta">
+            {fromVersion ? `v${fromVersion} → v${entry.version}` : `v${entry.version}`}{entry.author ? ` · ${entry.author}` : ""}{size ? ` · ${size}` : ""}
+          </div>
+          {/* 简介在卡片网格里四行收束（plugin-market.css），全文挂 title 悬停可见 */}
+          <div className="cfg-desc" title={catalogText(entry.description, language) || undefined}>{catalogText(entry.description, language) || t("暂无描述")}</div>
+          {rowProgress(rowJob(entry.name))}
+        </div>
+        <div className="cfg-space-actions">
+          <button
+            type="button"
+            className={`bn-btn${entry.state === "installed" ? "" : " primary"}`}
+            disabled={installBlocked}
+            data-entry-action={entry.state === "none" ? "install" : entry.state === "update" ? "update" : "reinstall"}
+            data-needs-confirm={needsConfirm ? "true" : "false"}
+            onClick={(e) => install(entry, e.currentTarget)}
+          >
+            {entry.state === "none" ? t("安装") : entry.state === "update" ? t("更新") : t("重装")}
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  // 更新页签待更新行的已装版本：与清单按名对上才有「v旧 → v新」，对不上（刚卸载等）退回只亮目标版本
+  const installedVersionOf = (name) => (plugins || []).find((plugin) => plugin.name === name)?.version || "";
+
   const marketView = (
     <>
-      {sourceInfo && (
-        <div className="cfg-market-sources">
-          <div className="cfg-label">{t("市场源")}</div>
-          <div className="cfg-market-source-row">
-            <Select
-              value={sourceInfo.active || ""}
-              onValueChange={(value) => void applySources(value, sourceInfo.sources || [])}
-              items={{
-                "": t("官方"),
-                ...Object.fromEntries([...presetSources, ...customSources].map((item) => [
-                  item.url, presetUrls.has(item.url) ? t(item.label) : item.label,
-                ])),
-              }}
-            >
-              <SelectTrigger className="cfg-input" aria-label={t("市场源")}>
-                <SelectValue placeholder={t("官方")} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="">{t("官方")}</SelectItem>
-                {presetSources.map((item) => (
-                  <SelectItem key={item.url} value={item.url}>{t(item.label)}</SelectItem>
-                ))}
-                {customSources.map((item) => (
-                  <SelectItem key={item.url} value={item.url}>{item.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {isCustomActive && (
-              <button type="button" className="bn-btn" onClick={() => removeSource(sourceInfo.active)}>
-                {t("删除此源")}
-              </button>
-            )}
-          </div>
-          <div className="cfg-market-source-row">
-            <input
-              className="cfg-input"
-              value={sourceDraft.label}
-              onChange={(e) => setSourceDraft((draft) => ({ ...draft, label: e.target.value }))}
-              placeholder={t("源名称")}
-              aria-label={t("源名称")}
-            />
-            <input
-              className="cfg-input"
-              value={sourceDraft.url}
-              onChange={(e) => setSourceDraft((draft) => ({ ...draft, url: e.target.value }))}
-              onKeyDown={(e) => { if (e.key === "Enter") addSource(); }}
-              placeholder="https://git.example.com/bazaar/raw/branch/main"
-              aria-label={t("源地址")}
-            />
-            <button type="button" className="bn-btn" onClick={addSource}>
-              {t("添加")}
-            </button>
-          </div>
+      {/* 工具条：源选择、目录状态与刷新、两处折叠入口收进一行；展开的输入行紧随其下（互斥） */}
+      <div className="cfg-market-bar">
+        <div className="cfg-market-status">
+          {sourceInfo && (
+            <>
+              <Select
+                value={sourceInfo.active || ""}
+                onValueChange={(value) => void applySources(value, sourceInfo.sources || [])}
+                items={{
+                  "": t("官方"),
+                  ...Object.fromEntries([...presetSources, ...customSources].map((item) => [
+                    item.url, presetUrls.has(item.url) ? t(item.label) : item.label,
+                  ])),
+                }}
+              >
+                <SelectTrigger className="cfg-input cfg-market-source-select" aria-label={t("市场源")}>
+                  <SelectValue placeholder={t("官方")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="">{t("官方")}</SelectItem>
+                  {presetSources.map((item) => (
+                    <SelectItem key={item.url} value={item.url}>{t(item.label)}</SelectItem>
+                  ))}
+                  {customSources.map((item) => (
+                    <SelectItem key={item.url} value={item.url}>{item.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {isCustomActive && (
+                <button type="button" className="bn-btn" data-remove-source onClick={() => removeSource(sourceInfo.active)}>
+                  {t("删除此源")}
+                </button>
+              )}
+            </>
+          )}
+          <span data-remote-state={remote?.state || "unavailable"} title={catalogError || remoteStatusText(remote, t)}>
+            {catalogError || remoteStatusText(remote, t)}
+          </span>
+          <button
+            type="button"
+            className="bn-btn"
+            disabled={!catalog || remote?.state === "disabled" || refreshing}
+            onClick={() => startJob("POST", "/api/bazaar/refresh")}
+          >
+            {refreshing ? t("刷新目录中") : t("刷新目录")}
+          </button>
+        </div>
+        <div className="cfg-market-actions">
+          <button
+            type="button"
+            className="bn-btn cfg-market-toggle"
+            data-market-toggle="source"
+            aria-expanded={sourceFormOpen}
+            onClick={toggleSourceForm}
+          >
+            <span className="cfg-market-toggle-caret" aria-hidden="true" />
+            {t("添加市场源")}
+          </button>
+          <button
+            type="button"
+            className="bn-btn cfg-market-toggle"
+            data-market-toggle="repo"
+            aria-expanded={repoFormOpen}
+            onClick={toggleRepoForm}
+          >
+            <span className="cfg-market-toggle-caret" aria-hidden="true" />
+            {t("从 GitHub / Gitee / Gitea 仓库安装")}
+          </button>
+        </div>
+      </div>
+      {sourceFormOpen && (
+        <div className="cfg-market-reveal" data-reveal="source">
+          <input
+            className="cfg-input"
+            value={sourceDraft.label}
+            onChange={(e) => setSourceDraft((draft) => ({ ...draft, label: e.target.value }))}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") addSource();
+              else if (e.key === "Escape") setSourceFormOpen(false);
+            }}
+            placeholder={t("源名称")}
+            aria-label={t("源名称")}
+            autoFocus
+          />
+          <input
+            className="cfg-input"
+            value={sourceDraft.url}
+            onChange={(e) => setSourceDraft((draft) => ({ ...draft, url: e.target.value }))}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") addSource();
+              else if (e.key === "Escape") setSourceFormOpen(false);
+            }}
+            placeholder="https://git.example.com/bazaar/raw/branch/main"
+            aria-label={t("源地址")}
+          />
+          <button type="button" className="bn-btn" onClick={addSource}>
+            {t("添加")}
+          </button>
           <div className="cfg-desc">{t("目录需带官方签名（index.json.sig），验不过的源会被拒收")}</div>
         </div>
       )}
-      <div className="cfg-market-status">
-        <span data-remote-state={remote?.state || "unavailable"}>
-          {catalogError || remoteStatusText(remote, t)}
-        </span>
-        <button
-          type="button"
-          className="bn-btn"
-          disabled={!catalog || remote?.state === "disabled" || refreshing}
-          onClick={() => startJob("POST", "/api/bazaar/refresh")}
-        >
-          {refreshing ? t("刷新目录中") : t("刷新目录")}
-        </button>
-      </div>
+      {repoFormOpen && (
+        <div className="cfg-market-reveal" data-reveal="repo">
+          <input
+            className="cfg-input"
+            value={source}
+            onChange={(e) => setSource(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void installFromSource(e.currentTarget);
+              else if (e.key === "Escape") setRepoFormOpen(false);
+            }}
+            placeholder="owner/repo"
+            aria-label={t("从 GitHub / Gitee / Gitea 仓库安装")}
+            autoFocus
+          />
+          <button type="button" className="bn-btn primary" data-repo-install disabled={installBlocked || !source.trim()} onClick={(e) => installFromSource(e.currentTarget)}>
+            {t("安装")}
+          </button>
+          <div className="cfg-desc">{t("支持 owner/repo@标签、github.com/gitee.com 的仓库地址，或自部署 Gitea 的仓库地址")}</div>
+        </div>
+      )}
       <div className="cfg-market-tools">
         <input
           className="cfg-input"
@@ -807,67 +1027,118 @@ export function PluginsTab({ app }) {
       <div className="cfg-space-list">
         {catalogError && <div className="cfg-empty">{catalogError}</div>}
         {catalog && visible.length === 0 && <div className="cfg-empty">{t("没有匹配的插件")}</div>}
-        {catalog && visible.map((entry) => {
-          const title = catalogText(entry.displayName, language) || entry.name;
-          const size = formatBytes(entry.size);
-          const needsConfirm = !entry.bundled;
-          return (
-            <div key={entry.name} className="cfg-space-row cfg-plugin-row" data-entry={entry.name} data-entry-state={entry.state}>
-              <div className="cfg-space-icon" aria-hidden="true">{entry.kind === "icons" ? "🎨" : "🧩"}</div>
-              <div className="cfg-space-main">
-                <div className="cfg-space-name">
-                  <span className="truncate">{title}</span>
-                  {entry.bundled && <span className="cfg-badge">{t("内置")}</span>}
-                  {entry.service && (
-                    <span className="cfg-badge cfg-service-badge" title={t("伴生服务：内核拉起的常驻进程，需要本机提供运行时")}>
-                      ⚙ {t("后台服务")}{serviceRuntimeLabel(entry.service) ? ` · ${serviceRuntimeLabel(entry.service)}` : ""}
-                    </span>
-                  )}
-                  {entry.state === "installed" && <span className="cfg-badge ok">{t("已安装")}</span>}
-                  {entry.state === "update" && <span className="cfg-badge warn">{t("可更新")}</span>}
-                  {entry.compat === "unknown" && <span className="cfg-badge warn">{t("未验证")}</span>}
-                </div>
-                <div className="cfg-space-meta">
-                  v{entry.version}{entry.author ? ` · ${entry.author}` : ""}{size ? ` · ${size}` : ""}
-                </div>
-                <div className="cfg-desc">{catalogText(entry.description, language) || t("暂无描述")}</div>
-                {rowProgress(rowJob(entry.name))}
-              </div>
-              <div className="cfg-space-actions">
-                <button
-                  type="button"
-                  className={`bn-btn${entry.state === "installed" ? "" : " primary"}`}
-                  disabled={installBlocked}
-                  data-entry-action={entry.state === "none" ? "install" : entry.state === "update" ? "update" : "reinstall"}
-                  data-needs-confirm={needsConfirm ? "true" : "false"}
-                  onClick={(e) => install(entry, e.currentTarget)}
-                >
-                  {entry.state === "none" ? t("安装") : entry.state === "update" ? t("更新") : t("重装")}
-                </button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-      <div className="cfg-market-source">
-        <div className="cfg-label">{t("从 GitHub / Gitee / Gitea 仓库安装")}</div>
-        <div className="cfg-desc">{t("支持 owner/repo@标签、github.com/gitee.com 的仓库地址，或自部署 Gitea 的仓库地址")}</div>
-        <div className="cfg-market-source-row">
-          <input
-            className="cfg-input"
-            value={source}
-            onChange={(e) => setSource(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") void installFromSource(e.currentTarget); }}
-            placeholder="owner/repo"
-            aria-label={t("从 GitHub / Gitee / Gitea 仓库安装")}
-          />
-          <button type="button" className="bn-btn primary" disabled={installBlocked || !source.trim()} onClick={(e) => installFromSource(e.currentTarget)}>
-            {t("安装")}
-          </button>
-        </div>
+        {catalog && visible.map((entry) => renderEntryRow(entry))}
       </div>
     </>
   );
+
+  // 更新视图：只列目录里标着「可更新」的条目；装完目录一回读行就离开本页，页签计数随之清零
+  const updatesView = (
+    <>
+      {updatesBanner && (
+        <div className="cfg-market-job" role="status" data-job-phase={updatesBanner.phase}>
+          {jobProgress(updatesBanner, jobTitle(updatesBanner, t))}
+        </div>
+      )}
+      <div className="cfg-item">
+        <div className="cfg-meta">
+          <div className="cfg-label">{t("可更新")}</div>
+          <div className="cfg-desc">{t("列出有新版本的插件；更新会替换本地文件并立即重载。")}</div>
+        </div>
+        {updatable.length > 0 && (
+          <div className="cfg-ctrl">
+            <button
+              type="button"
+              className="bn-btn primary"
+              data-update-all
+              disabled={installBlocked || batchUpdating}
+              onClick={(e) => void updateAll(e.currentTarget)}
+            >
+              {t("全部更新")}
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="cfg-space-list">
+        {catalogError && <div className="cfg-empty">{catalogError}</div>}
+        {catalog && updatable.length === 0 && <div className="cfg-empty">{t("没有可更新的插件")}</div>}
+        {catalog && updatable.map((entry) => renderEntryRow(entry, installedVersionOf(entry.name)))}
+      </div>
+    </>
+  );
+
+  // 详情页：全文简介（卡片里四行收束的那份在这摊开）、能力声明与安装/更新入口。
+  // 声明文案与安装确认框同一套（providesLines/hookLines/agentLine），进确认框前先看个明白。
+  // 目录刷新后条目没了就落回列表视图（detailEntry 为 null），不悬空页
+  const detailEntry = detailName ? byName.get(detailName) : null;
+  let detailView = null;
+  if (detailEntry) {
+    const detailTitle = catalogText(detailEntry.displayName, language) || detailEntry.name;
+    const detailFrom = installedVersionOf(detailEntry.name);
+    const detailSize = formatBytes(detailEntry.size);
+    const detailLines = [
+      detailEntry.repo ? t("仓库：{repo}", { repo: detailEntry.repo }) : "",
+      detailEntry.service ? t("后台服务：{summary}", { summary: `${detailEntry.service.runtime} ${detailEntry.service.entry || ""}`.trim() }) : "",
+      detailEntry.service?.minRuntimeVersion ? t("需要本机运行时：{runtime} ≥ {version}", { runtime: detailEntry.service.runtime, version: detailEntry.service.minRuntimeVersion }) : "",
+      ...providesLines(detailEntry.provides, t),
+      ...hookLines(detailEntry.hooks, t),
+      agentLine(detailEntry.agent, t),
+      detailEntry.compat === "unknown" ? t("该插件尚未在印记中验证。") : "",
+    ].filter(Boolean);
+    detailView = (
+      <div
+        className={`cfg-plugin-detail${detailFading === "close" ? " cfg-detail-leave" : ""}`}
+        data-plugin-detail={detailEntry.name}
+        key={detailEntry.name}
+      >
+        <div className="cfg-detail-head">
+          <button type="button" className="bn-btn" data-detail-back onClick={closeDetail}>{t("返回")}</button>
+          <span className="cfg-detail-title">{t("插件详情")}</span>
+        </div>
+        <div className="cfg-detail-body">
+          <div className="cfg-detail-card">
+            <div className="cfg-space-icon" aria-hidden="true">{detailEntry.kind === "icons" ? "🎨" : "🧩"}</div>
+            <div className="cfg-space-main">
+              <div className="cfg-space-name">
+                <span className="truncate">{detailTitle}</span>
+                {detailEntry.bundled && <span className="cfg-badge">{t("内置")}</span>}
+                {detailEntry.service && (
+                  <span className="cfg-badge cfg-service-badge" title={t("伴生服务：内核拉起的常驻进程，需要本机提供运行时")}>
+                    ⚙ {t("后台服务")}{serviceRuntimeLabel(detailEntry.service) ? ` · ${serviceRuntimeLabel(detailEntry.service)}` : ""}
+                  </span>
+                )}
+                {detailEntry.state === "installed" && <span className="cfg-badge ok">{t("已安装")}</span>}
+                {detailEntry.state === "update" && <span className="cfg-badge warn">{t("可更新")}</span>}
+                {detailEntry.compat === "unknown" && <span className="cfg-badge warn">{t("未验证")}</span>}
+              </div>
+              <div className="cfg-space-meta">
+                {detailEntry.state === "update" && detailFrom ? `v${detailFrom} → v${detailEntry.version}` : `v${detailEntry.version}`}
+                {detailEntry.author ? ` · ${detailEntry.author}` : ""}{detailSize ? ` · ${detailSize}` : ""}
+              </div>
+              <div className="cfg-detail-desc">{catalogText(detailEntry.description, language) || t("暂无描述")}</div>
+              {detailLines.length > 0 && (
+                <div className="cfg-detail-lines">
+                  {detailLines.map((line, i) => <div key={i} className="cfg-desc">{line}</div>)}
+                </div>
+              )}
+              {rowProgress(rowJob(detailEntry.name))}
+            </div>
+            <div className="cfg-space-actions">
+              <button
+                type="button"
+                className={`bn-btn${detailEntry.state === "installed" ? "" : " primary"}`}
+                disabled={installBlocked}
+                data-entry-action={detailEntry.state === "none" ? "install" : detailEntry.state === "update" ? "update" : "reinstall"}
+                onClick={(e) => install(detailEntry, e.currentTarget)}
+              >
+                {detailEntry.state === "none" ? t("安装") : detailEntry.state === "update" ? t("更新") : t("重装")}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const installedView = (
     <>
@@ -963,7 +1234,7 @@ export function PluginsTab({ app }) {
         return (
           <div
             key={plugin.name}
-            className="cfg-space-row cfg-plugin-row"
+            className="cfg-space-row cfg-plugin-row cfg-installed-row"
             data-plugin-name={plugin.name}
             data-plugin-enabled={plugin.enabled ? "true" : "false"}
             data-awaiting-trust={awaitingTrust ? "true" : "false"}
@@ -975,6 +1246,10 @@ export function PluginsTab({ app }) {
                 {plugin.api === "blocknotes" && <span className="cfg-badge">{t("原生")}</span>}
                 {plugin.theme && <span className="cfg-badge" title={t("主题插件：以 CSS 变量覆盖内置配色，到设置→外观选择")}>{t("主题插件")}</span>}
                 {plugin.headless && <span className="cfg-badge" title={t("无界面插件：只参与后台服务、能力缝与 MCP 聚合，没有设置页")}>{t("后台插件")}</span>}
+                {/* 端类型声明（platforms，2026-12-22）：声明含 mobile 的插件给端徽标 */}
+                {Array.isArray(plugin.platforms) && plugin.platforms.includes("mobile") && (
+                  <span className="cfg-badge" title={t(plugin.platforms.includes("desktop") ? "双端插件：桌面与手机端宿主都会加载" : "仅手机端：手机端宿主加载，桌面宿主跳过")}>{t(plugin.platforms.includes("desktop") ? "支持手机端" : "仅手机端")}</span>
+                )}
                 {plugin.service && <span className="cfg-badge" title={t("伴生服务：内核拉起的常驻进程，需要本机提供运行时")}>{t("伴生服务")}</span>}
                 <span className={`cfg-badge ${status.tone}`}>{t(status.label)}</span>
                 {serviceStatus && <span className={`cfg-badge ${serviceStatus.tone}`} data-service-status={svc.status}>{t(serviceStatus.label)}</span>}
@@ -1066,9 +1341,10 @@ export function PluginsTab({ app }) {
 
   return (
     <div className="cfg-panel cfg-plugins">
-      {/* 视图页签固定在面板顶部（面板内首行），下面的头部行只留说明与动作 */}
+      {/* 视图页签固定在面板顶部（面板内首行），下面的头部行只留说明与动作；
+          页签带 data-view-tab 钩子供冒烟点按（「更新」带计数徽标时按文案匹配会落空） */}
       <div className="cfg-tabs" role="tablist" aria-label={t("插件视图")}>
-        <button type="button" role="tab" aria-selected={view === "installed"} className={view === "installed" ? "active" : ""} onClick={() => setView("installed")}>
+        <button type="button" role="tab" data-view-tab="installed" aria-selected={view === "installed"} className={view === "installed" ? "active" : ""} onClick={() => switchView("installed")}>
           {t("已安装")}
           {awaitingTrustCount > 0 && (
             <span className="cfg-badge warn" style={{ marginLeft: 6 }} data-awaiting-count={awaitingTrustCount}>
@@ -1076,22 +1352,29 @@ export function PluginsTab({ app }) {
             </span>
           )}
         </button>
-        <button type="button" role="tab" aria-selected={view === "market"} className={view === "market" ? "active" : ""} onClick={() => setView("market")}>
+        <button type="button" role="tab" data-view-tab="updates" aria-selected={view === "updates"} className={view === "updates" ? "active" : ""} onClick={() => switchView("updates")}>
+          {t("更新")}
+          {updateCount > 0 && (
+            <span className="cfg-badge warn" style={{ marginLeft: 6 }} data-update-count={updateCount}>
+              {updateCount}
+            </span>
+          )}
+        </button>
+        <button type="button" role="tab" data-view-tab="market" aria-selected={view === "market"} className={view === "market" ? "active" : ""} onClick={() => switchView("market")}>
           {t("市场")}
         </button>
       </div>
 
-      <div className="cfg-item">
-        <div className="cfg-meta">
-          <div className="cfg-label">{view === "market" ? t("插件市场") : t("当前空间插件")}</div>
-          <div className="cfg-desc">
-            {view === "market"
-              ? t("安装到当前空间；同一时刻只进行一个安装任务。")
-              : t("管理印记加载的思源插件；启停后立即重载。")}
-            {view === "installed" && plugins ? ` ${t("已启用 {enabled}/{total}", { enabled: enabledCount, total: plugins.length })}` : ""}
+      {/* 头部行只留给已装视图（它带「刷新并重载 / 打开插件目录」动作）；市场视图紧随页签就是工具条，不再撑一格标题 */}
+      {view === "installed" && (
+        <div className="cfg-item">
+          <div className="cfg-meta">
+            <div className="cfg-label">{t("当前空间插件")}</div>
+            <div className="cfg-desc">
+              {t("管理印记加载的思源插件；启停后立即重载。")}
+              {plugins ? ` ${t("已启用 {enabled}/{total}", { enabled: enabledCount, total: plugins.length })}` : ""}
+            </div>
           </div>
-        </div>
-        {view === "installed" && (
           <div className="cfg-ctrl">
             <button type="button" className="bn-btn" disabled={Boolean(busy)} onClick={reloadHost}>
               {busy === "reload" ? t("重载中…") : t("刷新并重载")}
@@ -1100,8 +1383,8 @@ export function PluginsTab({ app }) {
               {t("打开插件目录")}
             </button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
       {error && (
         <div className="cfg-form-error" role="alert">
           {error}
@@ -1109,7 +1392,12 @@ export function PluginsTab({ app }) {
         </div>
       )}
 
-      {view === "market" ? marketView : installedView}
+      {/* 详情页与三个视图互斥同层：进出互带淡出类（cfg-detail-leave / cfg-list-leave，见 plugin-market.css） */}
+      {detailView || (
+        <div className={detailFading === "open" ? "cfg-list-leave" : undefined}>
+          {view === "market" ? marketView : view === "updates" ? updatesView : installedView}
+        </div>
+      )}
     </div>
   );
 }

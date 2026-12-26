@@ -19,7 +19,8 @@ import {
 
 // 多候选匹配（label 之外还认英文 id，复用编辑器斜杠菜单的排序取向）：
 // cmdk filter 约定返回分数（高者胜，-1 隐藏）；精确 3 > 前缀 2 > 包含 1 > 无关 -1
-function matchRank(text, q) {
+// 搜索浮层的快捷操作组也用它过滤命令（2026-12-18 export）
+export function matchRank(text, q) {
   const hay = text.toLowerCase();
   const needle = q.toLowerCase();
   if (!hay.includes(needle)) return -1;

@@ -13,6 +13,8 @@ import { vaultDialog } from "./vault-dialog.jsx";
 import { siyuanHost } from "./plugins/host.js";
 import { pluginRegistry } from "./plugins/registry.js";
 import { kindEntryFor } from "./plugin-doc-kind.jsx";
+import { decodeText } from "./db-import.js";
+import { isMobileShell } from "./mobile/shell.js";
 import "./kernel-contribs.js"; // docKinds 内置条目（whiteboard/database/doc/folder）
 import { LIMITS, blocksToMarkdown, markdownToBlocks, walkBlocks } from "../../core.mjs";
 import { reconcileMarkdownBlocks } from "./markdown.js";
@@ -80,7 +82,10 @@ export class AppController {
     this.restorePluginTabs();
     // 设置页签：设置对话框「在页签中打开」后复用同一面板铺进主区，会话内存在不持久化。
     this.settingsTabOpen = false;
-    this.view = "doc"; // "doc" | "folder" | "plugin" | "settings"（folder=文件夹内容页签）
+    // 新标签页（页签栏「+」）：主区换成「新建 / 打开文件」入口的占位页签，全局至多一个，
+    // 会话内存在不持久化；同设置页签只换视图、不动 currentDoc（见 openNewTab）
+    this.newTabOpen = false;
+    this.view = "doc"; // "doc" | "folder" | "plugin" | "settings" | "newtab"（folder=文件夹内容页签，newtab=新标签页）
     this.docEpoch = 0;
     this.currentWhiteboard = null;
     this.whiteboardEpoch = 0;
@@ -96,6 +101,7 @@ export class AppController {
     this.activeNotebookId = null; // 笔记列表当前展示的笔记本（思源式三栏）
     this.activeFolderId = null; // 笔记列筛选：folder id / "__default__" / null（不过滤）
     this.notebookPaneOpen = workspace?.notebookPaneOpen !== false; // 左一列是否展开；收起后保留最左 dock 入口
+    this.docListPaneOpen = workspace?.docListPaneOpen !== false; // 笔记列表是否展开；收起后保留 dock 入口
     this.docListWidth = readDocListWidth(workspace?.docListWidth); // 笔记列表列宽：null=响应式默认
     this.editorWidthMode = workspace?.editorWidthMode === "full" ? "full" : "constrained";
     this.editorMode = workspace?.editorMode === "markdown" ? "markdown" : "rich";
@@ -127,6 +133,9 @@ export class AppController {
     this.sideDocEpoch = 0;
     this.sideEditor = null;
     this.sideSaver = null;
+    // 侧栏当前展示的插件页签 key（null=展示文档/空态）：dock element 单实例，
+    // 主区与侧栏互斥，见 openPluginInSide
+    this.sidePluginKey = typeof workspace?.sidePluginKey === "string" ? workspace.sidePluginKey : null;
     this.activePane = "main"; // "main" | "side"，仅影响焦点/保存提示，不参与路由
     this.expandedNotebookIds = toIdSet(workspace?.expandedNotebookIds);
     this.expandedFolderIds = toIdSet(workspace?.expandedFolderIds);
@@ -163,6 +172,7 @@ export class AppController {
         tabs: this.tabs,
         currentDocId: this.currentDocId,
         notebookPaneOpen: this.notebookPaneOpen,
+        docListPaneOpen: this.docListPaneOpen,
         docListWidth: this.docListWidth,
         editorWidthMode: this.editorWidthMode,
         editorMode: this.editorMode,
@@ -173,6 +183,7 @@ export class AppController {
         sideOpen: this.sideOpen,
         sideRatio: this.sideRatio,
         sideTabs: this.sideTabs,
+        sidePluginKey: this.sidePluginKey,
         expandedNotebookIds: [...this.expandedNotebookIds],
         expandedFolderIds: [...this.expandedFolderIds],
         collapsedDocIds: [...this.collapsedDocIds],
@@ -232,6 +243,7 @@ export class AppController {
         }))
       : [];
     this.notebookPaneOpen = workspace?.notebookPaneOpen !== false;
+    this.docListPaneOpen = workspace?.docListPaneOpen !== false;
     this.docListWidth = readDocListWidth(workspace?.docListWidth);
     this.editorWidthMode = workspace?.editorWidthMode === "full" ? "full" : "constrained";
     this.editorMode = workspace?.editorMode === "markdown" ? "markdown" : "rich";
@@ -256,6 +268,7 @@ export class AppController {
     this.sideDocEpoch = 0;
     this.sideEditor = null;
     this.sideSaver = null;
+    this.sidePluginKey = typeof workspace?.sidePluginKey === "string" ? workspace.sidePluginKey : null;
     this.activePane = "main";
     this.expandedNotebookIds = toIdSet(workspace?.expandedNotebookIds);
     this.expandedFolderIds = toIdSet(workspace?.expandedFolderIds);
@@ -297,6 +310,12 @@ export class AppController {
 
   toggleNotebookPane() {
     this.notebookPaneOpen = !this.notebookPaneOpen;
+    this.persistWorkspace();
+    this.emit();
+  }
+
+  toggleDocListPane() {
+    this.docListPaneOpen = !this.docListPaneOpen;
     this.persistWorkspace();
     this.emit();
   }
@@ -841,6 +860,8 @@ export class AppController {
     if (requestId !== this.sideOpenRequestId) return;
     this.sideOpen = true;
     this.activePane = "side";
+    // 文档接管侧栏：插件面板让位（element 脱管但实例保留，再开时 mountDock 会搬回）
+    this.sidePluginKey = null;
     this.sideDoc = file;
     this.sideDocId = docId;
     this.sideDocEpoch += 1;
@@ -989,17 +1010,29 @@ export class AppController {
     this.space = this.boot.space || this.space;
     await this.loadSpaces().catch(() => null);
     this.restoreWorkspace();
-    // 恢复侧栏上次打开的文档（不抢主栏焦点/路由）
-    if (this.sideOpen && this.sideTabs.length) {
+    // 恢复侧栏上次的内容：插件页签优先（SidePluginHost 渲染时自行搬入 element），
+    // 否则恢复上次打开的文档（不抢主栏焦点/路由）。恢复的 key 已不在页签清单里则弃用
+    if (this.sideOpen && this.sidePluginKey && !this.pluginTabs.some((tab) => tab.key === this.sidePluginKey)) {
+      this.sidePluginKey = null;
+    }
+    if (this.sideOpen && !this.sidePluginKey && this.sideTabs.length) {
       const last = this.sideTabs[this.sideTabs.length - 1];
       this.openDocInSide(last.docId).then(() => { this.activePane = "main"; });
     }
 
     window.addEventListener("keydown", (e) => {
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === "k") {
+      const key = e.key.toLowerCase();
+      if (mod && key === "k") {
         e.preventDefault();
         this.openSearch();
+      } else if (mod && !e.shiftKey && !e.altKey && !e.repeat && !e.isComposing && (key === "n" || key === "o")
+        && !document.querySelector(".bn-modal-overlay")) {
+        // 新标签页两个入口的全局热键（Ctrl+N 新建笔记 / Ctrl+O 打开文件）：长按重复、
+        // 输入法合成中、确认框/导入框等模态弹层开着时不响应，免得在弹层背后连开文档
+        e.preventDefault();
+        if (key === "n") this.newDoc();
+        else this.importMarkdownFile();
       }
     });
     window.addEventListener("hashchange", () => this.handleHash());
@@ -1221,7 +1254,7 @@ export class AppController {
   // 打开/激活文件夹内容页签（书架式浏览子级，FolderView 渲染）。
   // 文件夹是纯容器（无正文），不走编辑器/DocSaver；页签本体复用 tabs[]（按 docId 唯一），
   // 持久化与恢复走既有 persistWorkspace/restoreWorkspace 链路。
-  async openFolderTab(folderId, { fromHash = false } = {}) {
+  async openFolderTab(folderId, { fromHash = false, fromTabBar = false } = {}) {
     const meta = (this.boot?.docs || []).find((d) => d.id === folderId);
     if (!meta || meta.kind !== "folder") return;
     const requestId = ++this.openRequestId; // 作废在途的 openDoc，避免迟到的文档内容覆盖文件夹视图
@@ -1233,6 +1266,7 @@ export class AppController {
     this.currentDoc = cur; // boot 元数据即够 Crumbs/侧栏高亮使用
     this.currentDocId = folderId;
     this.view = "folder";
+    if (!fromTabBar) this.newTabOpen = false; // 在新标签页之上打开 = 顶替它（见 openDoc）
     this.activeNotebookId = cur.notebookId;
     const tab = this.tabs.find((t) => t.docId === folderId);
     if (!tab) this.tabs.push({ docId: folderId, title: cur.title, icon: cur.icon || "" });
@@ -1246,7 +1280,7 @@ export class AppController {
     this.emit();
   }
 
-  async openDoc(docId, { focusBlockId = null, fromHash = false, preview = null, vaultRetry = false } = {}) {
+  async openDoc(docId, { focusBlockId = null, fromHash = false, preview = null, vaultRetry = false, fromTabBar = false } = {}) {
     const requestId = ++this.openRequestId;
     if (this.saver) await this.saver.flush().catch(() => {});
     if (requestId !== this.openRequestId) return;
@@ -1257,7 +1291,7 @@ export class AppController {
       // 加密文档在锁定态：弹解锁/设密码框，成功后重开一次（vaultRetry 防解锁仍失败时反复弹窗）
       if (e.code === "VAULT_LOCKED" && !vaultRetry && requestId === this.openRequestId) {
         const unlocked = await this.ensureVaultUnlocked();
-        if (unlocked && requestId === this.openRequestId) return this.openDoc(docId, { focusBlockId, fromHash, preview, vaultRetry: true });
+        if (unlocked && requestId === this.openRequestId) return this.openDoc(docId, { focusBlockId, fromHash, preview, vaultRetry: true, fromTabBar });
         return;
       }
       if (requestId === this.openRequestId) toast(t("打开失败：{error}", { error: e.message }), "error");
@@ -1265,12 +1299,15 @@ export class AppController {
     }
     if (requestId !== this.openRequestId) return;
     // 文件夹是纯容器：统一转入内容页签视图（覆盖页签点击、hash 路由、启动恢复、转为文件夹后的重开）
-    if (file.kind === "folder") return this.openFolderTab(docId, { fromHash });
+    if (file.kind === "folder") return this.openFolderTab(docId, { fromHash, fromTabBar });
     if (docId !== this.currentDocId) this.subDocsPreviewOpen = false;
     this.docEpoch += 1;
     this.currentDoc = file;
     this.currentDocId = docId;
     this.view = "doc"; // 任何文档打开都回到文档视图（插件页签留在页签栏）
+    // 新标签页是空位页签：在它之上打开文档即由文档顶替（浏览器新标签页被导航顶替）；
+    // 点页签栏里已有的页签只是切换，不顶替
+    if (!fromTabBar) this.newTabOpen = false;
     this.activeNotebookId = file.notebookId; // 打开文档 → 左列选中其所属笔记本
     if (file.notebookId !== (this.boot.docs.find((d) => d.id === this.activeFolderId)?.notebookId ?? this.activeNotebookId)) {
       this.activeFolderId = null; // 换本时旧筛选无意义（DocListPane 另有容错）
@@ -1444,12 +1481,33 @@ export class AppController {
         this.currentDocId = null;
         this.currentWhiteboard = null;
         this.view = "doc"; // 关掉文件夹页签落到空工作区时，别把 folder 视图留在壳上
-        this.editor.destroy();
+        // 主栏 editor 是常驻实例：空态只清空 DOM、不 destroy（同 yieldMainPane）。destroy 会摘掉
+        // selectionchange 监听，之后再开文档选区跟踪就死了——格式条、选区上报都不再触发
+        this.editor.close();
         location.hash = "#/";
+        this.fallbackToOpenTab();
       }
     }
     this.persistWorkspace();
     this.emit();
+  }
+
+  // 关掉最后一个文档页签、落到空工作区之前：页签栏还开着别的页签就顺延过去，
+  // 别让人对着空白主区。按页签栏顺序（插件 → 文档 → 设置 → 新标签页）取相邻：先最右的
+  // 新标签页，再右侧的设置页签，最后退到最末的插件页签。返回是否切走了视图
+  fallbackToOpenTab() {
+    if (this.newTabOpen) {
+      this.view = "newtab";
+    } else if (this.settingsTabOpen) {
+      this.view = "settings";
+    } else {
+      const last = this.pluginTabs[this.pluginTabs.length - 1];
+      if (!last) return false;
+      this.pluginTabKey = last.key;
+      this.view = "plugin";
+    }
+    this.savePluginTabs();
+    return true;
   }
 
   // 页签右键菜单的批量关闭（左/右/其他），按 UI 顺序算：
@@ -1718,6 +1776,7 @@ export class AppController {
   openSearch(prefill = "") {
     this.searchPrefill = prefill;
     this.searchOpen = true;
+    this.searchNonce = (this.searchNonce || 0) + 1; // 浮层 useEffect 依赖它：已开着的浮层再带新词打开也能重跑搜索
     this.emit();
   }
 
@@ -1789,9 +1848,86 @@ export class AppController {
 
   closeSettingsTab() {
     this.settingsTabOpen = false;
-    if (this.view === "settings") this.view = "doc";
+    if (this.view === "settings") {
+      this.view = "doc";
+      // 没有文档页签接手时顺延：先开着的新标签页，再插件页签（与 fallbackToOpenTab 同序）
+      if (!this.tabs.length) {
+        if (this.newTabOpen) this.view = "newtab";
+        else if (this.pluginTabs.length) {
+          this.pluginTabKey = this.pluginTabs[this.pluginTabs.length - 1].key;
+          this.view = "plugin";
+        }
+      }
+    }
     this.savePluginTabs();
     this.emit();
+  }
+
+  // ---------- 新标签页（页签栏「+」） ----------
+
+  // 打开/激活新标签页：全局单例，已开着就只激活。同插件/设置页签的视图互斥语义——
+  // 不动 currentDoc（编辑器/白板原样保留、整体隐藏），关掉即回到它盖住的文档。
+  // 会话内状态不持久化：刷新后回到上次的文档，不恢复一张空白的新标签页。
+  openNewTab() {
+    if (isMobileShell()) return; // 手机壳没有页签栏，开了没处关
+    this.newTabOpen = true;
+    this.view = "newtab";
+    this.savePluginTabs();
+    this.emit();
+  }
+
+  // 关闭新标签页（✕ / 双击 / 右键「关闭」）：回到被它盖住的文档；没有文档时顺延到
+  // 设置 / 插件页签，再没有就落空工作区（与关掉最后一个文档页签同一口径）
+  closeNewTab() {
+    if (!this.newTabOpen) return;
+    this.newTabOpen = false;
+    if (this.view === "newtab") {
+      if (this.currentDocId) this.view = this.currentDoc?.kind === "folder" ? "folder" : "doc";
+      else if (!this.fallbackToOpenTab()) this.view = "doc";
+    }
+    this.savePluginTabs();
+    this.emit();
+  }
+
+  // 「打开文件」（新标签页 / Ctrl+O）：直接弹系统文件选择，选定即导入为笔记。
+  // 省掉导入对话框那一步确认——落点与标题兜底沿用对话框的规则：笔记本/文件夹同新建文档，
+  // 正文有一级标题时标题留空（后端取首个一级标题并摘除），没有才用文件名。
+  async importMarkdownFile() {
+    const input = document.createElement("input");
+    input.id = "open-file-input";
+    input.type = "file";
+    input.accept = ".md,.markdown,.txt";
+    input.hidden = true;
+    document.body.appendChild(input);
+    const picked = new Promise((resolve) => {
+      const done = () => resolve(input.files?.[0] || null);
+      input.addEventListener("change", done, { once: true });
+      input.addEventListener("cancel", done, { once: true }); // 新版浏览器取消选择会派发 cancel
+      // 旧浏览器取消时不派发任何事件：窗口回到前台后仍未选择就当取消收摊
+      window.addEventListener("focus", () => setTimeout(done, 1000), { once: true });
+    });
+    input.click();
+    const file = await picked;
+    input.remove();
+    if (!file) return;
+    const fctx = this.filterFolder();
+    const nb = this.activeNotebookId || this.currentDoc?.notebookId || this.boot.notebooks[0]?.id;
+    if (!nb) {
+      toast(t("请先创建笔记本"), "error");
+      return;
+    }
+    try {
+      const text = decodeText(new Uint8Array(await file.arrayBuffer())).replace(/^\uFEFF/, "");
+      if (!text.trim()) { toast(t("文件内容为空"), "error"); return; }
+      const doc = await api("POST", "/api/docs-import", {
+        notebookId: nb, parentId: fctx?.id ?? null,
+        title: /^[ \t]*#[ \t]+\S/m.test(text) ? "" : file.name.replace(/\.[^.]+$/, "").trim(),
+        markdown: text,
+      });
+      await this.refreshBoot();
+      await this.openDoc(doc.id);
+      toast(t("已导入「{name}」", { name: doc.title }));
+    } catch (e) { toast(e.message || t("文件读取失败"), "error"); }
   }
 
   // ---------- 插件页签（dock open:"tab" 的插件，如「首页」） ----------
@@ -1807,6 +1943,8 @@ export class AppController {
   // （持久化恢复的页签靠它判失效收留，见 closeStalePluginTabs）。
   openPluginTab(key, title = "", icon = "", plugin = "") {
     const tab = this.pluginTabs.find((t) => t.key === key);
+    // 主区接管这个页签：侧栏里的同款面板让位（element 由 PluginTabView 搬回主区）
+    if (this.sidePluginKey === key) this.sidePluginKey = null;
     if (tab) {
       if (title) tab.title = title;
       if (icon) tab.icon = icon;
@@ -1820,17 +1958,78 @@ export class AppController {
     this.emit();
   }
 
-  // 关闭插件页签：缺省关当前激活的；关非激活页签不动视图
+  // 关闭插件页签：缺省关当前激活的；关非激活页签不动视图。开着侧栏的一并收掉
   closePluginTab(key = null) {
     const target = key || this.pluginTabKey;
     const at = this.pluginTabs.findIndex((t) => t.key === target);
     if (at === -1) return;
     this.pluginTabs.splice(at, 1);
+    if (this.sidePluginKey === target) this.sidePluginKey = null;
     if (this.pluginTabKey === target) {
       this.pluginTabKey = this.pluginTabs[this.pluginTabs.length - 1]?.key || null;
       this.view = "doc";
+      // 没有文档页签接手时顺延到开着的新标签页（与 fallbackToOpenTab 同序）
+      if (!this.tabs.length && this.newTabOpen) this.view = "newtab";
     }
     this.savePluginTabs();
+    this.emit();
+  }
+
+  // ---------- 插件页签在右侧栏打开 ----------
+
+  // dock element 单实例（ensureDockMounted 只建一次），主区页签视图与侧栏插件宿主
+  // 每次渲染都会把 element 搬进自家容器——同一 key 两处同开只会互相抢。故约定互斥：
+  // 插件页签正占着主区时先让主栏让位（翻回文档视图，或顺延到其他插件页签），
+  // element 才能搬进侧栏；反向的让位在 openPluginTab 里（主区接管时清 sidePluginKey）。
+  // 侧栏同一时刻展示一份内容：开插件即收起文档视图（sideTabs 保留，点页签经
+  // openDocInSide 切回）。
+  openPluginInSide(key) {
+    const tab = this.pluginTabs.find((t) => t.key === key);
+    if (!tab) return;
+    if (this.sideOpen && this.sidePluginKey === key) return;
+    if (this.view === "plugin" && this.pluginTabKey === key) {
+      this.view = "doc";
+      // 没有文档页签接手时顺延：先开着的新标签页，再其他插件页签（与 closeSettingsTab 同口径）
+      if (!this.tabs.length) {
+        if (this.newTabOpen) {
+          this.view = "newtab";
+        } else {
+          const next = this.pluginTabs.find((t) => t.key !== key);
+          if (next) {
+            this.pluginTabKey = next.key;
+            this.view = "plugin";
+          } else {
+            this.pluginTabKey = null;
+          }
+        }
+      }
+    }
+    this.sideOpen = true;
+    this.activePane = "side";
+    this.sidePluginKey = key;
+    // 插件接管侧栏内容：文档视图收起。容器将被 React 换成插件宿主，sideEditor
+    // 必须一并销毁（实例绑着旧 DOM，同 openDocInSide 非笔记类型的口径）；
+    // 先 flush 侧栏改动再撤实例，避免丢字。
+    if (this.sideDocId) {
+      this.sideSaver?.flush().catch(() => {});
+      this.sideSaver?.destroy();
+      this.sideSaver = null;
+      this.sideEditor?.destroy();
+      this.sideEditor = null;
+      this.sideDoc = null;
+      this.sideDocId = null;
+      this.sideDocEpoch += 1;
+    }
+    this.persistWorkspace();
+    this.emit();
+  }
+
+  // 关闭侧栏里的插件页签（侧栏页签 ✕ / 右键「关闭」）：只收侧栏展示，
+  // 不动主区页签（页签栏里随时点回主区）
+  closeSidePlugin() {
+    if (!this.sidePluginKey) return;
+    this.sidePluginKey = null;
+    this.persistWorkspace();
     this.emit();
   }
 

@@ -1,8 +1,9 @@
 // 插件市场 UI 冒烟：无头 Edge（CDP）驱动真实浏览器。
 // 后端指向回环夹具（集市基址 + GitHub 接口桩，见 bazaar-fixture.mjs），临时数据目录从空开始，
-// 断言「插件管理」默认仍是已装列表、「市场」的目录与搜索筛选、内置条目免确认安装、
+// 断言「插件管理」默认仍是已装列表、顶栏独立入口直达该页（设置按钮仍缺省落在外观）、「市场」的目录与搜索筛选、内置条目免确认安装、
 // 需下载条目先弹确认、坏包以 toast 报错、慢包行内进度与取消、已装列表点更新的行内进度、
-// 卸载确认、仓库地址直装，并全程零页面异常。
+// 「更新」页签（计数徽标、待更新清单、行上亮新旧版本、「全部更新」一键顺序装完、装完清零）、
+// 卸载确认、添加市场源与仓库直装两处折叠表单（顶部一行工具条，默认收起、互斥展开、成功后自动收回），并全程零页面异常。
 // 断言全部走 DOM 状态不量像素（规避动效/无头几何坑）。
 // 用法：node smoke/smoke_bazaar_ui.mjs
 //       BLOCKNOTES_ROOT=<目录> 可让后端改用别处的前端产物（验证未入库的构建时用）。
@@ -144,9 +145,10 @@ try {
   }, 20000);
   const defaultPluginsResponse = await fetch(`http://127.0.0.1:${appPort}/api/siyuan/plugins`);
   const defaultPlugins = (await defaultPluginsResponse.json()).plugins || [];
-  // 默认清单随知识图谱插件变为八个（知识图谱插件 §3.11）
+  // 默认清单随知识图谱插件变为八个（知识图谱插件 §3.11）；此后仍有新内置插件入列（rss-reader 等）：
+  // 清理按实装清单全量删，空列表断言才不随清单增长漂移
   check("S0 首次启动默认安装八个内置插件", ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent", "knowledge-graph"].every((name) => defaultPlugins.some((item) => item.name === name && item.enabled)), JSON.stringify(defaultPlugins.map((item) => item.name)));
-  for (const name of ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent", "knowledge-graph"]) {
+  for (const { name } of defaultPlugins) {
     // 卸载是写请求：agent-serve 启动建库（agent/mod.rs with_startup_lock）会短暂持锁，BUSY 按语义重试
     let removed = null;
     let removedBody = null;
@@ -189,9 +191,11 @@ try {
   };
 
   // ---------- 页面内的小工具 ----------
-  // 面板顶部页签（已安装 / 市场）；页签已从头部行移到 cfg-panel 首行
+  // 面板顶部页签（已安装 / 更新 / 市场）；页签已从头部行移到 cfg-panel 首行
   const TABS = `.settings-content .cfg-tabs [role="tab"]`;
   const segClick = (label) => cdp.eval(`[...document.querySelectorAll('${TABS}')].find((el) => el.textContent.trim() === "${label}")?.click()`);
+  // 「更新」页签带计数徽标时按文案精确匹配会落空：冒烟点它一律走 data-view-tab 钩子
+  const tabClick = (key) => cdp.eval(`document.querySelector('[data-view-tab="${key}"]')?.click()`);
   const entryState = (name) => cdp.eval(`document.querySelector('[data-entry="${name}"]')?.getAttribute("data-entry-state") || "absent"`);
   const entryNames = () => cdp.eval(`[...document.querySelectorAll('[data-entry]')].map((el) => el.getAttribute("data-entry"))`);
   const clickEntryAction = (name) => cdp.eval(`document.querySelector('[data-entry="${name}"] .cfg-space-actions button')?.click()`);
@@ -220,7 +224,8 @@ try {
   const waitToast = (text) => waitFor(async () => await cdp.eval(`(document.getElementById("toast")?.textContent || "").includes(${JSON.stringify(text)})`), 10000, 60);
   const setInput = (selector, value) => cdp.eval(`(() => {
     const el = document.querySelector(${JSON.stringify(selector)});
-    if (!el) return false;
+    // 找不到目标就抛错，不让「没填上」静默溜到后面的断言里变成无关失败
+    if (!el) throw new Error("setInput 目标不存在: " + ${JSON.stringify(selector)});
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, ${JSON.stringify(value)});
     el.dispatchEvent(new Event("input", { bubbles: true }));
     return true;
@@ -254,14 +259,31 @@ try {
   await waitFor(async () => await cdp.eval(`Boolean(window.__bnApp && document.getElementById("btn-settings"))`), 20000);
   drainErrors();
   check("S0 页面加载零异常", errors.length === 0, JSON.stringify(errors).slice(0, 200));
+
+  // 顶栏独立的插件管理入口：一键落到设置浮层的「插件管理」页签，不必先开设置再点导航
+  const entry = await cdp.eval(`(() => {
+    const el = document.getElementById("btn-plugins");
+    return el ? { inTopbar: Boolean(el.closest(".topbar-right")), title: el.getAttribute("title"), label: el.getAttribute("aria-label") } : null;
+  })()`);
+  check("S0 顶栏有独立的插件管理入口", entry?.inTopbar && entry.title === "插件管理" && entry.label === "插件管理", JSON.stringify(entry));
+  await cdp.eval(`document.getElementById("btn-plugins").click()`);
+  const direct = await waitFor(async () => await cdp.eval(`document.querySelector('.settings-nav-item[data-tab-id="plugins"]')?.getAttribute("aria-selected") === "true"`), 6000);
+  const directState = await cdp.eval(`({
+    title: document.querySelector(".settings-head-title")?.textContent.trim() || "",
+    opened: Boolean(document.getElementById("settings-overlay")),
+  })`);
+  check("S0 点顶栏入口直达「插件管理」页签", direct && directState.opened && directState.title === "插件管理", JSON.stringify(directState));
+  await cdp.eval(`window.__bnApp.closeSettings()`);
+  // 设置浮层关闭有退场动画：等它从 DOM 摘掉，再走「设置 → 导航」这条老路（否则会撞上退场中的旧浮层）
+  await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 6000, 60);
   await cdp.eval(`document.getElementById("btn-settings").click()`);
   await waitFor(async () => await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent.includes("插件管理"))`), 5000);
+  check("S0 设置按钮仍缺省落在外观（与顶栏入口互不影响）", await cdp.eval(`document.querySelector('.settings-nav-item[data-tab-id="plugins"]')?.getAttribute("aria-selected") === "false"`));
   await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("插件管理"))?.click()`);
-  await waitFor(async () => await cdp.eval(`document.querySelectorAll('${TABS}').length === 2`), 5000);
+  await waitFor(async () => await cdp.eval(`document.querySelectorAll('${TABS}').length === 3`), 5000);
 
-  // ---------- S1 默认视图仍是已装列表，市场在旁边一档 ----------
-  // S0 已把默认插件全部清掉（清单随知识图谱插件到八个，知识图谱插件 §3.11）：
-  // 已装列表应为空，空列表提示出现；市场页签存在
+  // ---------- S1 默认视图仍是已装列表，更新与市场在旁边两档 ----------
+  // S0 已按实装清单把默认插件全部清掉：已装列表应为空，空列表提示出现；市场页签存在
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".settings-content"))`), 8000);
   await sleep(800);
   const initial = await cdp.eval(`(() => ({
@@ -270,7 +292,7 @@ try {
     installedRows: document.querySelectorAll(".settings-content .cfg-plugin-row").length,
     hasMarket: Boolean(document.querySelector(".cfg-market-tools")),
   }))()`);
-  check("S1 插件管理默认停在已装列表", initial.selected === "已安装" && initial.tabs.join(",") === "已安装,市场" && !initial.hasMarket, JSON.stringify(initial));
+  check("S1 插件管理默认停在已装列表", initial.selected === "已安装" && initial.tabs.join(",") === "已安装,更新,市场" && !initial.hasMarket, JSON.stringify(initial));
   check("S1 已装列表为空（默认插件已清空）", initial.installedRows === 0, JSON.stringify(initial.installedRows));
 
   // ---------- S2 市场：目录、徽标、是否需要确认 ----------
@@ -281,8 +303,8 @@ try {
     const row = (name) => document.querySelector("[data-entry='" + name + "']");
     const badge = (name) => [...(row(name)?.querySelectorAll(".cfg-badge") || [])].map((el) => el.textContent);
     return {
-      status: document.querySelector(".cfg-market-status span")?.textContent || "",
-      state: document.querySelector(".cfg-market-status span")?.getAttribute("data-remote-state"),
+      status: document.querySelector(".cfg-market-status span[data-remote-state]")?.textContent || "",
+      state: document.querySelector(".cfg-market-status span[data-remote-state]")?.getAttribute("data-remote-state"),
       names: [...document.querySelectorAll("[data-entry]")].map((el) => el.getAttribute("data-entry")),
       homepageBadges: badge("homepage"),
       remoteConfirm: row("slow-pack")?.querySelector("button")?.getAttribute("data-needs-confirm"),
@@ -295,6 +317,75 @@ try {
   check("S2 远程目录状态如实显示", market.state === "ok" && market.status.includes("目录更新于"), JSON.stringify(market));
   check("S2 随应用自带的条目带「内置」徽标且免确认", market.homepageBadges.includes("内置") && market.homeConfirm === "false" && market.iconBadges.includes("内置"), JSON.stringify(market));
   check("S2 需下载的第三方条目安装前要确认", market.remoteConfirm === "true", JSON.stringify(market));
+
+  // ---------- S2b 卡片详情页：点卡片（非按钮处）淡入详情，全文简介在列；返回回到网格 ----------
+  // 用 homepage（内置、真实长简介）；夹具条目简介只有四个字，量不出「全文比收束长」
+  await cdp.eval(`document.querySelector('[data-entry="homepage"] .cfg-space-name')?.click()`);
+  const detailShown = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-plugin-detail="homepage"]'))`), 5000);
+  const detail = await cdp.eval(`(() => ({
+    back: Boolean(document.querySelector('[data-detail-back]')),
+    title: document.querySelector(".cfg-detail-title")?.textContent || "",
+    desc: document.querySelector(".cfg-detail-desc")?.textContent || "",
+    name: document.querySelector(".cfg-detail-card .cfg-space-name .truncate")?.textContent || "",
+    action: document.querySelector('[data-plugin-detail] [data-entry-action]')?.getAttribute("data-entry-action"),
+    gridGone: !document.querySelector("[data-entry]"),
+  }))()`);
+  check("S2b 点卡片进详情：标题、返回、动作入口就位且网格已让位", detailShown && detail.back && detail.title === "插件详情" && detail.action === "install" && detail.gridGone, JSON.stringify({ ...detail, desc: detail.desc.length }));
+  check("S2b 详情简介是全文不收束", detail.name === "首页" && detail.desc.length > 40, JSON.stringify(detail.desc.slice(0, 30)));
+  await cdp.eval(`document.querySelector('[data-detail-back]')?.click()`);
+  check("S2b 返回后网格回来", await waitFor(async () => await cdp.eval(`!document.querySelector('[data-plugin-detail]') && Boolean(document.querySelector('[data-entry="homepage"]'))`), 5000));
+  // 点在动作钮上不进详情：确认框照弹（随后取消，S2a 接着测折叠表单）
+  await clickEntryAction("fixture-pack");
+  check("S2b 点动作钮不进详情而是弹确认框", await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(${JSON.stringify(DLG)})) && !document.querySelector('[data-plugin-detail]')`), 5000, 60));
+  await dialogClick("cancel");
+  await waitDialogGone();
+
+  // ---------- S2a 折叠表单：添加市场源与仓库直装默认收起，点开才出现输入行 ----------
+  // 输入框一律按 input.cfg-input 数（源选择器的 base-ui Select 会在触发器里塞一枚隐藏 input，不能按裸 input数）
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-market-toggle="source"]') && document.querySelector('[data-market-toggle="repo"]'))`), 8000);
+  const folded = await cdp.eval(`(() => ({
+    sourceExpanded: document.querySelector('[data-market-toggle="source"]')?.getAttribute("aria-expanded"),
+    repoExpanded: document.querySelector('[data-market-toggle="repo"]')?.getAttribute("aria-expanded"),
+    revealInputs: document.querySelectorAll(".cfg-market-reveal input.cfg-input").length,
+    barRows: Boolean(document.querySelector(".cfg-market-bar .cfg-market-status span[data-remote-state]")),
+  }))()`);
+  check("S2a 两处输入表单默认折叠（添加市场源、仓库直装）", folded.sourceExpanded === "false" && folded.repoExpanded === "false" && folded.revealInputs === 0 && folded.barRows, JSON.stringify(folded));
+  // 重排后的顶部几何：源选择与两处入口同处一行、工具条保持矮条高度，市场视图不再有通栏大标题块
+  const barLayout = await cdp.eval(`(() => {
+    const status = document.querySelector(".cfg-market-bar .cfg-market-status")?.getBoundingClientRect();
+    const actions = document.querySelector(".cfg-market-bar .cfg-market-actions")?.getBoundingClientRect();
+    return {
+      oneRow: Boolean(status && actions && Math.abs(status.top - actions.top) < 2),
+      barHeight: document.querySelector(".cfg-market-bar")?.getBoundingClientRect().height || 0,
+      marketHeader: [...document.querySelectorAll(".cfg-item .cfg-label")].some((el) => el.textContent.includes("插件市场")),
+    };
+  })()`);
+  check("S2a 顶部收成一行工具条且不再有大标题块", barLayout.oneRow && barLayout.barHeight <= 52 && !barLayout.marketHeader, JSON.stringify(barLayout));
+  await cdp.eval(`document.querySelector('[data-market-toggle="repo"]')?.click()`);
+  // 展开后仓库表单保持开着（S7 的安装入口禁用探针要找它；收起只发生在直装发起成功之后）
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-reveal="repo"] input.cfg-input'))`), 5000);
+  const repoRevealed = await cdp.eval(`(() => ({
+    expanded: document.querySelector('[data-market-toggle="repo"]')?.getAttribute("aria-expanded"),
+    focused: document.activeElement?.getAttribute("aria-label") || "",
+  }))()`);
+  check("S2a 点开仓库直装：输入行出现、焦点落进输入框", repoRevealed.expanded === "true" && repoRevealed.focused === "从 GitHub / Gitee / Gitea 仓库安装", JSON.stringify(repoRevealed));
+  // 两处互斥：开「添加市场源」会把开着的仓库直装收起；再点一次收起自己
+  await cdp.eval(`document.querySelector('[data-market-toggle="source"]')?.click()`);
+  const exclusive = await cdp.eval(`(() => ({
+    sourceExpanded: document.querySelector('[data-market-toggle="source"]')?.getAttribute("aria-expanded"),
+    repoExpanded: document.querySelector('[data-market-toggle="repo"]')?.getAttribute("aria-expanded"),
+    repoInputs: document.querySelectorAll('[data-reveal="repo"] input.cfg-input').length,
+  }))()`);
+  check("S2a 两处折叠互斥：开添加源会收起仓库直装", exclusive.sourceExpanded === "true" && exclusive.repoExpanded === "false" && exclusive.repoInputs === 0, JSON.stringify(exclusive));
+  await cdp.eval(`document.querySelector('[data-market-toggle="source"]')?.click()`);
+  const closedAgain = await cdp.eval(`(() => ({
+    sourceExpanded: document.querySelector('[data-market-toggle="source"]')?.getAttribute("aria-expanded"),
+    reveals: document.querySelectorAll(".cfg-market-reveal").length,
+  }))()`);
+  check("S2a 再点一次折叠入口收起输入行", closedAgain.sourceExpanded === "false" && closedAgain.reveals === 0, JSON.stringify(closedAgain));
+  // 重新展开仓库直装：S7 的安装入口禁用探针要找它；收起只发生在直装发起成功之后
+  await cdp.eval(`document.querySelector('[data-market-toggle="repo"]')?.click()`);
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-reveal="repo"] input.cfg-input'))`), 5000);
 
   // ---------- S3 搜索与类型筛选 ----------
   await setInput(".cfg-market-tools input[type='search']", "fixture");
@@ -361,7 +452,7 @@ try {
     barWidth: document.querySelector('${slowJob} .cfg-market-progress span')?.style.width || "",
     banner: Boolean(document.querySelector(".cfg-market-job")),
     othersDisabled: document.querySelector('[data-entry="homepage"] button')?.disabled,
-    sourceDisabled: document.querySelector(".cfg-market-source .cfg-market-source-row .bn-btn")?.disabled,
+    sourceDisabled: document.querySelector("[data-repo-install]")?.disabled,
   }))()`);
   check("S7 下载中被点的那一行显示进度百分比", progress && during.title.includes("正在安装「slow-pack」") && during.barWidth !== "" && during.barWidth !== "0%", JSON.stringify(during));
   check("S7 该行在眼前时顶部不再重复任务条", during.banner === false, JSON.stringify(during));
@@ -407,13 +498,34 @@ try {
     const catalog = await (await fetch(`http://127.0.0.1:${appPort}/api/bazaar/catalog`)).json();
     return catalog.entries?.find((entry) => entry.name === "fixture-pack")?.version === "1.1.0";
   }, 15000));
+
+  // ---------- S8a0 更新页签：目录刷出新版本后计数徽标与清单就位，行上亮新旧版本 ----------
+  // 面板还停在已装页（目录是后台刷的，本页不知道）；切到更新页触发目录回读，徽标与行随之出现
+  await tabClick("updates");
+  await waitFor(async () => await entryState("fixture-pack") === "update", 10000);
+  const updatesPage = await cdp.eval(`(() => ({
+    badge: document.querySelector('[data-view-tab="updates"] [data-update-count]')?.textContent || "",
+    rows: [...document.querySelectorAll("[data-entry]")].map((el) => el.getAttribute("data-entry") + ":" + el.getAttribute("data-entry-state")),
+    action: document.querySelector('[data-entry="fixture-pack"] button')?.getAttribute("data-entry-action"),
+    meta: document.querySelector('[data-entry="fixture-pack"] .cfg-space-meta')?.textContent || "",
+    updateAll: Boolean(document.querySelector("[data-update-all]")),
+  }))()`);
+  check("S8a0 更新页签列出待更新条目并亮出计数徽标", updatesPage.badge === "1" && updatesPage.rows.join(",") === "fixture-pack:update" && updatesPage.action === "update", JSON.stringify(updatesPage));
+  check("S8a0 行上亮出「当前版本 → 目标版本」并有全部更新入口", updatesPage.meta.includes("v1.0.0 → v1.1.0") && updatesPage.updateAll, JSON.stringify(updatesPage));
+  // 顶栏插件管理入口的角标与「更新」页签徽标同数：插件管理页回读目录时顺带同步
+  const entryBadge = await cdp.eval(`(() => {
+    const entry = document.getElementById("btn-plugins");
+    return { badge: entry?.querySelector(".tb-badge")?.textContent || "", title: entry?.getAttribute("title") || "", width: entry?.getBoundingClientRect().width || 0 };
+  })()`);
+  check("S8a0 顶栏插件管理入口亮出可更新角标 1", entryBadge.badge === "1" && entryBadge.title.includes("1 个插件可更新"), JSON.stringify(entryBadge));
+  await tabClick("installed");
   // 重开「插件管理」：新挂载默认停在已装页，「更新」入口要直接就有（目录不必先去市场页才读）
   await cdp.eval(`document.querySelector(".settings-close")?.click()`);
   await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 5000);
   await cdp.eval(`document.getElementById("btn-settings").click()`);
   await waitFor(async () => await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent.includes("插件管理"))`), 5000);
   await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("插件管理"))?.click()`);
-  await waitFor(async () => await cdp.eval(`document.querySelectorAll('${TABS}').length === 2`), 5000);
+  await waitFor(async () => await cdp.eval(`document.querySelectorAll('${TABS}').length === 3`), 5000);
   const row = '[data-plugin-name="fixture-pack"]';
   const rowButtons = `[...document.querySelectorAll('${row} .cfg-space-actions .bn-btn')]`;
   const updateButton = `${rowButtons}.find((el) => el.textContent.trim() === "更新")`;
@@ -466,6 +578,39 @@ try {
       && jobTexts.filter((text) => text.includes("下载中")).length >= 2
       && jobTexts.some((text) => text.includes("已安装 v1.1.0") && text.includes("正在重载插件")),
     JSON.stringify(jobTexts));
+
+  // ---------- S8a1 更新页签「全部更新」：一键顺序装完，装完行离开本页、计数徽标撤下 ----------
+  const nextUpdate = pluginZip("fixture-pack", "1.2.0", [{ name: "only-in-v3.txt", data: Buffer.from("v3") }]);
+  fixture.fixture.packages.set("/packages/fixture-pack-1.2.0.zip", { body: nextUpdate });
+  Object.assign(packEntry, { version: "1.2.0", package: { ...packEntry.package, url: "packages/fixture-pack-1.2.0.zip", sha256: sha256(nextUpdate), size: nextUpdate.length } });
+  // 刷新同 S8a：后台任务，目录里出现 1.2.0 才往下走
+  await fetch(`http://127.0.0.1:${appPort}/api/bazaar/refresh`, { method: "POST" });
+  check("S8a1 远程目录刷出 1.2.0", await waitFor(async () => {
+    const catalog = await (await fetch(`http://127.0.0.1:${appPort}/api/bazaar/catalog`)).json();
+    return catalog.entries?.find((entry) => entry.name === "fixture-pack")?.version === "1.2.0";
+  }, 15000));
+  await tabClick("updates");
+  await waitFor(async () => await entryState("fixture-pack") === "update", 10000);
+  // 需下载条目照弹确认（T1 授权不因批量而免），确认后装完
+  await cdp.eval(`document.querySelector("[data-update-all]")?.click()`);
+  await waitDialog();
+  await dialogClick("confirm");
+  check("S8a1 全部更新装完并提示新版本", await waitToast("已安装「fixture-pack」v1.2.0"));
+  check("S8a1 装完行离开更新页、空态出现、计数徽标撤下", await waitFor(async () => await cdp.eval(
+    `!document.querySelector('[data-entry="fixture-pack"]')`
+      + ` && (document.querySelector(".cfg-space-list .cfg-empty")?.textContent || "").includes("没有可更新的插件")`
+      + ` && !document.querySelector('[data-view-tab="updates"] [data-update-count]')`
+  ), 20000));
+  check("S8a1 顶栏入口的可更新角标随之撤下", await waitFor(async () => await cdp.eval(
+    `!document.querySelector("#btn-plugins .tb-badge") && document.getElementById("btn-plugins")?.getAttribute("title") === "插件管理"`
+  ), 10000));
+  // 回已装页要等收尾真正结束（行内进度块撤下、版本到位）：收尾中卸载按钮还灰着，点了不弹确认框
+  await tabClick("installed");
+  await waitFor(async () => await cdp.eval(
+    `!document.querySelector('[data-plugin-name="fixture-pack"] .cfg-plugin-job')`
+      + ` && (document.querySelector('[data-plugin-name="fixture-pack"] .cfg-space-meta')?.textContent || "").includes("v1.2.0")`
+  ), 20000);
+
   await cdp.eval(`[...document.querySelectorAll('[data-plugin-name="fixture-pack"] .cfg-space-actions .bn-btn')].find((el) => el.textContent.trim() === "卸载")?.click()`);
   await waitDialog();
   const uninstallDialog = await dialogInfo();
@@ -481,7 +626,7 @@ try {
   // 重新打开设置默认回到「外观」，不记住上次的页签：每次都重新进入「插件管理」
   await waitFor(async () => await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent.includes("插件管理"))`), 5000);
   await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("插件管理"))?.click()`);
-  await waitFor(async () => await cdp.eval(`document.querySelectorAll('${TABS}').length === 2`), 5000);
+  await waitFor(async () => await cdp.eval(`document.querySelectorAll('${TABS}').length === 3`), 5000);
   await segClick("市场");
   await waitFor(async () => await entryState("bare-pack") !== "absent", 10000);
   await clickEntryAction("bare-pack");
@@ -513,20 +658,43 @@ try {
   // 重新打开设置默认回到「外观」，不记住上次的页签：每次都重新进入「插件管理」
   await waitFor(async () => await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent.includes("插件管理"))`), 5000);
   await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("插件管理"))?.click()`);
-  await waitFor(async () => await cdp.eval(`document.querySelectorAll('${TABS}').length === 2`), 5000);
+  await waitFor(async () => await cdp.eval(`document.querySelectorAll('${TABS}').length === 3`), 5000);
   await segClick("市场");
   await waitFor(async () => await entryState("homepage") !== "absent", 8000);
-  await setInput(".cfg-market-source .cfg-market-source-row input", "acme/widgets");
-  await waitFor(async () => await cdp.eval(`document.querySelector(".cfg-market-source .cfg-market-source-row .bn-btn")?.disabled === false`), 5000);
-  await cdp.eval(`document.querySelector(".cfg-market-source .cfg-market-source-row .bn-btn")?.click()`);
+  // 重开设置后组件已重挂载，折叠表单回到收起态：直装前先展开
+  await cdp.eval(`document.querySelector('[data-market-toggle="repo"]')?.click()`);
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-reveal="repo"] input.cfg-input'))`), 5000);
+  await setInput('[data-reveal="repo"] input.cfg-input', "acme/widgets");
+  await waitFor(async () => await cdp.eval(`document.querySelector("[data-repo-install]")?.disabled === false`), 5000);
+  await cdp.eval(`document.querySelector("[data-repo-install]")?.click()`);
   await waitDialog();
   const sourceDialog = await dialogInfo();
   check("S9 直装前确认并写明来源仓库", sourceDialog?.details.some((line) => line === "来源：acme/widgets"), JSON.stringify(sourceDialog));
   await dialogClick("confirm");
   check("S9 从 GitHub 装好并提示", await waitToast("已安装「widgets」"));
+  check("S9 直装发起后仓库表单自动收起", await cdp.eval(`!document.querySelector('[data-reveal="repo"] input.cfg-input')`));
   await segClick("已安装");
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-plugin-name="widgets"]'))`), 8000);
   check("S9 已装列表标出 GitHub 来源", await cdp.eval(`(document.querySelector('[data-plugin-name="widgets"] .cfg-space-meta')?.textContent || "").includes("GitHub 安装")`));
+
+  // ---------- S9a 折叠表单添加市场源：展开落焦、添加后自动收起、删除后回官方 ----------
+  await segClick("市场");
+  await waitFor(async () => await entryState("homepage") !== "absent", 8000);
+  await cdp.eval(`document.querySelector('[data-market-toggle="source"]')?.click()`);
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.cfg-market-reveal[data-reveal="source"] input.cfg-input[aria-label="源名称"]'))`), 5000);
+  const sourceRevealed = await cdp.eval(`(() => ({
+    focused: document.activeElement?.getAttribute("aria-label") || "",
+  }))()`);
+  check("S9a 展开后源名称输入框就位且落焦", sourceRevealed.focused === "源名称", JSON.stringify(sourceRevealed));
+  await setInput('[data-reveal="source"] input.cfg-input[aria-label="源名称"]', "镜像");
+  await setInput('[data-reveal="source"] input.cfg-input[aria-label="源地址"]', `http://127.0.0.1:${fixture.port}/mirror/`);
+  await cdp.eval(`document.querySelector('[data-reveal="source"] .bn-btn')?.click()`);
+  check("S9a 添加成功提示切换且表单自动收起", await waitToast("已切换市场源") && await cdp.eval(`!document.querySelector('.cfg-market-reveal[data-reveal="source"] input.cfg-input')`));
+  // 新源指向夹具没服务的路径：目录不再显示正常态属预期；「删除此源」随自定义源生效出现
+  check("S9a 自定义源生效后出现删除入口", await waitFor(async () => (await cdp.eval(`document.querySelector("[data-remove-source]")?.textContent || ""`)) === "删除此源"));
+  check("S9a 切到夹具外的源后目录不再显示正常状态", await waitFor(async () => await cdp.eval(`document.querySelector(".cfg-market-status span[data-remote-state]")?.getAttribute("data-remote-state") !== "ok"`), 10000));
+  await cdp.eval(`document.querySelector("[data-remove-source]")?.click()`);
+  check("S9a 删除后回到官方源，目录恢复", await waitFor(async () => await entryState("homepage") !== "absent", 15000));
 
   // ---------- S10 英文界面（走应用自己的跨窗口语言同步：storage 事件） ----------
   const switchLanguage = (lang) => cdp.eval(`(() => { localStorage.setItem("bn.lang", ${JSON.stringify(lang)}); window.dispatchEvent(new StorageEvent("storage", { key: "bn.lang", newValue: ${JSON.stringify(lang)} })); })()`);

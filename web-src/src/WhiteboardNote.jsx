@@ -12,10 +12,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical,
-  AlignStartHorizontal, AlignStartVertical, ArrowUpRight, BrainCircuit, Download, Eraser,
-  File as FileIcon, GitBranch, GitFork, Hand, Image as ImageIcon, Keyboard, Link2, ListTree,
-  LoaderCircle, Maximize2, Minimize2, MousePointer2, Network, PenTool, PencilLine, Save,
-  Square, StickyNote, Type, Waypoints, X,
+  AlignStartHorizontal, AlignStartVertical, ArrowUpRight, BrainCircuit, BrickWall, Database,
+  Download, Eraser, File as FileIcon, FileText, GitBranch, GitFork, Globe, Hand, Image as ImageIcon,
+  Keyboard, Laptop, Link2, ListTree, LoaderCircle, Lock, Maximize2, Minimize2, Monitor,
+  MousePointer2, Network, PenTool, PencilLine, Router, Save, Server, Settings, Smartphone,
+  Square, StickyNote, Type, User, Waypoints, X,
 } from "lucide-react";
 import {
   NativeWhiteboard, NATIVE_COLOR_OPTIONS, NativeGeoShapeStyle, createNativeShapeId,
@@ -32,7 +33,7 @@ import { toast } from "./api.js";
 import { getLocale, t, useI18n } from "./i18n.js";
 import {
   DARK_TOOL_CURSORS, LIGHT_TOOL_CURSORS, LOCKED_CANVAS_TOOLS, MIND_MAP_TEMPLATE_GROUPS,
-  SHAPE_OPTIONS, WHITEBOARD_SHORTCUTS, alignEditorSelection, findMindMapInsertCenter,
+  SHAPE_OPTION_GROUPS, WHITEBOARD_SHORTCUTS, alignEditorSelection, findMindMapInsertCenter,
   getCanvasInsertMetrics, isDroppedPreviewableMedia, mindMapTemplateBounds, noteScale, sizeStyle,
 } from "./whiteboard/whiteboard-helpers.ts";
 import "./whiteboard/whiteboard.css";
@@ -57,16 +58,38 @@ function MindMapTemplateIcon({ type }) {
   return <Icon aria-hidden="true" size={26} strokeWidth={1.7} />;
 }
 
+// 网络与云的图示直接用 lucide 线性图标，几何类形状按画布渲染自绘，保证「所见即所得」
+const SHAPE_ICON_COMPONENTS = {
+  cylinder: Database, server: Server, user: User, laptop: Laptop, monitor: Monitor,
+  phone: Smartphone, router: Router, firewall: BrickWall, globe: Globe,
+  "document-file": FileText, lock: Lock, gear: Settings,
+};
+
 function ShapeOptionIcon({ geo }) {
+  const Icon = SHAPE_ICON_COMPONENTS[geo];
+  if (Icon) return <Icon aria-hidden="true" size={17} strokeWidth={1.9} />;
   const common = { fill: "none", stroke: "currentColor", strokeLinecap: "round", strokeLinejoin: "round", strokeWidth: 2.2 };
   return (
     <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 24 24">
-      {geo === "rectangle" ? <rect x="5" y="5" width="14" height="14" rx="3" {...common} />
-        : geo === "ellipse" ? <circle cx="12" cy="12" r="7" {...common} />
-          : geo === "triangle" ? <path d="M12 4.5 20 19H4L12 4.5Z" {...common} />
-            : geo === "diamond" ? <path d="M12 3.5 20.5 12 12 20.5 3.5 12 12 3.5Z" {...common} />
-              : geo === "cloud" ? <path d="M7.5 17.5h9a4 4 0 0 0 .6-7.95 5.5 5.5 0 0 0-10.55 1.6 3.2 3.2 0 0 0 .95 6.35Z" {...common} />
-                : <path d="m12 3.5 2.3 5 5.4.6-4 3.7 1.1 5.3L12 15.4 7.2 18.1l1.1-5.3-4-3.7 5.4-.6L12 3.5Z" {...common} />}
+      {geo === "rectangle" ? <rect x="4.5" y="6" width="15" height="12" {...common} />
+        : geo === "round-rectangle" ? <rect x="4.5" y="6" width="15" height="12" rx="3.5" {...common} />
+          : geo === "ellipse" ? <circle cx="12" cy="12" r="7" {...common} />
+            : geo === "triangle" ? <path d="M12 4.5 20 19H4L12 4.5Z" {...common} />
+              : geo === "diamond" ? <path d="M12 3.5 20.5 12 12 20.5 3.5 12 12 3.5Z" {...common} />
+                : geo === "cloud" ? <path d="M7.5 17.5h9a4 4 0 0 0 .6-7.95 5.5 5.5 0 0 0-10.55 1.6 3.2 3.2 0 0 0 .95 6.35Z" {...common} />
+                  : geo === "star" ? <path d="m12 3.5 2.3 5 5.4.6-4 3.7 1.1 5.3L12 15.4 7.2 18.1l1.1-5.3-4-3.7 5.4-.6L12 3.5Z" {...common} />
+                    : geo === "terminator" ? <rect x="3.5" y="8" width="17" height="8" rx="4" {...common} />
+                      : geo === "parallelogram" ? <path d="M8 6.5h12.5l-4.5 11H3.5L8 6.5Z" {...common} />
+                        : geo === "document" ? <path d="M4.5 5.5h15v11.2q-1.9 1.6-3.75 0q-1.85-1.6-3.75 0q-1.9 1.6-3.75 0q-1.85-1.6-3.75 0V5.5Z" {...common} />
+                          : geo === "predefined-process" ? <g {...common}><rect x="4.5" y="6" width="15" height="12" /><path d="M7.8 6v12M16.2 6v12" /></g>
+                            : geo === "manual-input" ? <path d="M4 8.8 20 5v13.5H4V8.8Z" {...common} />
+                              : geo === "hexagon" ? <path d="M7.8 6h8.4l4 6-4 6H7.8l-4-6 4-6Z" {...common} />
+                                : geo === "off-page-connector" ? <path d="M5 5.5h14v9.2L12 19.5l-7-4.8V5.5Z" {...common} />
+                                  : geo === "delay" ? <path d="M4.5 6h8a6 6 0 0 1 0 12h-8V6Z" {...common} />
+                                    : geo === "display" ? <path d="M8 6h7.5a6 6 0 0 1 0 12H8L3.5 12 8 6Z" {...common} />
+                                      : geo === "exchange" ? <g {...common}><rect x="4" y="7" width="16" height="10" rx="1.5" /><path d="M7.5 10.2h6m0 0-1.6-1.6m1.6 1.6-1.6 1.6M16.5 13.8h-6m0 0 1.6-1.6m-1.6 1.6 1.6 1.6" /></g>
+                                        : geo === "storage" ? <g {...common}><path d="M7.2 5.5h9.6L20 11H4L7.2 5.5Z" /><path d="M4 11h16v7.5H4V11Z" /><path d="M15.3 14.75h.01M17.6 14.75h.01" /></g>
+                                          : <g {...common}><rect x="3.5" y="8" width="13" height="8" rx="1" /><path d="M7 8v8M10.5 8v8M14 8v8M16.5 12h4m0 0-1.7-1.7m1.7 1.7-1.7 1.7" /></g>}
     </svg>
   );
 }
@@ -625,6 +648,22 @@ export function WhiteboardNote({ app, doc }) {
       if (key === "r" || key === "5") { event.preventDefault(); setShapeTool(selectedGeo); return; }
       if (key === "n") { event.preventDefault(); insertScaledShape("note"); return; }
       if (key === "i") { event.preventDefault(); imageInputRef.current?.click(); return; }
+      // 思维导图节点快捷键：Tab 新建子节点 / Enter 新建同级节点 / Shift+Tab 升级节点。
+      // 仅当恰好选中单个思维导图节点时接管；焦点在按钮等控件上时保留原生行为。
+      if (event.key === "Tab" || event.key === "Enter") {
+        if (target?.closest("button, a, [role='button'], [role='menuitem'], [role='checkbox']")) return;
+        const mindMapNodeId = editor.getSelectedMindMapNodeId();
+        if (!mindMapNodeId) return;
+        event.preventDefault();
+        if (event.key === "Tab") {
+          if (event.shiftKey) editor.promoteMindMapNode(mindMapNodeId);
+          else editor.addMindMapChild(mindMapNodeId);
+        } else {
+          // 根节点没有同级节点，按 Enter 时降级为创建子节点
+          if (!editor.addMindMapSibling(mindMapNodeId)) editor.addMindMapChild(mindMapNodeId);
+        }
+        return;
+      }
       if (event.key !== "Delete" && event.key !== "Backspace") return;
       const selectedShapeIds = editor.getSelectedShapeIds();
       if (!selectedShapeIds.length) return;
@@ -977,16 +1016,24 @@ export function WhiteboardNote({ app, doc }) {
                 onClick={() => { setShapeTool(selectedGeo); setShapeMenuOpen((value) => !value); }}
                 className={toolButtonClass("geo")}><Square size={16} /></button>
               {shapeMenuOpen && (
-                <div role="menu" aria-label={t("形状选择")} className="moki-menu-surface absolute bottom-full left-1/2 z-40 mb-2 w-60 -translate-x-1/2 p-2">
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {SHAPE_OPTIONS.map((option) => (
-                      <button key={option.geo} type="button" role="menuitemradio" aria-checked={selectedGeo === option.geo} aria-label={t(option.label)} title={t(option.label)}
-                        onClick={() => setShapeTool(option.geo)} className={editControlClass(selectedGeo === option.geo)}>
-                        <ShapeOptionIcon geo={option.geo} />
-                        <span className="truncate">{t(option.label)}</span>
-                      </button>
-                    ))}
-                  </div>
+                <div role="menu" aria-label={t("形状选择")}
+                  className="moki-menu-surface absolute bottom-full left-1/2 z-40 mb-2 w-[17rem] -translate-x-1/2 overflow-y-auto p-3"
+                  style={{ maxHeight: "min(30rem, calc(100dvh - 12rem))" }}>
+                  {SHAPE_OPTION_GROUPS.map((group) => (
+                    <section key={group.label} aria-label={t(group.label)} className="mb-3 last:mb-0">
+                      <h4 className="mb-1.5 px-1 text-[0.8125rem] font-black text-[#565c70]">{t(group.label)}</h4>
+                      <div className="grid grid-cols-6 gap-1">
+                        {group.options.map((option) => (
+                          <button key={`${group.label}:${option.geo}`} type="button" role="menuitemradio" aria-checked={selectedGeo === option.geo} aria-label={t(option.label)} title={t(option.label)}
+                            onClick={() => setShapeTool(option.geo)}
+                            className={`native-whiteboard-edit-control grid size-9 place-items-center rounded-lg transition ${
+                              selectedGeo === option.geo ? "bg-[#ebeafd] text-[#625bc5]" : "text-[#555b70] hover:bg-[#f5f5fa]"}`}>
+                            <ShapeOptionIcon geo={option.geo} />
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  ))}
                 </div>
               )}
             </div>

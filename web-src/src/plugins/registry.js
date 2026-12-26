@@ -1,4 +1,4 @@
-// 印记插件贡献点注册表（十一张表）：内核内置贡献与插件贡献同池登记，
+// 印记插件贡献点注册表（十二张表）：内核内置贡献与插件贡献同池登记，
 // 消费方（编辑器、controller、App 壳）只读表不写死清单。
 // 每次登记返回撤销函数——插件宿主在卸载/重载某个插件时统一撤销其全部登记。
 // M0：只有内核自己登记（不改用户可见行为，这是检验注册表够不够用的第一步）；
@@ -57,7 +57,7 @@ function createRegistry(name) {
   return registry;
 }
 
-// ---------- 十一张表 ----------
+// ---------- 十二张表 ----------
 
 // 斜杠菜单条目：{ key, label, icon, keys, action(editor) }（action 收 editor 以脱离实例闭包）
 export const slashRegistry = createRegistry("slash");
@@ -119,6 +119,14 @@ panesRegistry.get = function (id) {
 // cssHref 指向内核静态伺服的插件 CSS，应用器拿它在 head 注入/撤离 <link>。
 export const themesRegistry = createRegistry("themes");
 
+// 搜索贡献（Ctrl+K 搜索浮层分组展示，第十二张表）：
+// { id, label, search(query) → Promise<items[]> }，item：{ id, title, snippet?, done?, onSelect(app) }。
+// 贡献方自己匹配、自己定义点击行为；壳层只聚合渲染（各来源独立 catch 互不影响）。
+export const searchProvidersRegistry = createRegistry("searchProviders");
+searchProvidersRegistry.get = function (id) {
+  return this.all().find((entry) => entry.id === id) || null;
+};
+
 // 右栏面板的开启状态（App 壳与 ctx.ui.openPane/closePane 共享的外部 store）。
 // 快照是单调 nonce：重复 openPane 同一面板也要驱动壳层重开（此前可能已被用户点掉），
 // current() 取当前请求的面板 id（"插件名/pane-id"）；内置三页签不走这里。
@@ -166,6 +174,7 @@ export const pluginRegistry = {
   settingsPages: settingsPagesRegistry,
   panes: panesRegistry,
   themes: themesRegistry,
+  searchProviders: searchProvidersRegistry,
 };
 
 // 插件自定义文档类型的 kind 格式（设计 §3.5）：^[a-z][a-z0-9-]{1,31}$

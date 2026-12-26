@@ -403,8 +403,14 @@ try {
   check("M12.1 切回块编辑后重新水合引用与角标", refHydration.docId === "20260101000000-refdemo" && refHydration.count !== "", JSON.stringify(refHydration));
 
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-  await cdp.eval(`document.getElementById('btn-editor-mode').click()`);
+  // 手机壳：面包屑行不再渲染，模式开关收进「更多」底部面板（见 smoke_mobile_ui.mjs）
+  await waitFor(async () => cdp.eval(`document.documentElement.dataset.shell === "mobile" && Boolean(document.getElementById("btn-more"))`), 5000);
+  await cdp.eval(`document.getElementById("btn-more").click()`);
+  await waitFor(async () => cdp.eval(`Boolean(document.querySelector(".m-sheet-overlay #btn-editor-mode"))`), 5000);
+  await cdp.eval(`document.getElementById("btn-editor-mode").click()`);
   await waitFor(async () => cdp.eval("Boolean(document.querySelector('.markdown-note textarea')) && Boolean(document.querySelector('.md-preview-pane'))"), 5000);
+  await cdp.eval(`document.querySelector(".m-sheet-cancel").click()`);
+  await waitFor(async () => cdp.eval(`!document.querySelector(".m-sheet-overlay")`), 5000);
   const mobile = await cdp.eval(`(() => {
     const source = document.querySelector('.md-source-pane').getBoundingClientRect();
     const preview = document.querySelector('.md-preview-pane').getBoundingClientRect();
@@ -415,16 +421,19 @@ try {
       stacked: source.bottom <= preview.top + 1,
       handleDisplay: handle.display,
       font: getComputedStyle(document.querySelector('.markdown-note textarea')).fontSize,
-      modeInCrumbs: Boolean(document.querySelector('#crumbs #btn-editor-mode')),
-      modePressed: document.querySelector('#crumbs #btn-editor-mode')?.getAttribute('aria-pressed'),
+      mode: window.__bnApp.editorMode,
+      crumbs: Boolean(document.querySelector('#crumbs')),
     };
   })()`);
-  check("M13 窄屏对照视图上下堆叠且无横向溢出", mobile.scrollWidth <= mobile.viewport + 1 && mobile.stacked && mobile.handleDisplay === "none" && mobile.font === "16px" && mobile.modeInCrumbs && mobile.modePressed === "true", JSON.stringify(mobile));
+  check("M13 窄屏对照视图上下堆叠且无横向溢出", mobile.scrollWidth <= mobile.viewport + 1 && mobile.stacked && mobile.handleDisplay === "none" && mobile.font === "16px", JSON.stringify(mobile));
+  check("M13.1 手机壳经「更多」面板切到 Markdown 编辑", mobile.mode === "markdown" && !mobile.crumbs, JSON.stringify(mobile));
   await shot("02-markdown-mobile.png");
 
   drainErrors();
   check("M14 全程零页面异常", errors.length === 0, JSON.stringify([...new Set(errors)].slice(0, 5)));
 } finally {
+  // 先让浏览器自己退：spawn 到的是启动器，只 browser.kill() 会留下整树无头 Edge 僵尸
+  try { await cdp?.send("Browser.close"); } catch {}
   try { cdp?.ws.close(); } catch {}
   try { browser.kill(); } catch {}
   try { server.kill(); } catch {}

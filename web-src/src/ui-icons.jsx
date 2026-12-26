@@ -30,14 +30,20 @@ export const UI_ICON_SLOTS = {
   width:    { emoji: "↔", names: ["fit-width", "width", "horizontal-rules", "arrow-expand-horizontal", "arrow-collapse-horizontal", "resize-horizontal"] },
   // 设置对话框：左导航页签、主题切换与关闭按钮，和顶栏共用同一批图标包
   appearance: { emoji: "🎨", names: ["palette", "theme", "color-palette", "format-paint", "brush", "paint"] },
-  plugins:  { emoji: "🧩", names: ["plugin", "puzzle", "extension", "puzzle-piece", "package", "apps", "sparkles"] },
+  // 插件管理（顶栏入口与设置导航同一槽位）：拼图 / 插件类字形优先；bazaar 是思源系图标包的集市字形——
+  // Lucide-icon 包没有拼图类字形，不排它就会落到末位的 sparkles（该包里画的是机器人头，放在顶栏会被读成 AI 入口）
+  plugins:  { emoji: "🧩", names: ["plugin", "puzzle", "extension", "puzzle-piece", "bazaar", "package", "apps", "sparkles"] },
   snapshots: { emoji: "📸", names: ["camera", "history", "snapshot", "backup", "archive", "clock-outline"] },
   // 设置页的「同步」页签：取循环箭头类图标（cloud 排在末位，避免与顶栏云同步按钮同形）
   syncTab:  { emoji: "🔄", names: ["sync", "syncpack", "refresh", "cloud-sync", "sync-circle", "autorenew", "update", "cloud"] },
   // 设置页的「加密」页签：锁/盾/钥匙类图标
   vaultTab: { emoji: "🔒", names: ["lock", "lock-outline", "shield-lock", "shield", "key-variant", "security"] },
-  // 设置页的「桌面」页签：显示器/桌面/电脑类字形
-  desktop:  { emoji: "🖥️", names: ["monitor", "desktop", "display", "computer", "laptop", "screen"] },
+  // 设置页的「桌面」页签：显示器/桌面/电脑类字形。思源系图标包多半没有这类字形，
+  // 故带内核自带的同风格字形（glyph）兜底
+  desktop:  { emoji: "🖥️", names: ["monitor", "desktop", "display", "computer", "laptop", "screen"], glyph: true },
+  // 收藏类原生插件的设置页导航（小红书收藏的 📕 借用此槽）：书签/收藏类字形，
+  // 与桌面同理由内核字形兜底
+  bookmark: { emoji: "📕", names: ["bookmark", "bookmark-outline", "book-mark", "collections-bookmark", "star", "favorite", "heart"], glyph: true },
   about:    { emoji: "ℹ️", names: ["information", "information-outline", "info", "help-circle", "about", "help"] },
   // 模型中心（原生插件的设置页导航）：脑 / 芯片 / 机器人类字形。思源系图标包多半没有这类字形，
   // 故带内核自带的同风格字形（glyph）兜底
@@ -46,8 +52,8 @@ export const UI_ICON_SLOTS = {
   // 设置对话框：最大化 / 还原按钮（与关闭按钮并排，思源窗口控制语义）
   maximize: { emoji: "⛶", names: ["arrow-expand-all", "fullscreen", "maximize", "arrow-expand", "enlarge", "window-maximize", "fullscreen-maximize"] },
   restore:  { emoji: "⧉", names: ["arrow-collapse-all", "fullscreen-exit", "restore", "arrow-collapse", "window-restore", "picture-in-picture"] },
-  // 设置对话框：把设置内容转到主区页签打开（替代原地最大化）
-  openInTab: { emoji: "⊞", names: ["open-in-new", "tab", "tab-plus", "window-new", "window-open", "login", "arrow-top-right-on-square", "launch"] },
+  // 设置对话框：把设置内容转到主区页签打开（替代原地最大化）。openwindow 是思源系包的连写命名
+  openInTab: { emoji: "⊞", names: ["open-in-new", "tab", "tab-plus", "window-new", "window-open", "openwindow", "login", "arrow-top-right-on-square", "launch"] },
 };
 
 let state = { uiIconPack: "", resolved: {}, packs: [] }; // resolved: slot -> "svg:<pack>/<name>"
@@ -132,12 +138,21 @@ export function uiIconValue(snap, slot) {
 }
 
 // 内置 Emoji 是槽位「未选图标包」时的默认取值。下表里的槽位允许页面直接借用：页面图标正是它的
-// 默认 Emoji 时（模型中心的 🧠、未带图标页面的缺省 🧩）视同该槽位，调用方据此让它跟随用户的图标包。
+// 默认 Emoji 时（模型中心的 🧠、小红书收藏的 📕、未带图标页面的缺省 🧩）视同该槽位，
+// 调用方据此让它跟随用户的图标包。
 // 只开白名单——close/newDoc 这类符号形 Emoji 太常见，不能见着就认。
-const BORROWABLE_SLOTS = ["plugins", "modelCenter"];
+const BORROWABLE_SLOTS = ["plugins", "modelCenter", "bookmark"];
 export function slotForEmoji(icon) {
   const slot = BORROWABLE_SLOTS.find((name) => UI_ICON_SLOTS[name].emoji === icon);
   return slot || null;
+}
+
+// 插件设置页导航图标的槽位解析（registerSettingsPage）：显式声明的 slot 字段优先——
+// 这是要走的正道，新增页面缺字形就先加槽位再声明；按默认 Emoji 借槽（slotForEmoji）
+// 只是兼容旧式声明，别再依赖。未选图标包时两条路都不命中，显示插件自己的 icon Emoji。
+export function settingsPageSlot(page) {
+  if (page?.slot && UI_ICON_SLOTS[page.slot]) return page.slot;
+  return slotForEmoji(page?.icon);
 }
 
 export function SlotIcon({ slot }) {

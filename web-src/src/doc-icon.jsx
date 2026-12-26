@@ -9,6 +9,8 @@
 //   资源随前端包发布，渲染方式同 ui:<pack>/<name>。
 // 其余值（Emoji 文本）原样返回。选择器、文档树、页签、顶栏共用。
 
+import bookmarkGlyph from "./icons/bookmark.svg";
+import desktopGlyph from "./icons/desktop.svg";
 import modelCenterGlyph from "./icons/model-center.svg";
 
 // 兼容历史值 svg: 与界面槽位专用 ui:（两者共用同一 URL 解析，仅渲染方式不同）
@@ -16,7 +18,7 @@ const SVG_ICON_RE = /^(svg|ui):([\w][\w.-]{0,63})\/([\w][\w.-]{0,99})$/;
 
 // 内置槽位字形的虚拟包名；字形见 icons/ 目录
 export const KERNEL_ICON_PACK = "_kernel";
-const KERNEL_SLOT_GLYPHS = { modelCenter: modelCenterGlyph };
+const KERNEL_SLOT_GLYPHS = { bookmark: bookmarkGlyph, desktop: desktopGlyph, modelCenter: modelCenterGlyph };
 
 export function isSvgIcon(icon) {
   return SVG_ICON_RE.test(String(icon || ""));

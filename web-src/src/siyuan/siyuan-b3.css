@@ -6,7 +6,7 @@
 /* ---------- dock 栏 ---------- */
 
 .sy-dock-rail {
-  width: 38px;
+  width: 40px;
   /* 轨面保持方角：dock|顶栏夹角的圆角由 .app-body::before 的凹弧统一绘制 */
   border-radius: 0;
   display: flex;

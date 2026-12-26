@@ -1,6 +1,11 @@
 import type { WhiteboardSnapshot } from "../domain/whiteboard.js";
 import { t } from "../../../../i18n.js";
 import {mindMapConnectionPorts} from './mind-map-connection.js';
+import type {
+  NativeArrowStyle,
+  NativeCanvasColor,
+  NativeStrokeSize,
+} from '../web/components/native-whiteboard.js';
 import {
   createNativeId,
   isNativeShape,
@@ -585,7 +590,8 @@ export function addMindMapChild(
     : siblingBounds.length > 0
       ? Math.max(...siblingBounds.map((bounds) => bounds.y + bounds.h)) + VERTICAL_GAP
       : parentBounds.center.y - NODE_HEIGHT / 2;
-  const color = typeof parent.props.strokeColor === "string" ? parent.props.strokeColor : "black";
+  const inherited = inheritedMindMapPaint(snapshot, parent);
+  const color = inherited.strokeColor ?? "black";
   const node = nodeInput({
     id: nodeId,
     mapId: currentMapId,
@@ -597,10 +603,14 @@ export function addMindMapChild(
     direction: resolvedDirection,
     order: siblings.length,
   });
+  node.props = { ...node.props, ...inherited };
   if (options.center) {
     node.props = { ...node.props, mokiMindMapAutoManaged: false };
   }
   const edge = edgeInput({ id: edgeId, mapId: currentMapId, fromId: parentId, toId: nodeId, color });
+  if (inherited.mokiMindMapTheme) {
+    edge.props = { ...edge.props, mokiMindMapTheme: inherited.mokiMindMapTheme };
+  }
   const pageId = parent.parentId;
   const records = currentRecords(snapshot);
   for (const input of [edge, node]) {
@@ -688,6 +698,9 @@ export function reparentMindMapNode(
       toId: nodeId,
       color: typeof nextParent.props.strokeColor === "string" ? nextParent.props.strokeColor : "black",
     });
+    if (typeof nextParent.props.mokiMindMapTheme === "string") {
+      input.props = { ...input.props, mokiMindMapTheme: nextParent.props.mokiMindMapTheme };
+    }
     snapshot.document.store[input.id!] = {
       id: input.id!, typeName: "shape", type: "arrow", x: 0, y: 0,
       parentId: node.parentId,
@@ -717,5 +730,190 @@ export function toggleMindMapBranch(snapshot: WhiteboardSnapshot, nodeId: string
     mokiMindMapCollapsed: node.props.mokiMindMapCollapsed !== true,
   };
   synchronizeMindMapSnapshot(snapshot);
+  return true;
+}
+
+// ---- 主题与样式 --------------------------------------------------------------
+
+export type MindMapThemeId = "violet" | "ocean" | "forest" | "sunset" | "mono";
+
+export type MindMapTheme = {
+  id: MindMapThemeId;
+  label: string;
+  rootColor: NativeCanvasColor;
+  branchColors: readonly NativeCanvasColor[];
+  fillColor: NativeCanvasColor;
+};
+
+/** 内置配色主题。分支色按顺序循环分配到一级分支，子节点继承父分支色。 */
+export const MIND_MAP_THEMES: readonly MindMapTheme[] = [
+  { id: "violet", label: "经典紫", rootColor: "violet", branchColors: ["violet", "blue", "green", "orange", "red"], fillColor: "light-violet" },
+  { id: "ocean", label: "海洋蓝", rootColor: "blue", branchColors: ["blue", "light-blue", "green", "violet", "grey"], fillColor: "light-blue" },
+  { id: "forest", label: "森林绿", rootColor: "green", branchColors: ["green", "light-green", "yellow", "blue", "grey"], fillColor: "light-green" },
+  { id: "sunset", label: "日落橙", rootColor: "orange", branchColors: ["orange", "red", "yellow", "violet", "blue"], fillColor: "yellow" },
+  { id: "mono", label: "简约灰", rootColor: "black", branchColors: ["black", "grey"], fillColor: "grey" },
+];
+
+export function getMindMapTheme(id: string | undefined): MindMapTheme | undefined {
+  return MIND_MAP_THEMES.find((theme) => theme.id === id);
+}
+
+/** 读取导图当前应用的主题 id（取自根节点标记）。 */
+export function mindMapThemeId(snapshot: WhiteboardSnapshot, mapId: string): MindMapThemeId | undefined {
+  const root = Object.values(snapshot.document.store)
+    .find((record): record is NativeWhiteboardShape => (
+      isNativeShape(record) && isMindMapNode(record) && mindMapMapId(record) === mapId && record.props.mokiMindMapRoot === true
+    ));
+  const value = root?.props.mokiMindMapTheme;
+  return typeof value === "string" && getMindMapTheme(value as MindMapThemeId)
+    ? value as MindMapThemeId
+    : undefined;
+}
+
+type MindMapPaintPatch = {
+  color?: NativeCanvasColor;
+  strokeColor?: NativeCanvasColor;
+  strokeOpacity?: number;
+  fillColor?: NativeCanvasColor;
+  fillOpacity?: number;
+  mokiMindMapTheme?: MindMapThemeId;
+};
+
+/**
+ * 计算新增节点应继承的配色：
+ * - 导图已套用主题：新增一级分支按主题分支色顺序取色；更深层节点继承父节点当前色（即父分支色）。
+ * - 未套用主题：沿用父节点当前配色，保持原有“子随父色”行为。
+ */
+function inheritedMindMapPaint(
+  snapshot: WhiteboardSnapshot,
+  parent: NativeWhiteboardShape,
+): MindMapPaintPatch {
+  const patch: MindMapPaintPatch = {};
+  if (typeof parent.props.color === "string") patch.color = parent.props.color as NativeCanvasColor;
+  if (typeof parent.props.strokeColor === "string") patch.strokeColor = parent.props.strokeColor as NativeCanvasColor;
+  if (typeof parent.props.strokeOpacity === "number") patch.strokeOpacity = parent.props.strokeOpacity;
+  if (typeof parent.props.fillColor === "string") patch.fillColor = parent.props.fillColor as NativeCanvasColor;
+  if (typeof parent.props.fillOpacity === "number") patch.fillOpacity = parent.props.fillOpacity;
+
+  const mapId = mindMapMapId(parent);
+  const themeId = mapId ? mindMapThemeId(snapshot, mapId) : undefined;
+  const theme = themeId ? getMindMapTheme(themeId) : undefined;
+  if (!mapId || !theme) return patch;
+
+  patch.mokiMindMapTheme = theme.id;
+  const parentIsRoot = parent.props.mokiMindMapRoot === true || !mindMapParentId(parent);
+  if (parentIsRoot) {
+    const index = mindMapChildren(snapshot, parent.id).length;
+    const color = theme.branchColors[index % theme.branchColors.length] ?? theme.rootColor;
+    return {
+      color,
+      strokeColor: color,
+      strokeOpacity: 0.78,
+      fillColor: theme.fillColor,
+      fillOpacity: 0.18,
+      mokiMindMapTheme: theme.id,
+    };
+  }
+  return patch;
+}
+
+/**
+ * 将整张导图切换为指定配色主题：一级分支按序取色、子节点继承父分支色，
+ * 连线颜色跟随对应子节点，并在根节点记录主题 id 以便 UI 回显。
+ */
+export function applyMindMapTheme(
+  snapshot: WhiteboardSnapshot,
+  mapId: string,
+  themeId: MindMapThemeId,
+): boolean {
+  const theme = getMindMapTheme(themeId);
+  if (!theme) return false;
+  const nodes = Object.values(snapshot.document.store)
+    .filter((record): record is NativeWhiteboardShape => (
+      isNativeShape(record) && isMindMapNode(record) && mindMapMapId(record) === mapId
+    ));
+  const edges = Object.values(snapshot.document.store)
+    .filter((record): record is NativeWhiteboardShape => (
+      isNativeShape(record) && isMindMapEdge(record) && mindMapMapId(record) === mapId
+    ));
+  if (!nodes.length) return false;
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
+  const edgeByToId = new Map(edges.map((edge) => [String(edge.props.mokiMindMapToId ?? ""), edge]));
+  const root = nodes.find((node) => node.props.mokiMindMapRoot === true || !mindMapParentId(node));
+  if (!root) return false;
+
+  const paint = (node: NativeWhiteboardShape, color: NativeCanvasColor, isRoot: boolean) => {
+    node.props = {
+      ...node.props,
+      color,
+      strokeColor: color,
+      strokeOpacity: isRoot ? 1 : 0.78,
+      fillColor: theme.fillColor,
+      fillOpacity: isRoot ? 0.42 : 0.18,
+      mokiMindMapTheme: theme.id,
+    };
+    const edge = edgeByToId.get(node.id);
+    if (edge) edge.props = { ...edge.props, color, mokiMindMapTheme: theme.id };
+  };
+
+  paint(root, theme.rootColor, true);
+  mindMapChildren(snapshot, root.id).forEach((branch, index) => {
+    const color = theme.branchColors[index % theme.branchColors.length] ?? theme.rootColor;
+    const paintDescendants = (node: NativeWhiteboardShape, inherited: NativeCanvasColor) => {
+      paint(node, inherited, false);
+      for (const child of mindMapChildren(snapshot, node.id)) {
+        if (!nodeById.has(child.id)) continue;
+        paintDescendants(child, inherited);
+      }
+    };
+    paintDescendants(branch, color);
+  });
+  return true;
+}
+
+export type MindMapNodeStylePatch = {
+  size?: NativeStrokeSize;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  geo?: string;
+  strokeOpacity?: number;
+  fillOpacity?: number;
+};
+
+/** 修改单个思维导图节点的字号/字重/形状等样式，不影响整张导图配色。 */
+export function updateMindMapNodeStyle(
+  snapshot: WhiteboardSnapshot,
+  nodeId: string,
+  patch: MindMapNodeStylePatch,
+): boolean {
+  const node = snapshot.document.store[nodeId];
+  if (!isNativeShape(node) || !isMindMapNode(node)) return false;
+  const props = { ...node.props };
+  if (patch.size) props.size = patch.size;
+  if (typeof patch.bold === "boolean") props.bold = patch.bold;
+  if (typeof patch.italic === "boolean") props.italic = patch.italic;
+  if (typeof patch.underline === "boolean") props.underline = patch.underline;
+  if (typeof patch.geo === "string") props.geo = patch.geo;
+  if (typeof patch.strokeOpacity === "number") props.strokeOpacity = patch.strokeOpacity;
+  if (typeof patch.fillOpacity === "number") props.fillOpacity = patch.fillOpacity;
+  node.props = props;
+  return true;
+}
+
+/** 修改某个节点入边的线型（直线 / 箭头 / 虚线等）。 */
+export function updateMindMapEdgeStyle(
+  snapshot: WhiteboardSnapshot,
+  nodeId: string,
+  arrowStyle: NativeArrowStyle,
+): boolean {
+  const edge = Object.values(snapshot.document.store)
+    .find((record): record is NativeWhiteboardShape => (
+      isNativeShape(record)
+      && isMindMapEdge(record)
+      && String(record.props.mokiMindMapToId ?? "") === nodeId
+    ));
+  if (!edge) return false;
+  edge.props = { ...edge.props, arrowStyle };
   return true;
 }

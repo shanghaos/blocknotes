@@ -233,6 +233,13 @@ class PluginHost {
   async mountNative(entry, generation = this.loadGeneration) {
     const name = entry?.name || "(unnamed)";
     try {
+      // 端类型声明（platforms，2026-12-22）：仅手机端的插件桌面宿主直接跳过，
+      // 不算加载失败（管理页按 platforms 显示「仅手机端」）；缺省视为桌面端
+      const platforms = Array.isArray(entry.platforms) && entry.platforms.length ? entry.platforms : ["desktop"];
+      if (!platforms.includes("desktop")) {
+        console.log(`[plugin-host] 插件 ${name}@${entry.version || ""} 仅手机端，桌面宿主跳过`);
+        return;
+      }
       if (!entry.loadable) throw new Error(entry.reason || "不满足 engines.blocknotes 版本要求");
       // 主题插件（§6）：theme.mode 合法且带 css 才登记进主题表。主题 css 不走下方
       // 通用注入——主题只在被选中（api.js 合成层按 bn.themePlugin 对账）时才在位，
@@ -411,6 +418,11 @@ class PluginHost {
       const owner = this.dockOwners.get(tab.key);
       if (owner && this.petals.some((p) => p.name === owner)) continue;
       app.closePluginTab(tab.key);
+    }
+    // 开在侧栏的插件页签跟着失效判定走：页签已不在（dock/插件没了）就收掉侧栏展示
+    if (app?.sidePluginKey && !app.pluginTabs.some((tab) => tab.key === app.sidePluginKey)) {
+      app.sidePluginKey = null;
+      app.emit();
     }
   }
 

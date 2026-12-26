@@ -9,7 +9,7 @@ import { llmComplete, llmEmbed, llmModels, llmStream } from "../llm/client.js";
 import { promptSecret } from "../secret-prompt.jsx";
 import {
   agentContextRegistry, blockMenuRegistry, blockRenderRegistry, commandsRegistry, docKindsRegistry,
-  panesRegistry, paneUi, settingsPagesRegistry, slashRegistry, topbarRegistry,
+  panesRegistry, paneUi, searchProvidersRegistry, settingsPagesRegistry, slashRegistry, topbarRegistry,
   DOC_KIND_RE, ENVELOPE_LANG,
 } from "./registry.js";
 import { LIMITS, cloneBlocks } from "../../../core.mjs";
@@ -26,7 +26,7 @@ const EVENT_NAMES = new Set([
 
 /// ctx 一级命名空间（M6 §3.10）：与下方 createPluginContext 构造的 ctx 同文件
 /// 同源——加了命名空间要同步这张清单（运行时对照冒烟会红）。
-const CTX_NAMESPACES = ["agent", "blocks", "commands", "docKinds", "editor", "events", "i18n", "llm", "storage", "ui"];
+const CTX_NAMESPACES = ["agent", "blocks", "commands", "docKinds", "editor", "events", "i18n", "llm", "search", "storage", "ui"];
 
 /// 只读形状探针（M6 §3.10 运行时对照冒烟用）：ctx 一级命名空间、事件闭集、
 /// 注册表名——与内核扩展目录的对应字段逐一比对，两边各改各的而忘了同步就红。
@@ -36,7 +36,7 @@ export function contextShape() {
     events: [...EVENT_NAMES].sort(),
     registries: [
       "docks", "topbar", "commands", "settingsPages", "slash",
-      "blockRender", "blockMenu", "docKinds", "panes", "agentContext",
+      "blockRender", "blockMenu", "docKinds", "panes", "agentContext", "searchProviders",
     ],
   };
 }
@@ -58,6 +58,9 @@ export function createPluginContext({ host, entry }) {
 
   return {
     apiVersion: 1,
+    // 端类型声明（platforms，2026-12-22）：告知插件当前宿主，双端插件据此分支
+    // （如手机端不登记热键命令）。桌面 = web-src 宿主，手机 = web-mobile 宿主（待建）
+    platform: "desktop",
     pluginName: name,
     manifest: { version: entry.version || "", capabilities: entry.capabilities || [], main: entry.main || "index.js" },
 
@@ -125,13 +128,17 @@ export function createPluginContext({ host, entry }) {
       registerDock: (options) => host.registerNativeDock(name, options),
       // 顶栏按钮：{ id, title, icon, onClick }
       registerTopbar: (options) => host.registerTopBarButton(name, options),
-      // 设置页：{ id, label, icon, mount(el), unmount(el) }
-      // icon 若取界面图标槽位的内置默认 Emoji（如模型中心的 🧠），设置导航会让它跟随用户的图标包
+      // 设置页：{ id, label, icon, slot, mount(el), unmount(el) }
+      // slot 显式声明界面图标槽位名（如 "bookmark"），设置导航随用户所选图标包解析，缺字形走
+      // 内核同风格字形兜底——新增设置页首选这种写法，风格不会跟图标包脱节。
+      // icon 是未选图标包时的兜底 Emoji；不声明 slot 时兼容旧式：icon 恰为某槽位默认
+      // Emoji（如模型中心的 🧠）也会借槽跟随图标包。
       registerSettingsPage: (page) => {
         const undo = settingsPagesRegistry.register({
           id: page?.id || `${name}-page`,
           label: page?.label || name,
           icon: page?.icon || "🧩",
+          slot: page?.slot || "",
           mount: page?.mount,
           unmount: page?.unmount,
         }, name);
@@ -199,6 +206,26 @@ export function createPluginContext({ host, entry }) {
         const hit = commandsRegistry.all().find((candidate) => candidate.id === id || candidate.id === `${name}:${id}`) || null;
         if (!hit) return Promise.reject(new Error(`命令不存在：${id}`));
         return Promise.resolve(hit.run?.(host.app));
+      },
+    },
+
+    // ---------- 搜索贡献（第十二张表，experimental）----------
+    // { id, label, search(query) → Promise<items[]> }，item：{ id, title, snippet?, done?, onSelect(app) }。
+    // 贡献方自己匹配、自己定义点击行为；Ctrl+K 搜索浮层聚合渲染（快捷操作组 → 各贡献组
+    // → 文档结果），各来源独立 catch 互不影响；空 query 由贡献方自决（返回 [] 即不出现）。
+    search: {
+      registerProvider: (entry) => {
+        const id = entry?.id;
+        if (!id || typeof id !== "string") throw new Error("registerProvider 需要 id（字符串）");
+        if (typeof entry.search !== "function") throw new Error("registerProvider 需要 search 函数");
+        if (searchProvidersRegistry.get?.(id)) throw new Error(`搜索贡献 id 已被登记：${id}`);
+        const undo = searchProvidersRegistry.register({
+          id,
+          label: entry.label || id,
+          search: entry.search,
+        }, name);
+        host.trackUndo(name, undo);
+        return undo;
       },
     },
 

@@ -249,6 +249,10 @@ try {
   drainErrors();
   check("数据快照流程零页面异常", errors.length === 0, JSON.stringify(errors).slice(0, 500));
 } finally {
+  // 先让浏览器自己退、断开调试连接：spawn 到的是启动器，只 browser.kill() 会留下整树僵尸；
+  // 调试 WebSocket 不关，僵尸活着时进程也不会退出（12 项跑完后无限挂起）
+  try { await cdp?.send("Browser.close"); } catch { /* 已断开 */ }
+  try { cdp?.ws.close(); } catch { /* noop */ }
   try { browser.kill(); } catch { /* already exited */ }
   try { server.kill(); } catch { /* already exited */ }
   await sleep(1200);

@@ -1,11 +1,13 @@
 // S3 / WebDAV 同步 UI：顶栏状态徽标 + 同步按钮（下拉菜单：立即同步/设置）+ 设置弹窗。
 // 刻意自包含：自行轮询 /api/sync/status、不经 controller 状态（并行会话改造
 // settings.jsx 面板时零耦合；后续若并入 SettingsDialog 只需搬这个文件）。
+// 设置弹窗底部附「二维码同步到手机」（SyncQrSection，与 设置→同步页签共用 sync-qr.jsx）。
 
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import { api, toast, fmtTime } from "./api.js";
 import { SlotIcon } from "./ui-icons.jsx";
+import { SyncQrSection } from "./sync-qr.jsx";
 import { backdropVariants, popoverVariants, surfaceVariants, usePresence } from "./ui-motion.js";
 import { useI18n } from "./i18n.js";
 
@@ -50,6 +52,7 @@ function SyncSettingsDialog({ status, onClose, onSaved, open = true }) {
       }))
       .catch((e) => toast(e.message, "error"));
   }, []);
+
   if (!form) return null;
   const isWebDav = form.provider === "webdav";
   const set = (k) => (e) => {
@@ -176,6 +179,88 @@ function SyncSettingsDialog({ status, onClose, onSaved, open = true }) {
           <button id="sync-run" className="bn-btn" disabled={busy} onClick={run}>{t("保存并立即同步")}</button>
           <button id="sync-save" className="bn-btn primary" disabled={busy} onClick={save}>{t("保存")}</button>
         </div>
+        <SyncQrSection form={form} />
+      </motion.div>
+    </motion.div>
+  );
+}
+
+// ---------- 同步冲突处理（M3 §5.5 桌面最小入口） ----------
+// 手机端产生的冲突副本落 sync-conflicts/（同步规划对这些路径冻结到裁决为止），
+// 桌面这里是唯一能处理非文档类冲突的入口。逐行三键：保留本机（上传本地）/ 保留远端
+// （副本覆盖本地）/ 两版都留（副本另存新文档）——裁决后下一轮同步按基线语义自动传播。
+
+function SyncConflictsDialog({ open, onClose, onResolved }) {
+  const { t } = useI18n();
+  const [list, setList] = useState(null);
+  const [busyKey, setBusyKey] = useState("");
+
+  const refresh = async () => {
+    try {
+      const data = await api("GET", "/api/sync/conflicts");
+      setList(data.conflicts || []);
+    } catch { setList([]); }
+  };
+  useEffect(() => { if (open) refresh(); }, [open]);
+
+  const resolve = (item, keep) => async () => {
+    const key = `${item.batch}/${item.path}`;
+    setBusyKey(key);
+    try {
+      await api("POST", `/api/sync/conflicts/${encodeURIComponent(item.batch)}/${item.path.split("/").map(encodeURIComponent).join("/")}/resolve`, { keep });
+      toast(t("已处理「{title}」", { title: item.title || item.path }));
+    } catch (e) {
+      toast(t("处理失败：{error}", { error: e.message }), "error");
+    }
+    setBusyKey("");
+    await refresh();
+    onResolved?.();
+  };
+
+  return (
+    <motion.div
+      className={`bn-modal-overlay${open ? "" : " is-closing"}`}
+      aria-hidden={!open}
+      inert={!open}
+      initial="closed"
+      animate={open ? "open" : "closed"}
+      variants={backdropVariants}
+      onMouseDown={(e) => { if (open && e.target === e.currentTarget) onClose(); }}
+    >
+      <motion.div className="bn-modal" variants={surfaceVariants()} data-slot="sync-conflicts-dialog">
+        <div className="bn-modal-title">{t("同步冲突")}</div>
+        {list === null ? (
+          <p className="sync-conflicts-empty">{t("载入中…")}</p>
+        ) : list.length === 0 ? (
+          <p className="sync-conflicts-empty" id="sync-conflicts-empty">{t("没有待处理的同步冲突")}</p>
+        ) : (
+          <div className="sync-conflict-list">
+            {list.map((item) => {
+              const key = `${item.batch}/${item.path}`;
+              const busy = busyKey === key;
+              return (
+                <div key={key} className="sync-conflict-row" data-doc={item.isDoc ? "1" : "0"}>
+                  <div className="sync-conflict-main">
+                    <span className="sync-conflict-title">{item.isDoc ? (item.title || t("无标题")) : item.path}</span>
+                    <span className="sync-conflict-meta">{item.isDoc ? t("本机与远端版本不一致") : t("非文档（设置 / 插件回执）")} · {fmtTime(item.copyModified)}</span>
+                  </div>
+                  {item.isDoc ? (
+                    <span className="sync-conflict-actions">
+                      <button className="bn-btn" disabled={busy} onClick={resolve(item, "local")}>{t("保留本机")}</button>
+                      <button className="bn-btn" disabled={busy} onClick={resolve(item, "remote")}>{t("保留远端")}</button>
+                      <button className="bn-btn" disabled={busy} onClick={resolve(item, "both")}>{t("两版都留")}</button>
+                    </span>
+                  ) : (
+                    <span className="sync-conflict-meta">{t("三键处理按文档语义设计，请在数据目录 sync-conflicts/ 下手工处理")}</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        <div className="bn-modal-actions">
+          <button id="sync-conflicts-close" className="bn-btn primary" onClick={onClose}>{t("关闭")}</button>
+        </div>
       </motion.div>
     </motion.div>
   );
@@ -188,7 +273,9 @@ export function SyncControls() {
   const [status, setStatus] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [conflictsOpen, setConflictsOpen] = useState(false);
   const dialogMounted = usePresence(dialogOpen);
+  const conflictsMounted = usePresence(conflictsOpen);
   const timerRef = useRef(null);
 
   const refresh = async () => {
@@ -244,11 +331,23 @@ export function SyncControls() {
           {menuOpen && (
             <SyncMenu key="sync-menu">
               <button id="sync-menu-run" onClick={run}>{t("立即同步")}</button>
+              {(status?.conflicts || 0) > 0 && (
+                <button id="sync-menu-conflicts" onClick={() => { setMenuOpen(false); setConflictsOpen(true); }}>
+                  {t("同步冲突（{count}）…", { count: status.conflicts })}
+                </button>
+              )}
               <button id="sync-menu-settings" onClick={() => { setMenuOpen(false); setDialogOpen(true); }}>{t("同步设置…")}</button>
             </SyncMenu>
           )}
         </AnimatePresence>
       </span>
+      {conflictsMounted && (
+        <SyncConflictsDialog
+          open={conflictsOpen}
+          onClose={() => setConflictsOpen(false)}
+          onResolved={refresh}
+        />
+      )}
       {dialogMounted && (
         <SyncSettingsDialog
           status={status}

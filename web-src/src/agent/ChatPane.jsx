@@ -31,6 +31,7 @@ import { SpaceMenu } from "./SpaceMenu.jsx";
 import { TriggersDialog } from "./Triggers.jsx";
 import { commandsVersion, subscribeCommands, takeCommand } from "./commands.js";
 import { agentContextRegistry, settingsPagesRegistry } from "../plugins/registry.js";
+import { pluginHost } from "../plugins/host.js";
 import { agentClient, subscribeEvents } from "./client.js";
 import { Button } from "../components/ui/button.jsx";
 import { Checkbox } from "../components/ui/checkbox.jsx";
@@ -287,7 +288,16 @@ export function ChatPane({ app, docId }) {
           setApprovals((prev) => [...prev.filter((a) => a.approvalId !== event.approvalId), event]);
           break;
         case "approval.resolved":
-          setApprovals((prev) => prev.filter((a) => a.approvalId !== event.approvalId));
+          setApprovals((prev) => {
+            const card = prev.find((a) => a.approvalId === event.approvalId);
+            // 草稿安装获批后预览收尾（M6 §3.11）：草稿目录已被改名进 siyuan-plugins，
+            // /plugins-dev/ 的懒加载会失效；unloadDraft 幂等，重复触发安全
+            if (card && (event.decision === "allow" || event.decision === "always") && card.name === "notes_plugin_draft_install") {
+              const draftName = String(card.input?.name || "");
+              if (draftName) pluginHost.unloadDraft(draftName);
+            }
+            return prev.filter((a) => a.approvalId !== event.approvalId);
+          });
           break;
         case "turn.started":
           setRunning(true);
@@ -312,6 +322,24 @@ export function ChatPane({ app, docId }) {
         case "ui.open":
           if (event.docId) app?.openDoc?.(event.docId, { focusBlockId: event.blockId || undefined });
           break;
+        case "ui.previewDraft": {
+          // 插件工坊预览（M6 §3.11）：把草稿挂进页面实时预览，挂载结果回传
+          // /agent/requests/:id（失败原样回给模型，修正后再试）。先卸旧防迭代重复挂载。
+          const draftName = String(event.name || "");
+          if (draftName) {
+            pluginHost.unloadDraft(draftName);
+            pluginHost.mountDraft(draftName)
+              .then(() => {
+                if (event.callId) void client?.answerRequest(event.callId, { ok: true }).catch(() => {});
+              })
+              .catch((err) => {
+                const message = String(err?.message || err);
+                toast(t("插件草稿「{name}」预览加载失败：{error}", { name: draftName, error: message }));
+                if (event.callId) void client?.answerRequest(event.callId, { ok: false, error: message }).catch(() => {});
+              });
+          }
+          break;
+        }
         case "docs.changed": {
           const ids = event.docIds || [];
           if (app?.currentDocId && ids.includes(app.currentDocId)) {

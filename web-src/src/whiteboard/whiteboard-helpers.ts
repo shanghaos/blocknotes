@@ -13,6 +13,8 @@ import type { buildMindMapTemplate, MindMapTemplateId } from "./vendor/moki/whit
 export type CanvasToolId = "select" | "hand" | "eraser" | "arrow" | "draw" | "pen" | "text" | "geo";
 export type AlignKind = "left" | "center-x" | "right" | "top" | "center-y" | "bottom";
 export type ShapeOption = { geo: NativeGeoShape; label: string };
+export type ShapeOptionGroup = { label: string; options: ShapeOption[] };
+
 
 export const DEFAULT_CANVAS_INSERT_SIZE = 220;
 export const MIN_CANVAS_INSERT_SIZE = 140;
@@ -23,14 +25,61 @@ export const LOCKED_CANVAS_TOOLS = new Set<CanvasToolId>([
   "eraser", "arrow", "draw", "pen", "text", "geo",
 ]);
 
-export const SHAPE_OPTIONS: ShapeOption[] = [
-  { geo: "rectangle", label: "矩形" },
-  { geo: "ellipse", label: "圆形" },
-  { geo: "triangle", label: "三角形" },
-  { geo: "diamond", label: "菱形" },
-  { geo: "cloud", label: "云朵" },
-  { geo: "star", label: "星形" },
+// 形状面板三分区（对齐参考稿：基本形状 / 流程图 / 网络与云）。
+// 同一 geo 值可在不同分区复用（如数据库圆柱），label 按分区语义命名。
+export const SHAPE_OPTION_GROUPS: ShapeOptionGroup[] = [
+  {
+    label: "基本形状",
+    options: [
+      { geo: "rectangle", label: "矩形" },
+      { geo: "round-rectangle", label: "圆角矩形" },
+      { geo: "ellipse", label: "圆形" },
+      { geo: "triangle", label: "三角形" },
+      { geo: "diamond", label: "菱形" },
+      { geo: "star", label: "星形" },
+    ],
+  },
+  {
+    label: "流程图",
+    options: [
+      { geo: "rectangle", label: "过程" },
+      { geo: "diamond", label: "判断" },
+      { geo: "terminator", label: "起止" },
+      { geo: "parallelogram", label: "数据" },
+      { geo: "document", label: "文档" },
+      { geo: "predefined-process", label: "预定义处理" },
+      { geo: "cylinder", label: "数据库" },
+      { geo: "manual-input", label: "手动输入" },
+      { geo: "hexagon", label: "准备" },
+      { geo: "ellipse", label: "连接" },
+      { geo: "off-page-connector", label: "离页连接" },
+      { geo: "delay", label: "延迟" },
+      { geo: "display", label: "显示" },
+    ],
+  },
+  {
+    label: "网络与云",
+    options: [
+      { geo: "cloud", label: "云朵" },
+      { geo: "server", label: "服务器" },
+      { geo: "cylinder", label: "数据库" },
+      { geo: "user", label: "用户" },
+      { geo: "laptop", label: "笔记本电脑" },
+      { geo: "monitor", label: "显示器" },
+      { geo: "phone", label: "手机" },
+      { geo: "router", label: "路由器" },
+      { geo: "exchange", label: "数据传输" },
+      { geo: "firewall", label: "防火墙" },
+      { geo: "globe", label: "互联网" },
+      { geo: "storage", label: "存储" },
+      { geo: "dataflow", label: "数据流" },
+      { geo: "document-file", label: "文件" },
+      { geo: "lock", label: "锁" },
+      { geo: "gear", label: "设置" },
+    ],
+  },
 ];
+
 
 export const WHITEBOARD_SHORTCUTS = [
   { label: "粘贴图片或元素", keys: "Ctrl / ⌘ + V" },
@@ -48,6 +97,9 @@ export const WHITEBOARD_SHORTCUTS = [
   { label: "画笔 / 钢笔 / 文字 / 图形", keys: "P / B / T / R" },
   { label: "新建便签", keys: "N" },
   { label: "选择图片文件", keys: "I" },
+  { label: "思维导图：添加子节点", keys: "Tab" },
+  { label: "思维导图：添加同级节点", keys: "Enter" },
+  { label: "思维导图：升级节点", keys: "Shift + Tab" },
 ] as const;
 
 export const MIND_MAP_TEMPLATE_GROUPS: Array<{

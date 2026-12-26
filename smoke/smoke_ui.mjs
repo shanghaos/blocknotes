@@ -2259,9 +2259,19 @@ try {
   const wb1Shapes = Object.values(wbSaved1.whiteboard?.document?.store || {}).filter((r) => r.typeName === "shape");
   check("S14 便签双击编辑并自动保存为 moki-native 快照", committed && wbSaved1.whiteboard?.engine === "moki-native" && wb1Shapes.length === 1 && JSON.stringify(wb1Shapes[0].props?.richText).includes("MOKI 冒烟便签"), JSON.stringify({ committed, richText: wb1Shapes[0]?.props?.richText }));
 
-  // 使用矩形工具在画布拖拽绘制图形
+  // 使用形状工具在画布拖拽绘制图形（新面板：基本形状/流程图/网络与云 三分区 35 项）
   const canvasRect = await cdp.eval(`(() => { const r = document.querySelector(".native-whiteboard-canvas").getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })()`);
   await cdp.eval(`document.querySelector('[data-whiteboard-toolbox] button[aria-label="形状"]').click()`);
+  await sleep(100);
+  const shapeMenu = await cdp.eval(`(() => {
+    const menu = document.querySelector('[aria-label="形状选择"]');
+    return {
+      sections: [...(menu?.querySelectorAll("section[aria-label]") ?? [])].map((s) => s.getAttribute("aria-label")),
+      buttons: menu?.querySelectorAll("button[role='menuitemradio']").length ?? 0,
+    };
+  })()`);
+  check("S14 形状面板三分区 35 项", shapeMenu.sections.join(",") === "基本形状,流程图,网络与云" && shapeMenu.buttons === 35, JSON.stringify(shapeMenu));
+  await cdp.eval(`document.querySelector('[aria-label="形状选择"] button[aria-label="数据库"]').click()`);
   await sleep(100);
   const rx1 = canvasRect.x + canvasRect.width * 0.65;
   const ry1 = canvasRect.y + canvasRect.height * 0.28;
@@ -2270,7 +2280,7 @@ try {
   await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: rx1 + 160, y: ry1 + 100, button: "left", buttons: 1 });
   await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: rx1 + 160, y: ry1 + 100, button: "left", clickCount: 1 });
   await waitFor(async () => await cdp.eval(`(window.__bnApp.whiteboardHost?.elements()?.length || 0) === 2`), 5000);
-  check("S14 拖拽绘制几何图形", await cdp.eval(`window.__bnApp.whiteboardHost.elements().some((e) => e.kind === "rectangle")`));
+  check("S14 拖拽绘制几何图形（数据库圆柱）", await cdp.eval(`window.__bnApp.whiteboardHost.elements().some((e) => e.kind === "cylinder")`));
 
   // 插入思维导图模板（自动产生根节点 + 多个分支节点与连线）
   await cdp.eval(`document.querySelector('[data-whiteboard-toolbox] button[aria-label="插入思维导图"]').click()`);
@@ -2349,219 +2359,38 @@ try {
   await shot("10-whiteboard-dark.png");
   await setDarkTheme(themeBeforeWhiteboard === "dark");
 
-  // ---------- M 手机适配（390×844 触屏视口） ----------
+  // ---------- M 手机适配 ----------
+  // 手机壳的完整覆盖在 smoke/smoke_mobile_ui.mjs（单行顶栏 / 导航页 / 底部面板 / 返回键）；
+  // 这里只验证同一页面在视口收放之间切换壳后不留残留。
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   try { await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, configuration: "mobile", maxTouchPoints: 5 }); } catch { /* 旧版协议无 configuration */ }
-  await cdp.eval(`window.__bnApp.openDoc("20260101000000-welcome", { fromHash: true })`);
-  await waitFor(async () => await cdp.eval(`matchMedia("(max-width: 640px)").matches && Boolean(document.querySelector(".drawer-scrim")) && document.querySelectorAll(".bn-block").length > 10`), 10000);
-  // 视口从宽屏收窄时抽屉有一次 none→-102% 的 transform 过渡，等它收稳再量
-  await waitFor(async () => await cdp.eval(`document.querySelector(".left-drawer").getBoundingClientRect().right <= 0`), 5000);
-
-  const m0 = await cdp.eval(`(() => {
-    const drawer = document.querySelector(".left-drawer").getBoundingClientRect();
-    const style = getComputedStyle(document.querySelector(".left-drawer"));
-    const scrim = getComputedStyle(document.querySelector(".drawer-scrim"));
-    return { right: Math.round(drawer.right), position: style.position, display: style.display, scrimOpacity: scrim.opacity, scrimPe: scrim.pointerEvents };
-  })()`);
-  check("M0 窄屏单纸视图：左栏收作抽屉移出视口、蒙层不拦截",
-    m0.right <= 0 && m0.position === "fixed" && m0.display.includes("flex") && m0.scrimOpacity === "0" && m0.scrimPe === "none",
-    JSON.stringify(m0));
-
-  const m0b = await cdp.eval(`(() => ({
-    search: Boolean(document.getElementById("btn-search")),
-    newDoc: Boolean(document.getElementById("btn-new-doc")),
-    more: Boolean(document.getElementById("btn-more")),
-    settings: Boolean(document.getElementById("btn-settings")),
-    theme: Boolean(document.getElementById("btn-theme")),
-    whiteboard: Boolean(document.getElementById("btn-new-whiteboard")),
-    importBtn: Boolean(document.getElementById("btn-import")),
-    tabsRect: (() => { const t = document.getElementById("tabs").getBoundingClientRect(); return { top: Math.round(t.top), width: Math.round(t.width) }; })(),
-    actionsTop: Math.round(document.getElementById("btn-more").getBoundingClientRect().top),
+  // 走到这一节时当前文档可能是白板（没有块节点）：不重挂以「同一个 DOM 节点」为证
+  await cdp.eval(`document.querySelector(".workarea").__bnShellProbe = 1; true`);
+  await waitFor(async () => await cdp.eval(`matchMedia("(max-width: 767px)").matches && document.documentElement.dataset.shell === "mobile" && Boolean(document.querySelector(".m-topbar"))`), 5000);
+  const m0 = await cdp.eval(`(() => ({
+    shell: document.documentElement.dataset.shell,
+    topbar: Boolean(document.querySelector(".m-topbar")),
+    desktopChrome: ["header.topbar", "#tabs", "#crumbs", ".sy-dock-rail", ".left-drawer"].filter((s) => document.querySelector(s)),
+    sameWorkarea: document.querySelector(".workarea")?.__bnShellProbe === 1,
   }))()`);
-  check("M0.1 顶栏动作精简为 搜索/更多",
-    m0b.search && m0b.more && !m0b.newDoc && !m0b.settings && !m0b.theme && !m0b.whiteboard && !m0b.importBtn,
-    JSON.stringify(m0b));
-  check("M0.2 页签独占顶栏第二行（在动作行之下且整宽）",
-    m0b.tabsRect.top > m0b.actionsTop && m0b.tabsRect.width >= 340,
-    JSON.stringify(m0b.tabsRect));
+  check("M0 手机视口走手机壳：单行顶栏就位，桌面壳的顶栏/页签/面包屑/书脊栏/左栏让位，正文不重挂",
+    m0.shell === "mobile" && m0.topbar && m0.desktopChrome.length === 0 && m0.sameWorkarea, JSON.stringify(m0));
 
-  await cdp.eval(`window.__bnApp.openCreateSpace()`);
-  await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("new-space-dialog")) && getComputedStyle(document.getElementById("new-space-dialog")).opacity === "1"`), 5000);
-  const mobileNewSpace = await cdp.eval(`(() => {
-    const overlay = document.getElementById("new-space-overlay");
-    const dialog = document.getElementById("new-space-dialog");
-    const overlayRect = overlay.getBoundingClientRect();
-    const dialogRect = dialog.getBoundingClientRect();
-    const browse = document.querySelector(".new-space-browse");
-    const input = document.getElementById("new-space-path");
-    return {
-      overlayCoversViewport: overlayRect.width === window.innerWidth && overlayRect.height === window.innerHeight,
-      dialogWithinViewport: dialogRect.left >= 0 && dialogRect.right <= window.innerWidth && dialogRect.top >= 0 && dialogRect.bottom <= window.innerHeight,
-      noHorizontalOverflow: dialog.scrollWidth <= dialog.clientWidth,
-      inputFont: getComputedStyle(input).fontSize,
-      browseWidth: Math.round(browse.getBoundingClientRect().width),
-      browseHeight: Math.round(browse.getBoundingClientRect().height),
-      actionsDirection: getComputedStyle(document.querySelector(".new-space-actions")).flexDirection,
-    };
-  })()`);
-  check("M0.3 新建空间弹窗窄屏完整可见且路径按钮易点",
-    mobileNewSpace.overlayCoversViewport && mobileNewSpace.dialogWithinViewport && mobileNewSpace.noHorizontalOverflow
-      && mobileNewSpace.inputFont === "16px" && mobileNewSpace.browseWidth >= 300
-      && mobileNewSpace.browseHeight >= 40 && mobileNewSpace.actionsDirection === "column-reverse",
-    JSON.stringify(mobileNewSpace));
-  await shot("11b-mobile-new-space.png");
-  await cdp.eval(`window.__bnApp.closeCreateSpace()`);
-  await waitFor(async () => await cdp.eval(`!document.getElementById("new-space-dialog")`), 3000);
-
-  // M1 dock 按钮拉出抽屉（滑出与蒙层淡入都到位后再量）
-  await cdp.eval(`document.getElementById("nb-dock-toggle").click()`);
-  await waitFor(async () => await cdp.eval(`(() => {
-    const d = document.querySelector(".left-drawer").getBoundingClientRect();
-    const s = getComputedStyle(document.querySelector(".drawer-scrim"));
-    return Math.abs(d.left) < 1 && d.width > 200 && s.opacity === "1" && s.pointerEvents === "auto";
-  })()`), 5000);
-  const m1 = await cdp.eval(`(() => {
-    const drawer = document.querySelector(".left-drawer").getBoundingClientRect();
-    const nb = document.getElementById("nb-list")?.getBoundingClientRect();
-    const dl = document.querySelector(".dl-list")?.getBoundingClientRect();
-    const scrim = getComputedStyle(document.querySelector(".drawer-scrim"));
-    const toggle = document.getElementById("nb-dock-toggle");
-    return {
-      left: Math.round(drawer.left), width: Math.round(drawer.width),
-      nbVisible: nb && nb.width > 200, dlVisible: dl && dl.width > 200,
-      scrim: scrim.opacity === "1" && scrim.pointerEvents === "auto",
-      expanded: toggle?.getAttribute("aria-expanded") === "true",
-    };
-  })()`);
-  check("M1 dock 按钮拉出抽屉：笔记本列与笔记列可见、蒙层显示",
-    m1.left === 0 && m1.width >= 300 && m1.nbVisible && m1.dlVisible && m1.scrim && m1.expanded,
-    JSON.stringify(m1));
-  await shot("11-mobile-drawer.png");
-
-  // M2 抽屉内点开笔记：自动合上抽屉、正文就位（先展开可能收起的「默认」分组）
-  await cdp.eval(`(() => {
-    const head = document.querySelector(".dl-group-head");
-    const toggle = head?.querySelector(".sb-doc-toggle");
-    if (head && toggle && !toggle.classList.contains("open")) head.click();
-    return true;
-  })()`);
-  await sleep(150);
-  const m2rows = await cdp.eval(`(() => {
-    const rows = [...document.querySelectorAll(".dl-list .sb-doc")]
-      .filter((r) => r.querySelector(":scope > .sb-doc-toggle.placeholder") && !r.classList.contains("active"));
-    rows[0]?.click();
-    return rows.length;
-  })()`);
-  const m2closed = await waitFor(async () => await cdp.eval(`document.querySelector(".left-drawer").getBoundingClientRect().right <= 0`), 5000);
-  const m2 = await cdp.eval(`(() => ({
-    title: document.getElementById("doc-title")?.value || "",
-    scrim: getComputedStyle(document.querySelector(".drawer-scrim")).opacity,
-  }))()`);
-  check("M2 抽屉内点开笔记后自动合上且正文就位",
-    m2closed && m2rows > 0 && m2.title.length > 0 && m2.scrim === "0",
-    JSON.stringify(m2));
-
-  // M3 蒙层点击收起
-  await cdp.eval(`document.getElementById("nb-dock-toggle").click()`);
-  await waitFor(async () => await cdp.eval(`document.querySelector(".left-drawer").getBoundingClientRect().left === 0`), 5000);
-  await cdp.eval(`document.querySelector(".drawer-scrim").click()`);
-  check("M3 点击蒙层收起抽屉",
-    await waitFor(async () => await cdp.eval(`document.querySelector(".left-drawer").getBoundingClientRect().right <= 0`), 5000));
-
-  // M4 更多菜单收拢桌面顶栏次要动作
-  await cdp.eval(`document.getElementById("btn-more").click()`);
-  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".bn-static-menu"))`), 5000);
-  const m4labels = await cdp.eval(`[...document.querySelectorAll(".bn-static-menu button")].map((b) => b.textContent.trim())`);
-  check("M4 更多菜单收拢白板/导入/保存/设置/主题",
-    m4labels.some((t) => t.includes("白板")) && m4labels.some((t) => t.includes("导入")) && m4labels.some((t) => t.includes("保存")) && m4labels.some((t) => t.includes("设置")) && m4labels.some((t) => t.includes("主题")),
-    JSON.stringify(m4labels));
-  await shot("11b-mobile-more-menu.png");
-
-  // M5 菜单进设置：全屏化 + 导航横排（surface-in 入场结束后再量几何）
-  await cdp.eval(`[...document.querySelectorAll(".bn-static-menu button")].find((b) => b.textContent.includes("设置"))?.click()`);
-  await waitFor(async () => await cdp.eval(`(() => {
-    const d = document.querySelector(".settings-dialog");
-    if (!d) return false;
-    const r = d.getBoundingClientRect();
-    return r.width >= innerWidth - 1 && r.height >= innerHeight - 1;
-  })()`), 5000);
-  const m5 = await cdp.eval(`(() => {
-    const d = document.querySelector(".settings-dialog").getBoundingClientRect();
-    const nav = getComputedStyle(document.querySelector(".settings-nav"));
-    const resizeHandle = getComputedStyle(document.querySelector(".settings-resize-handle"));
-    const dragHandle = getComputedStyle(document.querySelector(".settings-drag-handle"));
-    return { w: Math.round(d.width), h: Math.round(d.height), vw: innerWidth, vh: innerHeight, navDir: nav.flexDirection, navOverflow: nav.overflowX, resizeHandle: resizeHandle.display, dragHandle: dragHandle.display };
-  })()`);
-  check("M5 设置窄屏全屏化且导航转横排",
-    m5.w >= m5.vw - 1 && m5.h >= m5.vh - 1 && m5.navDir === "row" && (m5.navOverflow === "auto" || m5.navOverflow === "scroll"),
-    JSON.stringify(m5));
-  check("M5 窄屏隐藏桌面拖拽与缩放手柄",
-    m5.resizeHandle === "none" && m5.dragHandle === "none",
-    JSON.stringify(m5));
-  await shot("11c-mobile-settings.png");
-  await cdp.eval(`document.querySelector(".settings-close")?.click()`);
-  await waitFor(async () => await cdp.eval(`!document.querySelector(".settings-dialog")`), 5000);
-
-  // M6 大纲/元素面板呈底部整宽面板（sheet-up 掀起动画收尾后再量）
-  await cdp.eval(`document.getElementById("btn-right-outline").click()`);
-  await waitFor(async () => await cdp.eval(`(() => {
-    const p = document.getElementById("rightpane");
-    if (!p) return false;
-    const r = p.getBoundingClientRect();
-    return r.width >= innerWidth - 2 && r.bottom >= innerHeight - 2;
-  })()`), 5000);
-  const m6 = await cdp.eval(`(() => {
-    const r = document.getElementById("rightpane").getBoundingClientRect();
-    return { w: Math.round(r.width), bottom: Math.round(r.bottom), top: Math.round(r.top), vh: innerHeight, vw: innerWidth };
-  })()`);
-  check("M6 右侧面板窄屏呈底部整宽面板",
-    m6.w >= m6.vw - 2 && m6.bottom >= m6.vh - 2 && m6.top > m6.vh * 0.3,
-    JSON.stringify(m6));
-  await shot("11d-mobile-outline.png");
-  await cdp.eval(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
-  await waitFor(async () => await cdp.eval(`!document.getElementById("rightpane")`), 5000);
-
-  // M7 触屏：块柄为聚焦块右上角胶囊、拖拽柄隐藏、悬停专属控件常显（淡入到位后量）
-  await cdp.eval(`document.querySelector(".doc-area .bn-text")?.focus()`);
-  await waitFor(async () => await cdp.eval(`(() => {
-    const gut = document.querySelector(".doc-area .bn-block:focus-within > .bn-gut");
-    return gut && getComputedStyle(gut).opacity === "1";
-  })()`), 5000);
-  const m7 = await cdp.eval(`(() => {
-    const block = document.querySelector(".doc-area .bn-block:focus-within");
-    const gut = block?.querySelector(":scope > .bn-gut");
-    if (!gut) return { ok: false };
-    const gs = getComputedStyle(gut);
-    const br = block.getBoundingClientRect();
-    const gr = gut.getBoundingClientRect();
-    const docMenu = document.querySelector(".dl-list .sb-doc-menu");
-    const handle = document.querySelector(".doc-area .bn-gut-handle");
-    return {
-      ok: true,
-      opacity: gs.opacity,
-      inBlockTopRight: gr.right <= br.right + 2 && gr.top >= br.top - 2 && gr.left > br.left + br.width / 2,
-      menuVisible: docMenu ? getComputedStyle(docMenu).opacity : "",
-      handleHidden: !handle || getComputedStyle(handle).display === "none",
-    };
-  })()`);
-  check("M7 触屏块柄胶囊与常显菜单",
-    m7.ok && m7.opacity === "1" && m7.inBlockTopRight && m7.menuVisible === "1" && m7.handleHidden,
-    JSON.stringify(m7));
-  await shot("11e-mobile-editor.png");
-
-  // M8 恢复桌面视口：抽屉还原 contents、桌面三栏与顶栏按钮回归
+  // M8 恢复桌面视口：桌面壳回归、手机壳卸载
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1500, height: 950, deviceScaleFactor: 1, mobile: false });
   try { await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false }); } catch { /* 同上 */ }
-  await waitFor(async () => await cdp.eval(`matchMedia("(min-width: 641px)").matches && !document.querySelector(".drawer-scrim")`), 5000);
+  await waitFor(async () => await cdp.eval(`matchMedia("(min-width: 768px)").matches && document.documentElement.dataset.shell === "desktop" && Boolean(document.getElementById("btn-settings"))`), 5000);
   const m8 = await cdp.eval(`(() => ({
-    drawerDisplay: getComputedStyle(document.querySelector(".left-drawer")).display,
     settings: Boolean(document.getElementById("btn-settings")),
     theme: Boolean(document.getElementById("btn-theme")),
     nbWidth: Math.round(document.getElementById("nb-pane")?.getBoundingClientRect().width || 0),
+    sameWorkarea: document.querySelector(".workarea")?.__bnShellProbe === 1,
+    mobileChrome: [".m-nav", ".m-topbar"].filter((s) => document.querySelector(s)),
   }))()`);
-  check("M8 回到宽屏：抽屉还原 contents、桌面三栏与顶栏按钮回归",
-    m8.drawerDisplay === "contents" && m8.settings && m8.theme && m8.nbWidth >= 180,
+  check("M8 回到宽屏：桌面壳回归、三栏与顶栏按钮齐全、手机壳卸载",
+    m8.settings && m8.theme && m8.nbWidth >= 180 && m8.mobileChrome.length === 0 && m8.sameWorkarea,
     JSON.stringify(m8));
+  await cdp.eval(`delete document.querySelector(".workarea")?.__bnShellProbe; true`);
 
   // ---------- S15 笔记单击预览 / 双击固定 ----------
   const previewNb = (await fetch(`http://127.0.0.1:${appPort}/api/bootstrap`).then((r) => r.json())).notebooks[0];
@@ -2904,6 +2733,8 @@ try {
   await shot("06-final.png");
   console.log(`\n截图目录：${shotDir}`);
 } finally {
+  // 先让浏览器自己退：spawn 到的是启动器，只 browser.kill() 会留下整树无头 Edge 僵尸
+  try { await cdp?.send("Browser.close"); } catch {}
   try { browser.kill(); } catch {}
   try { server.kill(); } catch {}
   await sleep(400);

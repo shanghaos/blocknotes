@@ -1,7 +1,7 @@
 // 页签右键菜单 UI 冒烟：无头 Edge（CDP）驱动真实浏览器。
 // 临时数据目录预置文档，断言文档页签右键菜单（关闭/关闭左侧/关闭右侧/
 // 关闭其他/固定页签）的出现、禁用态与生效，preview 页签按 UI 顺序参与
-// 左/右计算且可固定转正，插件页签右键仅「关闭」；设置页签转入主区后不渲染
+// 左/右计算且可固定转正，插件页签右键为「在右侧栏中打开 + 关闭」；设置页签转入主区后不渲染
 // 面包屑行、固定态右栏随纸面顶缘落位、右键仅「关闭」，全程零页面异常。
 // 断言全部走 DOM 与 __bnApp 状态不量像素（规避动效/无头几何坑）。
 // 用法：node smoke/smoke_tab_menu.mjs
@@ -312,7 +312,7 @@ try {
   s = await snap();
   check("S7 固定后丁转正为常驻页签", s.tabs.length === 2 && s.tabs.every((t) => !t.preview) && s.tabs[1].id === docD.id, JSON.stringify(s));
 
-  // ---------- S8 插件页签右键仅「关闭」 ----------
+  // ---------- S8 插件页签右键：「在右侧栏中打开 + 关闭」 ----------
   await cdp.eval(`window.__bnApp.openPluginTab("testpluginhome", "首页")`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('#tabs .tab[data-plugin-tab="testpluginhome"]'))`), 10000);
   // 插件页签视图同设置视图（S9）：不渲染面包屑行，纸面自留 4px 缝并收顶角
@@ -340,7 +340,7 @@ try {
     const menu = document.querySelector(".bn-static-menu");
     return menu ? [...menu.querySelectorAll(".bn-float-item")].map((b) => b.textContent.trim()) : [];
   })()`);
-  check("S8 插件页签菜单仅关闭", pluginMenu.length === 1 && pluginMenu[0] === "关闭", JSON.stringify(pluginMenu));
+  check("S8 插件页签菜单为「在右侧栏中打开 + 关闭」", pluginMenu.length === 2 && pluginMenu[0] === "在右侧栏中打开" && pluginMenu[1] === "关闭", JSON.stringify(pluginMenu));
   await clickMenuItem("关闭");
   await waitFor(async () => await cdp.eval(`window.__bnApp.pluginTab === null && window.__bnApp.view === "doc"`), 5000);
   s = await snap();

@@ -5,14 +5,15 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { animate } from "motion";
 import { AnimatePresence, motion } from "motion/react";
 import { backdropVariants, paneClipTransition, sidePaneContentVariants, SIDE_PANE_EXIT_MS, usePresence } from "./ui-motion.js";
-import { MoreHorizontal, PanelRight } from "lucide-react";
+import { PanelRight } from "lucide-react";
 import { AppController } from "./controller.js";
 import { SiyuanDockLayer } from "./siyuan/SiyuanDockLayer.jsx";
 import { IconGlyph } from "./doc-icon.jsx";
 import { DocIconPicker } from "./icon-picker.jsx";
 import { SlotIcon, initUiIcons } from "./ui-icons.jsx";
 import { FolderView } from "./FolderView.jsx";
-import { Crumbs, CurrentNotebookLabel, DocListPane, NotebookPane, RightPane, SearchOverlay, TabsBar, promptImport } from "./panels.jsx";
+import { NewTabPage } from "./NewTabPage.jsx";
+import { Crumbs, CurrentNotebookLabel, DocListPane, NotebookPane, RightPane, SearchOverlay, TabsBar } from "./panels.jsx";
 import { SettingsDialog, SettingsSurface } from "./settings.jsx";
 import { SyncControls } from "./sync-ui.jsx";
 import { NewSpaceDialog, SpaceSwitcher } from "./spaces.jsx";
@@ -20,7 +21,10 @@ import { SubDocPreview } from "./SubDocPreview.jsx";
 import { pluginRegistry, panesRegistry, paneUi, paneEntryFor } from "./plugins/registry.js";
 import { kindEntryFor, PluginDocKindView } from "./plugin-doc-kind.jsx";
 import { pluginHost, siyuanHost } from "./plugins/host.js";
+import { refreshPluginUpdates, usePluginUpdates } from "./plugin-updates.js";
 import { CommandPalette } from "./command-palette.jsx";
+import { MobileNavigator, MobileSheetHost, MobileTopBar } from "./mobile/MobileShell.jsx";
+import { useMobileShell } from "./mobile/shell.js";
 import "./kernel-contribs.js"; // docKinds/commands 内置条目
 import "./agent/kernel-contribs.js"; // 聊天面板入口与上下文贡献（M5 §3.8）
 import { useI18n } from "./i18n.js";
@@ -43,19 +47,6 @@ function readRightPanePref() {
   } catch { return null; }
 }
 
-// 媒体查询状态（手机适配）：跨越断点时驱动顶栏/抽屉切换形态
-function useMediaQuery(query) {
-  const [matches, setMatches] = useState(() => matchMedia(query).matches);
-  useEffect(() => {
-    const mq = matchMedia(query);
-    const onChange = () => setMatches(mq.matches);
-    onChange();
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, [query]);
-  return matches;
-}
-
 // 插件页签视图（dock open:"tab"，如「首页」）：把插件 dock 面板挂进主区容器。
 // 文档内容兄弟节点经 .is-plugin-view 隐藏（编辑器/白板保持挂载，切回即恢复）；
 // 宿主重载（插件启停/空间切换）会换新 element，故每次渲染都尝试搬入。
@@ -73,6 +64,19 @@ function PluginTabView({ app }) {
       data-plugin-tab={app.pluginTab?.key}
     />
   );
+}
+
+// 侧栏里的插件面板（插件页签右键「在右侧栏中打开」）：与主区 PluginTabView 同一套
+// 搬入机制（dock element 单实例，主区/侧栏互斥，让位语义见 openPluginInSide），
+// 每次渲染重试挂载，插件晚注册也能挂上。
+function SidePluginHost({ app }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    if (ref.current && app.sidePluginKey) {
+      siyuanHost.mountDock(app.sidePluginKey, ref.current);
+    }
+  });
+  return <div ref={ref} className="side-plugin-view" data-side-plugin={app.sidePluginKey} />;
 }
 
 // 同文档双窗对照：左右两栏并排显示同一笔记。主栏是既有 doc-area（可编辑实例），
@@ -404,10 +408,38 @@ function SidePane({ app, animateIn }) {
                 onClick={(e) => { e.stopPropagation(); app.closeSideTab(tab.docId); }}>✕</button>
             </div>
           ))}
+          {/* 开在侧栏的插件页签（dock open:"tab" 右键「在右侧栏中打开」）：单实例互斥，
+              出现在页签条即代表它正占着侧栏内容区；关闭只收侧栏展示，主区页签不动 */}
+          {app.sidePluginKey && app.pluginTabs.some((tab) => tab.key === app.sidePluginKey) && (() => {
+            const ptab = app.pluginTabs.find((tab) => tab.key === app.sidePluginKey);
+            return (
+              <div
+                className="side-tab side-tab--plugin active"
+                data-side-plugin={ptab.key}
+                title={ptab.title}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  app.staticMenu(
+                    { getBoundingClientRect: () => ({ left: e.clientX, top: e.clientY, right: e.clientX, bottom: e.clientY, width: 0, height: 0 }) },
+                    [{ label: t("关闭"), action: () => app.closeSidePlugin() }],
+                  );
+                }}
+              >
+                <span className="tab-icon"><svg className="dock__icon"><use xlinkHref={ptab.icon ? `#${ptab.icon}` : "#iconPlugin"} /></svg></span>
+                <span className="side-tab-title">{ptab.title}</span>
+                <button className="tab-close" title={t("关闭")}
+                  onClick={(e) => { e.stopPropagation(); app.closeSidePlugin(); }}>✕</button>
+              </div>
+            );
+          })()}
           <button className="side-add" title={t("把当前文档推送到右侧栏")}
             onClick={() => app.pushCurrentToSide()} aria-label={t("把当前文档推送到右侧栏")}>＋</button>
         </motion.div>
-        {app.sideDoc ? (
+        {app.sidePluginKey && app.pluginTabs.some((tab) => tab.key === app.sidePluginKey) ? (
+          <motion.div className="side-plugin" variants={sidePaneContentVariants} {...contentAnim}>
+            <SidePluginHost app={app} />
+          </motion.div>
+        ) : app.sideDoc ? (
           <motion.div className="side-doc" variants={sidePaneContentVariants} {...contentAnim}>
             <div className="side-doc-head">
               <input
@@ -506,6 +538,7 @@ export function App() {
   // 面板槽位（M4 §3.5）：条目增删驱动工具栏按钮与「卸载即回滚」；paneUi 驱动 ctx.ui.openPane
   useSyncExternalStore(panesRegistry.subscribe, () => panesRegistry.version);
   const paneNonce = useSyncExternalStore(paneUi.subscribe, paneUi.getSnapshot);
+  const pluginUpdates = usePluginUpdates(); // 顶栏插件管理入口的「可更新」角标数
   // 桌面壳融入式标题栏（二期 §6.2）：__TAURI__ 门控——浏览器与冒烟环境整块休眠，
   // 偏好 showTitleBar=false（融入式）才渲染窗口按钮并接管顶栏拖拽
   const desktopSettings = useDesktopSettings();
@@ -529,6 +562,19 @@ export function App() {
     const container = document.getElementById("editor-container");
     app.init({ container });
     initUiIcons(); // 界面图标库：拉取设置与包清单，解析槽位映射
+    // 插件管理入口的「可更新」角标：启动后读一次（等内核把目录合好），回到前台与每 30 分钟再读
+    const refreshUpdates = () => { void refreshPluginUpdates(); };
+    const first = setTimeout(refreshUpdates, 4000);
+    const onVisible = () => { if (document.visibilityState === "visible") refreshUpdates(); };
+    window.addEventListener("focus", refreshUpdates);
+    document.addEventListener("visibilitychange", onVisible);
+    const every = setInterval(refreshUpdates, 30 * 60 * 1000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(every);
+      window.removeEventListener("focus", refreshUpdates);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
     // 命令面板热键（Ctrl+Shift+P，捕获阶段避免被编辑器消费）
     const paletteKeys = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "p") {
@@ -558,9 +604,9 @@ export function App() {
   }, [app, app.editorMode, app.sideOpen, app.sideDocId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const currentDocId = app.currentDocId;
-  // 手机适配：窄屏为「单纸视图」——左栏收进抽屉，顶栏动作精简
-  const isMobile = useMediaQuery("(max-width: 640px)");
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  // 手机壳（mobile/）：窄屏或触屏矮窗走专用外壳（单行顶栏 / 导航页 / 底部面板），
+  // 桌面壳的顶栏、左栏、dock 栏在此让位。判定与样式开关见 mobile/shell.js
+  const isMobile = useMobileShell();
   const [rpPref] = useState(readRightPanePref); // 右面板持久化偏好：只在挂载时读一次
   const [rightPaneTab, setRightPaneTab] = useState(rpPref?.tab || "outline");
   const [rightPaneOpen, setRightPaneOpen] = useState(rpPref?.open === true);
@@ -623,40 +669,6 @@ export function App() {
     if (entry?.docScoped && !currentDocId) setRightPaneOpen(false);
   }, [currentDocId, rightPaneTab, panesVersion]);
 
-  // 手机抽屉：换文档即合上；Esc 同样可关
-  useEffect(() => {
-    if (isMobile) setDrawerOpen(false);
-  }, [currentDocId]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (!isMobile) return;
-    const onKeyDown = (e) => { if (e.key === "Escape") setDrawerOpen(false); };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [isMobile]);
-
-  // 窄屏顶栏「更多」菜单：桌面顶栏的次要动作收拢于此
-  const openMoreMenu = (anchor) => {
-    app.staticMenu(anchor, [
-      { label: t("新建文档"), action: () => app.newDoc() },
-      { label: t("新建白板笔记"), action: () => app.newWhiteboard() },
-      { label: t("新建多维表格"), action: () => app.newDatabase() },
-      ...pluginDocKinds.map((entry) => ({ label: t(entry.label || entry.kind), icon: entry.icon, action: () => app.newDocOfKind(entry.kind) })),
-      { label: t("导入 Markdown…"), action: () => promptImport({ notebooks: app.boot.notebooks, onDone: async (doc) => {
-        await app.refreshBoot();
-        app.openDoc(doc.id);
-      } }) },
-      { label: t("立即保存"), action: () => app.saver?.flush() },
-      { label: t(app.editorWidthMode === "full" ? "编辑区切换为限宽" : "编辑区切换为全宽"), action: () => app.toggleEditorWidth() },
-      { label: t(app.splitView ? "关闭拆分视图" : "拆分视图（同文档双窗）"), action: () => app.toggleSplitView() },
-      { label: t(app.sideOpen ? "关闭右侧栏" : "打开右侧栏"), action: () => app.toggleSidePane() },
-      ...(siyuanHost.hasSyncCommand() ? [{ label: t("同步笔记"), action: () => siyuanHost.runSync() }] : []),
-      { sep: true },
-      { label: t("空间设置与迁移…"), action: () => app.openSettings("spaces") },
-      { label: t("设置"), action: () => app.openSettings() },
-      { label: t(app.theme === "dark" ? "切换浅色主题" : "切换深色主题"), action: () => app.toggleTheme() },
-    ]);
-  };
-
   // 换文档时给内容一次短过渡；编辑器仍是命令式内核，不改变挂载关系。
   useEffect(() => {
     const container = document.getElementById("editor-container");
@@ -671,120 +683,130 @@ export function App() {
 
   return (
     <>
-      <header
-        className={`topbar has-dock${app.notebookPaneOpen ? "" : " notebook-collapsed"}`}
-        aria-label={t("笔记工具栏")}
-        style={dlWidthStyle}
-        onMouseDown={onTopbarMouseDown || undefined}
-      >
-        <div className="topbar-rail-spacer" aria-hidden="true" />
-        <div className="topbar-left">
-          <SpaceSwitcher app={app} variant="bar" />
-          <CurrentNotebookLabel app={app} inline />
-        </div>
-        <TabsBar app={app} />
-        <div className="topbar-right">
-          <span id="save-state" className="save-state" data-state={saveState}>{saveText}</span>
-          {/* 面板顶栏切换键（panesRegistry 带 topbar 标记的条目，如内核助手）：
-              面板本体仍在右栏，这里只放开关——顶栏全视图常驻，设置/插件视图下也能开。
-              位置在同步控件左侧（用户指定），其后才是插件顶栏按钮 */}
-          {[...panesRegistry.all()].filter((entry) => entry.topbar).sort((a, b) => (a.order ?? 100) - (b.order ?? 100)).map((entry) => (
-            <button
-              key={entry.id}
-              type="button"
-              id={`btn-topbar-pane-${entry.id}`}
-              className={`tb-btn${rightPaneOpen && rightPaneTab === `pane:${entry.id}` ? " active" : ""}`}
-              title={t(entry.title || entry.id)}
-              aria-label={t(entry.title || entry.id)}
-              aria-pressed={rightPaneOpen && rightPaneTab === `pane:${entry.id}`}
-              aria-controls="rightpane"
-              disabled={Boolean(entry.docScoped) && !app.currentDocId}
-              onClick={() => selectRightPane(`pane:${entry.id}`)}
-            >{entry.icon}</button>
-          ))}
-          <SyncControls />
-          {/* 插件顶栏按钮（ctx.ui.registerTopbar）：仅渲染带 onClick 的条目 */}
-          {[...pluginRegistry.topbar.all()].filter((item) => typeof item.onClick === "function").map((item) => (
-            <button
-              key={`${item.owner}:${item.id}`}
-              className="tb-btn"
-              title={item.title || item.id}
-              onClick={() => Promise.resolve(item.onClick(pluginHost.app))?.catch?.((e) => console.error(`[topbar] ${item.id}`, e))}
-            >
-              {item.icon && <SlotIcon slot={item.icon} />}
-              {!item.icon && (item.title || item.id)}
-            </button>
-          ))}
-          {siyuanHost.hasSyncCommand() && !isMobile && (
-            <button id="btn-sync-notes" className="tb-btn" title={t("同步笔记 (Ctrl+Shift+S)")}
-              onClick={() => siyuanHost.runSync()}><SlotIcon slot="syncNotes" /></button>
-          )}
-          {isMobile ? (
-            <>
-              <button id="btn-search" className="tb-btn" title={t("全库搜索")} aria-label={t("全库搜索")} onClick={() => app.openSearch()}><SlotIcon slot="search" /></button>
-              <button id="btn-more" className="tb-btn" title={t("更多操作")} aria-label={t("更多操作")} aria-haspopup="menu"
-                onClick={(e) => openMoreMenu(e.currentTarget)}>
-                <MoreHorizontal size={16} strokeWidth={1.8} aria-hidden="true" />
-              </button>
-            </>
-          ) : (
-            <>
-              <button id="btn-search" className="tb-btn" title={t("全库搜索 (Ctrl+K)")} onClick={() => app.openSearch()}><SlotIcon slot="search" /></button>
-              {pluginDocKinds.map((entry) => (
-                <button key={entry.kind} id={`btn-new-${entry.kind}`} className="tb-btn" title={t(entry.label)}
-                  onClick={() => app.newDocOfKind(entry.kind)}>{entry.icon}</button>
-              ))}
-              <button id="btn-save" className="tb-btn" title={t("立即保存 (Ctrl+S)")} onClick={() => app.saver?.flush()}><SlotIcon slot="save" /></button>
-              <button id="btn-side-pane" className={`tb-btn${app.sideOpen ? " active" : ""}`} title={t(app.sideOpen ? "关闭右侧栏" : "打开右侧栏")}
-                aria-pressed={app.sideOpen} onClick={() => app.toggleSidePane()}><PanelRight size={16} strokeWidth={1.8} aria-hidden="true" /></button>
-              <button id="btn-settings" className="tb-btn" title={t("设置")} onClick={() => app.openSettings()}><SlotIcon slot="settings" /></button>
-              <button id="btn-theme" className="tb-btn" title={t("切换主题")} onClick={() => app.toggleTheme()}>
-                {app.theme === "dark" ? <SlotIcon slot="sun" /> : <SlotIcon slot="moon" />}
-              </button>
-              {/* 融入式标题栏的窗口控制（仅壳内 + showTitleBar=false 渲染，见 shell-window.jsx） */}
-              {titleBarHidden && <WindowControls maximized={shellMaximized} />}
-            </>
-          )}
-        </div>
-      </header>
-      <div className={`app-body${isMobile && drawerOpen ? " drawer-open" : ""}`} style={dlWidthStyle}>
-        <SiyuanDockLayer
-          app={app}
-          notebookOpen={isMobile ? drawerOpen : undefined}
-          onToggleNotebook={isMobile ? () => setDrawerOpen((v) => !v) : undefined}
-        />
-        {isMobile && (
-          <div
-            className={`drawer-scrim${drawerOpen ? " show" : ""}`}
-            aria-hidden="true"
-            onClick={() => setDrawerOpen(false)}
-          />
-        )}
-        <div
-          className={`left-drawer${app.notebookPaneOpen ? "" : " notebook-collapsed"}`}
-          aria-hidden={isMobile && !drawerOpen ? "true" : undefined}
-          inert={isMobile && !drawerOpen ? true : undefined}
+      {/* 桌面顶栏：手机壳下让位给 main 首子的 MobileTopBar */}
+      {!isMobile && (
+        <header
+          className={`topbar has-dock${app.notebookPaneOpen ? "" : " notebook-collapsed"}`}
+          aria-label={t("笔记工具栏")}
+          style={dlWidthStyle}
+          onMouseDown={onTopbarMouseDown || undefined}
         >
-          <NotebookPane app={app} forceOpen={isMobile} />
-          <DocListPane app={app} onOpenDoc={isMobile ? () => setDrawerOpen(false) : undefined} />
-          {!isMobile && <DocListSplitter app={app} />}
-        </div>
-        <main className="main">
-          {/* 面包屑行（文档路径 + 右栏工具）只属于文档视图：设置/插件页签视图下不渲染，
-              面板直接顶到页签条下方（纸面顶缘由 .is-settings-view/.is-plugin-view 自己留缝收圆） */}
-          {app.view !== "settings" && app.view !== "plugin" && (
+          <div className="topbar-rail-spacer" aria-hidden="true" />
+          <div className="topbar-left">
+            <SpaceSwitcher app={app} variant="bar" />
+            <CurrentNotebookLabel app={app} inline />
+          </div>
+          <TabsBar app={app} />
+          <div className="topbar-right">
+            <span id="save-state" className="save-state" data-state={saveState}>{saveText}</span>
+            {/* 面板顶栏切换键（panesRegistry 带 topbar 标记的条目，如内核助手）：
+                面板本体仍在右栏，这里只放开关——顶栏全视图常驻，设置/插件视图下也能开。
+                位置在同步控件左侧（用户指定），其后才是插件顶栏按钮 */}
+            {[...panesRegistry.all()].filter((entry) => entry.topbar).sort((a, b) => (a.order ?? 100) - (b.order ?? 100)).map((entry) => (
+              <button
+                key={entry.id}
+                type="button"
+                id={`btn-topbar-pane-${entry.id}`}
+                className={`tb-btn${rightPaneOpen && rightPaneTab === `pane:${entry.id}` ? " active" : ""}`}
+                title={t(entry.title || entry.id)}
+                aria-label={t(entry.title || entry.id)}
+                aria-pressed={rightPaneOpen && rightPaneTab === `pane:${entry.id}`}
+                aria-controls="rightpane"
+                disabled={Boolean(entry.docScoped) && !app.currentDocId}
+                onClick={() => selectRightPane(`pane:${entry.id}`)}
+              >{entry.icon}</button>
+            ))}
+            <SyncControls />
+            {/* 插件顶栏按钮（ctx.ui.registerTopbar）：仅渲染带 onClick 的条目 */}
+            {[...pluginRegistry.topbar.all()].filter((item) => typeof item.onClick === "function").map((item) => (
+              <button
+                key={`${item.owner}:${item.id}`}
+                className="tb-btn"
+                title={item.title || item.id}
+                onClick={() => Promise.resolve(item.onClick(pluginHost.app))?.catch?.((e) => console.error(`[topbar] ${item.id}`, e))}
+              >
+                {item.icon && <SlotIcon slot={item.icon} />}
+                {!item.icon && (item.title || item.id)}
+              </button>
+            ))}
+            {siyuanHost.hasSyncCommand() && (
+              <button id="btn-sync-notes" className="tb-btn" title={t("同步笔记 (Ctrl+Shift+S)")}
+                onClick={() => siyuanHost.runSync()}><SlotIcon slot="syncNotes" /></button>
+            )}
+            <button id="btn-search" className="tb-btn" title={t("全库搜索 (Ctrl+K)")} onClick={() => app.openSearch()}><SlotIcon slot="search" /></button>
+            {pluginDocKinds.map((entry) => (
+              <button key={entry.kind} id={`btn-new-${entry.kind}`} className="tb-btn" title={t(entry.label)}
+                onClick={() => app.newDocOfKind(entry.kind)}>{entry.icon}</button>
+            ))}
+            <button id="btn-save" className="tb-btn" title={t("立即保存 (Ctrl+S)")} onClick={() => app.saver?.flush()}><SlotIcon slot="save" /></button>
+            <button id="btn-side-pane" className={`tb-btn${app.sideOpen ? " active" : ""}`} title={t(app.sideOpen ? "关闭右侧栏" : "打开右侧栏")}
+              aria-pressed={app.sideOpen} onClick={() => app.toggleSidePane()}><PanelRight size={16} strokeWidth={1.8} aria-hidden="true" /></button>
+            {/* 插件管理直达入口：落在设置浮层的「插件管理」页签，不必先开设置再点导航 */}
+            <button id="btn-plugins" className="tb-btn tb-btn-plugins" title={pluginUpdates > 0 ? t("{count} 个插件可更新", { count: pluginUpdates }) : t("插件管理")}
+              aria-label={pluginUpdates > 0 ? t("{count} 个插件可更新", { count: pluginUpdates }) : t("插件管理")}
+              onClick={() => app.openSettings("plugins")}><SlotIcon slot="plugins" />
+              {pluginUpdates > 0 && <span className="tb-badge" data-update-count={pluginUpdates} aria-hidden="true">{pluginUpdates > 99 ? "99+" : pluginUpdates}</span>}
+            </button>
+            <button id="btn-settings" className="tb-btn" title={t("设置")} onClick={() => app.openSettings()}><SlotIcon slot="settings" /></button>
+            <button id="btn-theme" className="tb-btn" title={t("切换主题")} onClick={() => app.toggleTheme()}>
+              {app.theme === "dark" ? <SlotIcon slot="sun" /> : <SlotIcon slot="moon" />}
+            </button>
+            {/* 融入式标题栏的窗口控制（仅壳内 + showTitleBar=false 渲染，见 shell-window.jsx） */}
+            {titleBarHidden && <WindowControls maximized={shellMaximized} />}
+          </div>
+        </header>
+      )}
+      <div className={`app-body${app.docListPaneOpen ? "" : " doclist-collapsed"}`} style={dlWidthStyle}>
+        {!isMobile && (
+          <>
+            <SiyuanDockLayer
+              app={app}
+              docListOpen={app.docListPaneOpen}
+              onToggleDocList={() => app.toggleDocListPane()}
+            />
+            <div className={`left-drawer${app.notebookPaneOpen ? "" : " notebook-collapsed"}`}>
+              <NotebookPane app={app} />
+              <DocListPane app={app} />
+              <DocListSplitter app={app} />
+            </div>
+          </>
+        )}
+        {/* 手机导航页垫在文档页之下。手机壳的三个插槽（导航页 / 顶栏 / 面板宿主）位置固定：
+            跨断点时 main 子树（#editor-container、插件页签）不重挂 */}
+        {isMobile && <MobileNavigator app={app} />}
+        <main className={isMobile ? "main m-doc-page" : "main"}>
+          {/* 面包屑行（文档路径 + 右栏工具）只属于文档视图：设置/插件/新标签页视图下不渲染，
+              面板直接顶到页签条下方（纸面顶缘由 .is-settings-view/.is-plugin-view/.is-newtab-view 自己留缝收圆）。
+              手机壳换成单行顶栏 */}
+          {isMobile ? (
+            <MobileTopBar
+              app={app}
+              pluginDocKinds={pluginDocKinds}
+              rightPaneTab={rightPaneTab}
+              rightPaneOpen={rightPaneOpen}
+              onOpenPane={(tab) => { if (!(rightPaneOpen && rightPaneTab === tab)) selectRightPane(tab); }}
+              onClosePane={() => setRightPaneOpen(false)}
+              onOpenAgent={() => selectRightPane("pane:kernel/agent")}
+            />
+          ) : (app.view !== "settings" && app.view !== "plugin" && app.view !== "newtab" && (
             <Crumbs
               app={app}
               rightPaneTab={rightPaneTab}
               rightPaneOpen={rightPaneOpen}
               onSelectRightPane={selectRightPane}
             />
-          )}
-          <div className="workarea" data-view={app.view} onPointerDown={() => app.setActivePane("main")}>
+          ))}
+          <div
+            className="workarea"
+            data-view={app.view}
+            data-m-pane={isMobile && rightPaneOpen ? (rightPaneTab.startsWith("pane:") ? "page" : "sheet") : undefined}
+            onPointerDown={() => app.setActivePane("main")}
+          >
            <SplitWorkspace app={app} enabled={app.splitView && app.currentDoc?.kind === "doc" && app.view === "doc" && !kindEntry?.editorHidden}>
-            <div className={`doc-area${kindEntry?.areaClass ? ` ${kindEntry.areaClass}` : ""}${app.editorWidthMode === "full" ? " is-full-width" : ""}${app.view === "plugin" ? " is-plugin-view" : ""}${app.view === "folder" ? " is-folder-view" : ""}${app.view === "settings" ? " is-settings-view" : ""}`}>
+            <div className={`doc-area${kindEntry?.areaClass ? ` ${kindEntry.areaClass}` : ""}${app.editorWidthMode === "full" ? " is-full-width" : ""}${app.view === "plugin" ? " is-plugin-view" : ""}${app.view === "folder" ? " is-folder-view" : ""}${app.view === "settings" ? " is-settings-view" : ""}${app.view === "newtab" ? " is-newtab-view" : ""}`}>
               {app.pluginTab && <PluginTabView app={app} />}
               {app.view === "settings" && <SettingsSurface app={app} />}
+              {app.view === "newtab" && <NewTabPage app={app} />}
               {app.view === "folder" && app.currentDocId && (
                 <FolderView key={app.currentDocId} app={app} folderId={app.currentDocId} />
               )}
@@ -835,7 +857,7 @@ export function App() {
               <RightPane
                 app={app}
                 tab={rightPaneTab}
-                pinned={rightPanePinned}
+                pinned={isMobile ? false : rightPanePinned}
                 side={rightPaneSide}
                 onTogglePin={() => setRightPanePinned((pinned) => !pinned)}
                 onSwitchSide={() => setRightPaneSide((side) => side === "right" ? "left" : "right")}
@@ -846,6 +868,8 @@ export function App() {
         </main>
         {!isMobile && <SidePane app={app} animateIn={booted} />}
       </div>
+      {/* 手机壳的命令式底部面板宿主（锚点菜单的手机形态） */}
+      {isMobile && <MobileSheetHost />}
       <SearchOverlay app={app} />
       <CommandPalette app={app} />
       <AnimatePresence>

@@ -17,6 +17,8 @@ import { codeHighlight, domToRaw, escapeHtml, plainToRaw, rawLengthOf, rawPrefix
 import { api, toast } from "../api.js";
 import { t } from "../i18n.js";
 import { slashRegistry, blockRenderRegistry, blockMenuRegistry, ENVELOPE_LANG } from "../plugins/registry.js";
+import { isMobileShell } from "../mobile/shell.js";
+import { openMobileSheet } from "../mobile/sheet-store.js";
 
 const CALLOUT_META = {
   NOTE: { icon: "✏️", title: "Note" },
@@ -32,7 +34,8 @@ const TYPE_ICONS = {
   superblock: "▦", embed: "⧉", image: "🖼",
 };
 
-const MENU_ACTION_ICONS = {
+// 菜单快捷操作的图标：手机壳的底部面板宿主（mobile/MobileSheetHost.jsx）复用同一份
+export const MENU_ACTION_ICONS = {
   pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 17v5"/><path d="M9 10.8V7a3 3 0 0 1 6 0v3.8a2 2 0 0 0 1.1 1.8l1.8.9a2 2 0 0 1 1.1 1.8v.7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-.7a2 2 0 0 1 1.1-1.8l1.8-.9A2 2 0 0 0 9 10.8Z"/></svg>',
   "pin-off": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 17v5"/><path d="M9 10.8V7a3 3 0 0 1 6 0v3.8a2 2 0 0 0 1.1 1.8l1.8.9a2 2 0 0 1 1.1 1.8v.7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-.7a2 2 0 0 1 1.1-1.8l1.8-.9A2 2 0 0 0 9 10.8Z"/><line x1="3" x2="21" y1="3" y2="21"/></svg>',
   pencil: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 3 21l.5-4.5Z"/><path d="m15 5 4 4"/></svg>',
@@ -42,6 +45,15 @@ const MENU_ACTION_ICONS = {
   "arrow-up": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>',
   "arrow-down": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m5 12 7 7 7-7"/><path d="M12 5v14"/></svg>',
 };
+
+// 浮层的可用范围：有可视视口时取其矩形——软键盘弹出时（iOS 上布局视口不变、键盘盖住
+// 下半屏）浮层不会被压到键盘下面；没有键盘时等于布局视口。
+function visualBounds() {
+  const vv = window.visualViewport;
+  return vv
+    ? { left: vv.offsetLeft, top: vv.offsetTop, width: vv.width, height: vv.height }
+    : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+}
 
 export class Editor {
   constructor({ container, onDocChanged, onSelectionChanged, onNavigate, hooks = {}, editable = true }) {
@@ -657,7 +669,8 @@ export class Editor {
     gut.innerHTML = `
       ${foldable ? `<button class="bn-gut-fold" title="${b.attrs?.fold === "1" ? t("展开") : t("折叠")}">▸</button>` : ""}
       <button class="bn-gut-plus" title="${t("在下方插入段落")}">＋</button>
-      <button class="bn-gut-handle" title="${t("拖拽移动 / 点击打开块菜单")}" draggable="true"><span>⠿</span></button>`;
+      <button class="bn-gut-handle" title="${t("拖拽移动 / 点击打开块菜单")}" draggable="true"><span>⠿</span></button>
+      <button class="bn-gut-menu" title="${t("块菜单")}">⋯</button>`;
     const fold = gut.querySelector(".bn-gut-fold");
     if (fold) {
       fold.classList.toggle("bn-fold-open", b.attrs?.fold !== "1");
@@ -676,6 +689,11 @@ export class Editor {
     });
     const handle = gut.querySelector(".bn-gut-handle");
     handle.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.openBlockMenu(e.currentTarget, b);
+    });
+    // 块菜单的触屏入口：拖拽柄在手机壳下隐藏（依赖 HTML5 DnD），胶囊里改由这枚 ⋯ 打开菜单
+    gut.querySelector(".bn-gut-menu").addEventListener("click", (e) => {
       e.stopPropagation();
       this.openBlockMenu(e.currentTarget, b);
     });
@@ -1952,6 +1970,15 @@ export class Editor {
     menuClass = "",
   } = {}) {
     this.closeFloat();
+    // 手机壳：锚点菜单改走底部面板（mobile/sheet-store.js），桌面浮层路径不变。
+    // 返回的句柄与桌面浮层同构（el.remove / close），closeFloat 不必区分两种形态
+    if (isMobileShell()) {
+      this.floatMenu = openMobileSheet({
+        items, quickActions, quickActionsLabel, quickActionsLayout, menuClass,
+        onClosed: () => { this.floatMenu = null; },
+      });
+      return;
+    }
     const menu = document.createElement("div");
     menu.className = `bn-float-menu bn-static-menu${menuClass ? ` ${menuClass}` : ""}`;
     const rect = anchorEl.getBoundingClientRect();
@@ -2224,9 +2251,13 @@ export class Editor {
       document.body.appendChild(this.fmtbar);
     }
     const rect = range.getBoundingClientRect();
+    const view = visualBounds();
     this.fmtbar._target = textEl;
-    this.fmtbar.style.left = `${Math.max(8, Math.min(rect.left + rect.width / 2 - 130, window.innerWidth - 280))}px`;
-    this.fmtbar.style.top = `${Math.max(8, rect.top - 40)}px`;
+    this.fmtbar.style.left = `${Math.max(view.left + 8, Math.min(rect.left + rect.width / 2 - 130, view.left + view.width - 280))}px`;
+    // 优先贴在选区上方；上方在可视视口里放不下（选区贴着软键盘或屏幕顶缘）就落到选区下方
+    const above = rect.top - 40;
+    const top = above >= view.top + 8 ? above : Math.min(rect.bottom + 8, view.top + view.height - 42);
+    this.fmtbar.style.top = `${Math.max(view.top + 8, top)}px`;
     this.fmtbar.classList.add("show");
   }
 

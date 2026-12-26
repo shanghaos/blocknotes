@@ -58,3 +58,7 @@ pluginRegistry.commands.register({ id: "open-settings", title: "打开设置", r
 pluginRegistry.commands.register({ id: "toggle-theme", title: "切换主题", run: (app) => app?.toggleTheme() });
 pluginRegistry.commands.register({ id: "save-now", title: "立即保存", run: (app) => app?.saveNow() });
 pluginRegistry.commands.register({ id: "reload-plugins", title: "重新加载插件", run: (app) => window.__pluginHost?.reload() });
+// 新标签页的两个入口在此登记只为进命令面板 / 搜索的快捷操作（键盘可达）；
+// Ctrl+N / Ctrl+O 由 controller 自己绑（全局热键路由只在插件登记了命令时才装上，内核命令不能依赖它）
+pluginRegistry.commands.register({ id: "new-tab", title: "新建页签", run: (app) => app?.openNewTab() });
+pluginRegistry.commands.register({ id: "open-file", title: "打开文件", run: (app) => app?.importMarkdownFile() });
