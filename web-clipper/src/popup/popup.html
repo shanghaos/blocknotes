@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>印记网页剪藏</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="head">
+    <span class="brand"><img src="../../icons/32.png" alt="" width="16" height="16" /> 印记剪藏</span>
+    <span id="status-dot" class="dot off" title="未连接内核"></span>
+    <button id="btn-settings" class="icon-btn" title="设置">⚙</button>
+  </header>
+
+  <div id="error-bar" class="error-bar hidden"></div>
+  <div id="previous-bar" class="prev-bar hidden">
+    <span id="previous-text"></span>
+    <button id="btn-previous" class="link-btn"></button>
+  </div>
+
+  <main id="main">
+    <input id="title" class="title-input" type="text" placeholder="标题" />
+
+    <div class="modes" id="modes" role="radiogroup">
+      <button class="mode-chip" data-mode="article" data-i18n="modeArticle">文章</button>
+      <button class="mode-chip" data-mode="selection" data-i18n="modeSelection">选区</button>
+      <button class="mode-chip" data-mode="fullpage" data-i18n="modeFullPage">整页</button>
+      <button class="mode-chip" data-mode="bookmark" data-i18n="modeBookmark">书签</button>
+    </div>
+
+    <div id="stats" class="stats"></div>
+
+    <div class="target-grid">
+      <label data-i18n="targetNotebook">笔记本</label>
+      <div class="target-row">
+        <select id="notebook"></select>
+        <button id="btn-new-notebook" class="icon-btn" title="新建笔记本">＋</button>
+      </div>
+      <label data-i18n="targetFolder">文件夹</label>
+      <div class="target-row">
+        <select id="folder"></select>
+        <button id="btn-new-folder" class="icon-btn" title="新建文件夹">＋</button>
+      </div>
+    </div>
+
+    <div class="inline-new hidden" id="inline-new">
+      <input id="inline-new-name" type="text" />
+      <button id="btn-inline-new-ok" class="mini-btn">确定</button>
+      <button id="btn-inline-new-cancel" class="mini-btn">取消</button>
+    </div>
+
+    <input id="tags" class="text-input" type="text" placeholder="标签（空格分隔）" />
+    <textarea id="note" class="note-input" rows="2" placeholder="批注（可选）"></textarea>
+
+    <button id="btn-save" class="save-btn">保存剪藏</button>
+  </main>
+
+  <section id="success" class="success hidden">
+    <div class="success-line" id="success-title"></div>
+    <div class="success-sub" id="success-sub"></div>
+    <div class="success-actions">
+      <button id="btn-open-web" class="mini-btn primary"></button>
+      <button id="btn-open-desktop" class="mini-btn"></button>
+      <button id="btn-done" class="mini-btn"></button>
+    </div>
+  </section>
+
+  <script src="popup.js" type="module"></script>
+</body>
+</html>

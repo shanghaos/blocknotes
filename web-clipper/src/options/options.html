@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>印记网页剪藏 · 设置</title>
+  <link rel="stylesheet" href="options.css" />
+</head>
+<body>
+  <main class="wrap">
+    <h1 id="page-title"></h1>
+
+    <section class="card">
+      <h2 data-i18n="sectionConnection"></h2>
+      <label class="field">
+        <span data-i18n="addressField"></span>
+        <input id="address" type="text" placeholder="http://127.0.0.1:4399" />
+      </label>
+      <p class="hint" data-i18n="addressHint"></p>
+      <div class="row">
+        <button id="btn-test" class="btn"></button>
+        <span id="test-result" class="hint"></span>
+      </div>
+      <label class="check">
+        <input id="auto-discover" type="checkbox" />
+        <span data-i18n="autoDiscover"></span>
+      </label>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="sectionPreferences"></h2>
+      <label class="field">
+        <span data-i18n="defaultMode"></span>
+        <select id="default-mode">
+          <option value="article" data-i18n="modeArticle"></option>
+          <option value="selection" data-i18n="modeSelection"></option>
+          <option value="fullpage" data-i18n="modeFullPage"></option>
+          <option value="bookmark" data-i18n="modeBookmark"></option>
+        </select>
+      </label>
+      <label class="field">
+        <span data-i18n="defaultTags"></span>
+        <input id="default-tags" type="text" />
+      </label>
+      <label class="check">
+        <input id="localize-images" type="checkbox" />
+        <span data-i18n="localizeImages"></span>
+      </label>
+      <label class="check">
+        <input id="include-source" type="checkbox" />
+        <span data-i18n="includeSourceBlock"></span>
+      </label>
+      <label class="check">
+        <input id="open-after-save" type="checkbox" />
+        <span data-i18n="openAfterSave"></span>
+      </label>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="sectionHistory"></h2>
+      <ul id="history-list" class="history"></ul>
+      <p id="history-empty" class="hint"></p>
+      <button id="btn-clear-history" class="btn danger"></button>
+    </section>
+  </main>
+  <script src="options.js" type="module"></script>
+</body>
+</html>
