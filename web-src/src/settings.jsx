@@ -1341,6 +1341,11 @@ function UpdatePanel() {
           <div className="cfg-desc">{t("清单已通过 ed25519 签名验证")}</div>
         </div>
       )}
+      {update?.sourceLabel && phase !== "failed" && (
+        <div className="cfg-item">
+          <div className="cfg-desc">{t("上次检查经")} {update.sourceLabel}</div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1446,6 +1451,36 @@ export function DesktopTab() {
             </div>
           );
         })}
+        {/* 更新源：枚举偏好（非布尔），不走 DESKTOP_TOGGLES 的开关渲染；候选集与内核
+            desktop.rs 白名单一致，旧内核不认该键 → 不渲染下拉 */}
+        {settings && settings.updateSource !== undefined && (
+          <div className="cfg-item">
+            <div className="cfg-meta">
+              <div className="cfg-label">{t("更新源")}</div>
+              <div className="cfg-desc">{t("检查与下载更新包使用的渠道；自动模式按 Gitee → GitHub → 内网依次回退")}</div>
+            </div>
+            <Select
+              value={settings.updateSource}
+              onValueChange={(value) => set({ key: "updateSource" }, value)}
+              items={{
+                auto: t("自动（依次回退）"),
+                gitee: t("仅 Gitee"),
+                github: t("仅 GitHub"),
+                lan: t("内网 Gitea"),
+              }}
+            >
+              <SelectTrigger className="cfg-select" aria-label={t("更新源")}>
+                <SelectValue placeholder={t("更新源")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto">{t("自动（依次回退）")}</SelectItem>
+                <SelectItem value="gitee">{t("仅 Gitee")}</SelectItem>
+                <SelectItem value="github">{t("仅 GitHub")}</SelectItem>
+                <SelectItem value="lan">{t("内网 Gitea")}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        )}
         <div className="cfg-item">
           <div className="cfg-meta">
             <div className="cfg-label">{t("发送测试通知")}</div>

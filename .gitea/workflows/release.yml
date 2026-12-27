@@ -1,12 +1,15 @@
 # 桌面壳发布流水线（三期 §6.6 自动更新的供给侧）：
 # tag 推送 v* → Windows runner 构建（内核 + web + NSIS 安装包）→
-# scripts/publish-release.mjs 建 Gitea release、传安装包、生成并推送更新清单到
-# master 的 desktop-release/latest.json（内核默认清单源 = 该 raw 路径）。
+# 代码镜像到 GitHub / Gitee（可选）→ scripts/publish-release.mjs 建三平台 release、
+# 传同一安装包、生成带镜像直链的更新清单并落位三处 raw 路径
+#（desktop-release/latest.json，内核源表 = 这三个 raw 路径）。
 # runner 前置（本机 host 模式已具备）：Rust MSVC 工具链、Node + pnpm、cargo-tauri CLI、
 # NSIS 缓存（%LOCALAPPDATA%\tauri）。shell 一律 powershell：脚本保持 ASCII，
 # 中文文案都在 node 侧（publish-release / make-update-manifest），避开 PS5.1 码位坑。
-# secret：BLOCKNOTES_UPDATE_SIGNING_KEY（可选，ed25519 种子 hex；不配则清单 unsigned，
-# 安装端按清单 sha256 兜底校验）。
+# secret：
+#   BLOCKNOTES_UPDATE_SIGNING_KEY（可选，ed25519 种子 hex；不配则清单 unsigned）
+#   GITHUB_PUBLIC_TOKEN / GITEE_TOKEN（可选；配了才扇出到对应平台，未配即跳过——
+#     代码镜像与 release 扇出共用同一枚令牌，不另设镜像凭据）
 name: desktop-release
 
 on:
@@ -25,6 +28,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # 镜像要推 master 与本 tag：浅克隆缺对象，取全历史
+          fetch-depth: 0
 
       - name: Build kernel
         shell: powershell
@@ -45,9 +51,23 @@ jobs:
         working-directory: desktop
         run: cargo tauri build
 
+      # 代码镜像必须在 Publish 之前：公网平台上 tag 不存在时建 release 会打到
+      # 默认分支头。用 git 直推（保留完整历史与 tag）；令牌走一次性 credential helper，
+      # 不进 argv/配置/日志。仓库路径与 publish-release.mjs 的 PUBLIC_REPOS 缺省值一致。
+      # 公网是可选增强：镜像失败（仓库未建/令牌失效/网络）不能拖垮内网发布，
+      # mirror-remotes.mjs --lenient 把失败降级为告警。
+      - name: Mirror code to GitHub / Gitee
+        shell: powershell
+        env:
+          GITHUB_PUBLIC_TOKEN: ${{ secrets.GITHUB_PUBLIC_TOKEN }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: node scripts/mirror-remotes.mjs --lenient
+
       - name: Publish release + update manifest
         shell: powershell
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BLOCKNOTES_UPDATE_SIGNING_KEY: ${{ secrets.BLOCKNOTES_UPDATE_SIGNING_KEY }}
+          GITHUB_PUBLIC_TOKEN: ${{ secrets.GITHUB_PUBLIC_TOKEN }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
         run: node scripts/publish-release.mjs

@@ -24,28 +24,43 @@ use std::sync::OnceLock;
 use crate::error::AppError;
 use crate::util::{atomic_write, now_iso, read_json};
 
-/// 白名单键与缺省值。全部布尔：壳侧消费方（轮询镜像/通知开关/自启）都是开关语义。
-pub const SETTING_DEFAULTS: &[(&str, bool)] = &[
+/// 白名单键的取值形态。布尔键是壳侧开关语义（轮询镜像/通知/自启）；枚举键是有限
+/// 候选集里选一个（缺省值在候选集内），存储按字符串。
+#[derive(Clone, Copy, Debug)]
+pub enum SettingKind {
+    Bool(bool),
+    Enum(&'static [&'static str], &'static str),
+}
+
+/// 白名单键与缺省值。未知键拒绝（见 validate_setting）。
+pub const SETTING_DEFAULTS: &[(&str, SettingKind)] = &[
     // 系统标题栏（native decorations）。false = 融入式（壳隐藏 decorations，前端出
     // 窗口按钮与拖拽面）；缺省融入式，对齐 buddy 壳的实际使用形态。
-    ("showTitleBar", false),
+    ("showTitleBar", SettingKind::Bool(false)),
     // 主窗关闭 = 隐藏到托盘（缺省开，一期 D1 行为）；false = 关窗即退出壳。
-    ("closeToTray", true),
+    ("closeToTray", SettingKind::Bool(true)),
     // 壳退出时结束本壳拉起的内核（缺省开，一期 D1 行为）；复用实例一律不受影响。
-    ("exitStopsKernel", true),
+    ("exitStopsKernel", SettingKind::Bool(true)),
     // 桌面通知（P2）：内核队列照常入队，只是壳侧不再弹系统 toast。
-    ("notificationsEnabled", true),
+    ("notificationsEnabled", SettingKind::Bool(true)),
     // 开机自启（P3）：壳轮询到该键后调 autostart 插件 enable/disable。
-    ("launchAtLogin", false),
+    ("launchAtLogin", SettingKind::Bool(false)),
     // 自动检查更新（三期 §6.6）：desktop_update 的周期 ticker 每拍先读该键，关则整拍
     // 跳过（下载与安装不受影响，走「关于」页手动触发）。
-    ("autoUpdateCheck", true),
+    ("autoUpdateCheck", SettingKind::Bool(true)),
+    // 更新源（多平台发布）：auto = 按内置顺序逐个回退（Gitee → GitHub → 内网），
+    // 其余为锁定单一源。候选集与顺序的权威定义在 desktop_update::SOURCES。
+    ("updateSource", SettingKind::Enum(crate::desktop_update::SOURCE_IDS, "auto")),
 ];
 
 pub fn validate_setting(key: &str, value: &Value) -> Result<(), AppError> {
     match SETTING_DEFAULTS.iter().find(|(k, _)| *k == key) {
-        Some(_) if value.is_boolean() => Ok(()),
-        Some((k, _)) => Err(AppError::invalid(format!("桌面设置 {k} 必须是布尔值"))),
+        Some((_, SettingKind::Bool(_))) if value.is_boolean() => Ok(()),
+        Some((k, SettingKind::Bool(_))) => Err(AppError::invalid(format!("桌面设置 {k} 必须是布尔值"))),
+        Some((k, SettingKind::Enum(candidates, _))) => match value.as_str() {
+            Some(text) if candidates.contains(&text) => Ok(()),
+            _ => Err(AppError::invalid(format!("桌面设置 {k} 必须是以下之一：{}", candidates.join(" / ")))),
+        },
         None => Err(AppError::invalid(format!("未知桌面设置：{key}"))),
     }
 }
@@ -100,11 +115,19 @@ impl Desktop {
     }
 
     /// 全量偏好（存储值优先，缺省补齐）——GET 端点与壳轮询的形状。
+    /// 存储值类型与键形态不符（如手工改坏的文件）时如实回落缺省。
     pub fn get_settings(&self) -> Value {
         let mut out = Map::new();
-        for (key, default) in SETTING_DEFAULTS {
-            let value = self.settings.get(*key).and_then(Value::as_bool).unwrap_or(*default);
-            out.insert((*key).to_string(), json!(value));
+        for (key, kind) in SETTING_DEFAULTS {
+            let stored = self.settings.get(*key);
+            let value = match kind {
+                SettingKind::Bool(default) => json!(stored.and_then(Value::as_bool).unwrap_or(*default)),
+                SettingKind::Enum(candidates, default) => json!(stored
+                    .and_then(Value::as_str)
+                    .filter(|text| candidates.contains(text))
+                    .unwrap_or(default)),
+            };
+            out.insert((*key).to_string(), value);
         }
         Value::Object(out)
     }
@@ -173,6 +196,25 @@ mod tests {
         assert!(validate_setting("showTitleBar", &json!("1")).is_err());
         assert!(validate_setting("closeToTray", &json!(false)).is_ok());
         assert!(validate_setting("nonsense", &json!(true)).is_err());
+    }
+
+    #[test]
+    fn settings_enum_key_accepts_candidates_only() {
+        for candidate in crate::desktop_update::SOURCE_IDS {
+            assert!(validate_setting("updateSource", &json!(candidate)).is_ok(), "{candidate} 应在候选集内");
+        }
+        assert!(validate_setting("updateSource", &json!("nope")).is_err());
+        assert!(validate_setting("updateSource", &json!(true)).is_err()); // 布尔键的规则不套用到枚举键
+        assert!(validate_setting("autoUpdateCheck", &json!("auto")).is_err()); // 反之亦然
+        let dir = temp_dir("enum");
+        let mut desktop = Desktop::new(&dir);
+        assert_eq!(desktop.get_settings()["updateSource"], json!("auto")); // 缺省补齐
+        let merged = desktop.set_settings(&json!({ "updateSource": "github" })).unwrap();
+        assert_eq!(merged["updateSource"], json!("github"));
+        assert_eq!(Desktop::new(&dir).get_settings()["updateSource"], json!("github")); // 落盘可恢复
+        // 存储值被改坏（不在候选集）→ 如实回落缺省，不 panic 不外泄坏值
+        std::fs::write(&dir.join("desktop-settings.json"), r#"{"updateSource":"evil"}"#).unwrap();
+        assert_eq!(Desktop::new(&dir).get_settings()["updateSource"], json!("auto"));
     }
 
     #[test]

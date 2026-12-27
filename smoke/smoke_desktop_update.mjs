@@ -1,6 +1,6 @@
 // 桌面壳自动更新冒烟（三期 §6.6，docs/2026-12-13-blocknotes-desktop-shell.zh-CN.md）：
 // 纯 REST，不进浏览器。内核起 serve + 本地 node http 服务器伺服夹具清单与假安装包
-//（BLOCKNOTES_UPDATE_MANIFEST_URL 指向回环，BUDDY_BLOCKNOTES_BAZAAR_SIGNING_PUBKEY
+//（BLOCKNOTES_UPDATE_MANIFEST_URL 指向回环，BLOCKNOTES_UPDATE_SIGNING_PUBKEY
 // 换成夹具测试公钥）。覆盖：
 // - /api/desktop/update：idle 形状（currentVersion 对齐 /api/health）、写头门禁（403）
 // - check：签名验证（verified）→ available；篡改签名 → failed；无 .sig → unsigned 放行
@@ -8,6 +8,8 @@
 //   ready + 落盘 + 通知队列 update.ready + install 标志
 // - 重启恢复：同数据目录重启内核 → ready 直回（installRequested 仅内存态即清）
 // - minVersion 门禁 required 标志；清单版本==当前 → uptodate（无下载物）
+// - 多源（第三实例）：auto 按 Gitee → GitHub → 内网回退、锁定单源不回退、偏好白名单、
+//   全源失败汇总、验签不符不回退、镜像下载（urls）回退、哈希不符不回退
 // 用法：node smoke/smoke_desktop_update.mjs（内核二进制走 BLOCKNOTES_RUST_BIN，缺省 bin/）
 
 import { spawn } from "node:child_process";
@@ -301,6 +303,121 @@ try {
   check("第二实例无异常", false, String(error));
 } finally {
   fs.rmSync(dataDir, { recursive: true, force: true });
+}
+
+// —— 第三实例：多源回退与镜像下载 ——
+// 不设 BLOCKNOTES_UPDATE_MANIFEST_URL（那会成为唯一源，盖过一切选择），改用逐源改写钩子
+// 把三个内置源全部指到回环夹具——离线走到真实的「主源挂 → 换备源」代码路径。内网源
+// 也必须改写：开发机上 192.168.3.66 真实可达且 master 上有真清单（用测试公钥验签必不符），
+// 不改写的话测试结果取决于机器所在的网络。
+let multiData = null;
+try {
+  const gitee = await startFixtureServer();   // 扮 Gitee（主源）
+  const github = await startFixtureServer();  // 扮 GitHub（备源）
+  const lan = await startFixtureServer();     // 扮内网 Gitea（兜底；保持空 = 404）
+  multiData = fs.mkdtempSync(path.join(os.tmpdir(), "bn-desktop-update-smoke3-"));
+  const port3 = await freePort();
+  const startMulti = () => spawn(RUST_BIN, ["serve", "--port", String(port3), "--data", multiData], {
+    stdio: ["ignore", "ignore", "inherit"],
+    env: {
+      ...process.env,
+      BLOCKNOTES_UPDATE_MANIFEST_URL: "", // 清掉外部可能设的覆盖，否则测不到多源
+      BLOCKNOTES_UPDATE_SIGNING_PUBKEY: KEYS.pubkeyHex,
+      BLOCKNOTES_UPDATE_SOURCE_GITEE_URL: `http://127.0.0.1:${gitee.port}/latest.json`,
+      BLOCKNOTES_UPDATE_SOURCE_GITHUB_URL: `http://127.0.0.1:${github.port}/latest.json`,
+      BLOCKNOTES_UPDATE_SOURCE_LAN_URL: `http://127.0.0.1:${lan.port}/latest.json`,
+    },
+  });
+  let kernel3 = startMulti();
+  try {
+    check("多源内核就绪", await waitKernel(port3));
+
+    // 默认偏好 auto：Gitee 挂（404）→ 回退 GitHub（活）
+    gitee.state.manifest = null; gitee.state.sig = null;
+    github.state.manifest = manifestBytes("99.1.0", { srvPort: github.port });
+    github.state.sig = signBytes(KEYS.privateKey, github.state.manifest);
+    let { data } = await api(port3, "POST", "/api/desktop/update/check", {}, DESKTOP_HEADER);
+    check("auto 回退：Gitee 挂 → GitHub 活 → available", data?.update?.phase === "available", JSON.stringify(data?.update));
+    check("auto 回退：source=github（实际取到清单的源）", data?.update?.source === "github" && data?.update?.sourceLabel === "GitHub", JSON.stringify(data?.update));
+    check("auto 回退：manifestUrl 是 GitHub 的地址", String(data?.update?.manifestUrl || "").includes(`:${github.port}/`), data?.update?.manifestUrl);
+    check("auto 回退：签名仍 verified", data?.update?.signed === "verified");
+
+    // 锁定单源：偏好 gitee 时只试 Gitee，不回退（GitHub 活着也不该被用到）
+    let put = await api(port3, "PUT", "/api/desktop/settings", { updateSource: "gitee" }, DESKTOP_HEADER);
+    check("偏好：updateSource=gitee 保存成功", put.status === 200 && put.data?.settings?.updateSource === "gitee", JSON.stringify(put.data));
+    ({ data } = await api(port3, "POST", "/api/desktop/update/check", {}, DESKTOP_HEADER));
+    check("锁定 gitee：Gitee 挂 → failed（不回退到活着的 GitHub）", data?.update?.phase === "failed", JSON.stringify(data?.update));
+    check("锁定 gitee：error 只提 Gitee、不提 GitHub", String(data?.update?.error || "").includes("Gitee") && !String(data?.update?.error || "").includes("GitHub"), data?.update?.error);
+
+    // 偏好值不在候选集 → 400（白名单校验）
+    put = await api(port3, "PUT", "/api/desktop/settings", { updateSource: "nope" }, DESKTOP_HEADER);
+    check("偏好：非法值被拒 400", put.status === 400, String(put.status));
+    put = await api(port3, "PUT", "/api/desktop/settings", { updateSource: true }, DESKTOP_HEADER);
+    check("偏好：布尔值被拒 400（枚举键不套用布尔规则）", put.status === 400, String(put.status));
+
+    // 全部源失败 → failed，error 汇总各源
+    github.state.manifest = null; github.state.sig = null;
+    put = await api(port3, "PUT", "/api/desktop/settings", { updateSource: "auto" }, DESKTOP_HEADER);
+    check("偏好：切回 auto", put.data?.settings?.updateSource === "auto");
+    ({ data } = await api(port3, "POST", "/api/desktop/update/check", {}, DESKTOP_HEADER));
+    check("全源失败：phase=failed", data?.update?.phase === "failed", JSON.stringify(data?.update));
+    const allError = String(data?.update?.error || "");
+    check("全源失败：error 汇总各源原因", allError.includes("所有更新源均失败") && allError.includes("Gitee") && allError.includes("GitHub") && allError.includes("内网"), allError);
+
+    // 验签不符不回退：Gitee 给一份「签名对不上」的清单（签名是给另一份内容签的），
+    // GitHub 活着且清单合法也不该被用来「洗白」——签名不符 = 内容被篡改，立即拒收
+    gitee.state.manifest = manifestBytes("99.2.0", { srvPort: gitee.port });
+    gitee.state.sig = signBytes(KEYS.privateKey, manifestBytes("99.1.0", { srvPort: gitee.port })); // 内容不同 → 验不过
+    github.state.manifest = manifestBytes("99.3.0", { srvPort: github.port });
+    github.state.sig = signBytes(KEYS.privateKey, github.state.manifest);
+    put = await api(port3, "PUT", "/api/desktop/settings", { updateSource: "auto" }, DESKTOP_HEADER);
+    check("偏好：切回 auto（才有回退可谈）", put.data?.settings?.updateSource === "auto");
+    ({ data } = await api(port3, "POST", "/api/desktop/update/check", {}, DESKTOP_HEADER));
+    check("验签不符：立即拒收、不回退到 GitHub", data?.update?.phase === "failed" && String(data?.update?.error || "").includes("签名"), JSON.stringify(data?.update));
+    check("验签不符：latestVersion 未被 GitHub 的清单改写", data?.update?.latestVersion !== "99.3.0", data?.update?.latestVersion);
+
+    // 镜像下载：主 url 指向死端口，镜像指到活夹具 → 回退成功
+    gitee.state.manifest = manifestBytes("99.4.0", {
+      srvPort: gitee.port,
+      url: "http://127.0.0.1:9/installer-good", // 死端口：连接被拒
+    });
+    // 追加 urls 镜像（manifestBytes 不支持 urls，手工改写）
+    const withMirrors = JSON.parse(gitee.state.manifest.toString("utf8"));
+    withMirrors.urls = [`http://127.0.0.1:${github.port}/installer-good`];
+    gitee.state.manifest = Buffer.from(`${JSON.stringify(withMirrors, null, 2)}\n`, "utf8");
+    gitee.state.sig = signBytes(KEYS.privateKey, gitee.state.manifest);
+    ({ data } = await api(port3, "POST", "/api/desktop/update/check", {}, DESKTOP_HEADER));
+    check("镜像下载：check → available", data?.update?.phase === "available", JSON.stringify(data?.update));
+    await api(port3, "POST", "/api/desktop/update/download", {}, DESKTOP_HEADER);
+    check("镜像下载：主地址死 → 镜像活 → ready", await waitPhase(port3, "ready"));
+    const mirrorStatus = (await api(port3, "GET", "/api/desktop/update", undefined, DESKTOP_HEADER)).data?.update;
+    check("镜像下载：落盘字节与夹具安装包一致", mirrorStatus?.installerPath && fs.readFileSync(mirrorStatus.installerPath).equals(GOOD_INSTALLER));
+
+    // 哈希不符不回退：清单 sha256 是好包的，主地址却给坏包（=该源内容被篡改），
+    // 镜像上有真正的好包 → 仍必须失败，不能靠换源把篡改洗白
+    const good = JSON.parse(manifestBytes("99.5.0", { srvPort: gitee.port }).toString("utf8"));
+    good.url = `http://127.0.0.1:${gitee.port}/installer-bad`;          // 主地址：字节数不同的坏包
+    good.urls = [`http://127.0.0.1:${gitee.port}/installer-good`];      // 镜像：与 sha256 相符的好包
+    gitee.state.manifest = Buffer.from(`${JSON.stringify(good, null, 2)}\n`, "utf8");
+    gitee.state.sig = signBytes(KEYS.privateKey, gitee.state.manifest);
+    put = await api(port3, "PUT", "/api/desktop/settings", { updateSource: "gitee" }, DESKTOP_HEADER);
+    check("偏好：锁回 gitee（单源，排除清单回退干扰）", put.data?.settings?.updateSource === "gitee");
+    ({ data } = await api(port3, "POST", "/api/desktop/update/check", {}, DESKTOP_HEADER));
+    check("哈希不符前置：check → available", data?.update?.phase === "available", JSON.stringify(data?.update));
+    await api(port3, "POST", "/api/desktop/update/download", {}, DESKTOP_HEADER);
+    check("哈希不符：download → failed（未回退到镜像上的好包）", await waitPhase(port3, "failed"));
+    const tamperStatus = (await api(port3, "GET", "/api/desktop/update", undefined, DESKTOP_HEADER)).data?.update;
+    check("哈希不符：error 提及 SHA-256", String(tamperStatus?.error || "").includes("SHA-256"), tamperStatus?.error);
+  } finally {
+    kernel3.kill();
+    gitee.server.close();
+    github.server.close();
+    lan.server.close();
+  }
+} catch (error) {
+  check("多源实例无异常", false, String(error));
+} finally {
+  if (multiData) fs.rmSync(multiData, { recursive: true, force: true });
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

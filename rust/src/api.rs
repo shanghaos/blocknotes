@@ -990,10 +990,15 @@ async fn handle_desktop_api(
     }
     if desktop_path == "update/check" && method == Method::POST {
         if !authorized { return Some(error_response(forbidden())); }
-        return Some(match crate::desktop_update::get() {
-            Some(manager) => json_response(StatusCode::OK, json!({ "update": manager.check().await })),
-            None => error_response(AppError::new("UPDATE_UNAVAILABLE", "更新服务未初始化（当前进程不伺服桌面壳）")),
-        });
+        let Some(manager) = crate::desktop_update::get() else {
+            return Some(error_response(AppError::new("UPDATE_UNAVAILABLE", "更新服务未初始化（当前进程不伺服桌面壳）")));
+        };
+        // 偏好在短锁内取成 owned 字符串，网络等待（可能逐源回退）不持锁
+        let preference = {
+            let state_guard = state.lock().await;
+            state_guard.desktop.get_settings()["updateSource"].as_str().map(str::to_string)
+        };
+        return Some(json_response(StatusCode::OK, json!({ "update": manager.check(preference.as_deref()).await })));
     }
     if desktop_path == "update/download" && method == Method::POST {
         if !authorized { return Some(error_response(forbidden())); }

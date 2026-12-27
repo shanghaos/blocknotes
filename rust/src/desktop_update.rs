@@ -27,10 +27,86 @@ use crate::bazaar::{self, Fetch, Progress};
 use crate::error::AppError;
 use crate::util::{atomic_write, now_iso, read_json};
 
-/// 默认清单地址：本仓库在 LAN Gitea 的 raw 路径（desktop-release/latest.json）。
-/// 渠道无关——env 覆盖后任何可直取的 http(s) 清单都能用。
-pub const DEFAULT_UPDATE_MANIFEST_URL: &str = "http://192.168.3.66:3000/kelvins/blocknotes/raw/branch/master/desktop-release/latest.json";
+/// 内网清单地址：本仓库在 LAN Gitea 的 raw 路径（desktop-release/latest.json）。
+/// 多平台发布后它只是三个源之一（见 SOURCES），不再是被写死的唯一来源。
+pub const LAN_UPDATE_MANIFEST_URL: &str = "http://192.168.3.66:3000/kelvins/blocknotes/raw/branch/master/desktop-release/latest.json";
 const ENV_UPDATE_MANIFEST_URL: &str = "BLOCKNOTES_UPDATE_MANIFEST_URL";
+/// 更新源：id 进偏好 updateSource 的候选集，label 供界面展示，manifest_url 是清单 raw 路径
+///（签名固定拼 `{manifest_url}.sig`，三个平台对缺失文件都回标准 404 → unsigned 放行）。
+/// 表序即 auto 的回退顺序：Gitee 国内直连最快排首，GitHub 国内不稳只作兜底，内网垫底
+///（非内网用户连接被拒即秒切，不会被拖住）。
+pub struct UpdateSource {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub manifest_url: &'static str,
+}
+
+pub const SOURCES: &[UpdateSource] = &[
+    UpdateSource { id: "gitee", label: "Gitee", manifest_url: "https://gitee.com/kelvins-shen/blocknotes/raw/master/desktop-release/latest.json" },
+    UpdateSource { id: "github", label: "GitHub", manifest_url: "https://raw.githubusercontent.com/kelvins-shen/blocknotes/master/desktop-release/latest.json" },
+    UpdateSource { id: "lan", label: "内网 Gitea", manifest_url: LAN_UPDATE_MANIFEST_URL },
+];
+pub const SOURCE_AUTO: &str = "auto";
+/// 偏好 updateSource 的候选集（含 auto）。desktop.rs 的偏好白名单从这里取，单一出处。
+pub const SOURCE_IDS: &[&str] = &["auto", "gitee", "github", "lan"];
+/// env `BLOCKNOTES_UPDATE_MANIFEST_URL` 设了即成为唯一源（冒烟/开发钩子），盖过一切偏好。
+const ENV_SOURCE_LABEL: &str = "自定义";
+
+/// 解析本次检查要尝试的源（纯函数）：env 覆盖 > 偏好。auto 按表序全试；锁定单源只试
+/// 那一个；偏好值不在候选集（不该发生，desktop.rs 已校验）→ 按 auto 处理。
+pub fn resolve_sources(preference: Option<&str>, env_url: Option<&str>) -> Vec<(String, String, String)> {
+    if let Some(url) = env_url.map(str::trim).filter(|value| !value.is_empty()) {
+        return vec![(ENV_SOURCE_LABEL.to_string(), ENV_SOURCE_LABEL.to_string(), url.to_string())];
+    }
+    let wanted = preference.unwrap_or(SOURCE_AUTO);
+    let picked: Vec<&UpdateSource> = if wanted == SOURCE_AUTO {
+        SOURCES.iter().collect()
+    } else {
+        SOURCES.iter().filter(|source| source.id == wanted).collect()
+    };
+    if picked.is_empty() {
+        return resolve_sources(Some(SOURCE_AUTO), None);
+    }
+    picked.into_iter()
+        .map(|source| (source.id.to_string(), source.label.to_string(), source_url_override(source.id).unwrap_or_else(|| source.manifest_url.to_string())))
+        .collect()
+}
+
+fn env_manifest_url() -> Option<String> {
+    std::env::var(ENV_UPDATE_MANIFEST_URL).ok().filter(|value| !value.trim().is_empty())
+}
+
+/// 测试钩子：`BLOCKNOTES_UPDATE_SOURCE_<ID>_URL`（ID 大写，如 _GITEE_URL）改写单个内置
+/// 源的清单地址——冒烟用它把 Gitee/GitHub 指到回环夹具，离线验证「主源挂 → 备源活」
+/// 的真实回退路径（生产环境不设，源表即编译期常量）。
+fn source_url_override(id: &str) -> Option<String> {
+    let key = format!("BLOCKNOTES_UPDATE_SOURCE_{}_URL", id.to_ascii_uppercase());
+    std::env::var(key).ok().filter(|value| !value.trim().is_empty())
+}
+
+/// 可回退的失败 = 纯网络类（连不上/超时/非 2xx/读流中断）。哈希不符、签名不符、
+/// 清单格式错都不算：那是内容有问题，换源不该把它洗白。
+fn is_network_failure(error: &AppError) -> bool {
+    matches!(error.code.as_str(), "UPDATE_NETWORK" | "BAZAAR_NETWORK")
+}
+
+/// 安装包下载的可回退判定：比清单阶段宽——镜像各自独立托管，某个镜像限流
+///（BAZAAR_RATE_LIMIT）、资产尚未同步（404）、5xx（BAZAAR_FETCH）、读流中断都是
+/// 「这个源此刻不行」。哈希不符（BAZAAR_HASH）仍不回退：内容被篡改要立即暴露。
+fn is_download_fallback(error: &AppError) -> bool {
+    matches!(error.code.as_str(), "BAZAAR_NETWORK" | "BAZAAR_RATE_LIMIT" | "BAZAAR_FETCH" | "NOT_FOUND")
+}
+
+/// 错误文案里的下载地址脱敏：只留主机与路径，query（可能带临时签名/令牌）不外泄。
+fn redact_url(url: &str) -> String {
+    url::Url::parse(url)
+        .map(|parsed| {
+            let mut shown = format!("{}{}", parsed.host_str().unwrap_or(""), parsed.path());
+            if shown.len() > 96 { shown.truncate(93); shown.push('…'); }
+            shown
+        })
+        .unwrap_or_else(|_| "<无效地址>".to_string())
+}
 /// 更新清单验签公钥（32 字节 hex），与集市目录签名（bazaar::SIGNING_PUBKEY）分开成对：
 /// 私钥只进 Gitea 仓库 secret `BLOCKNOTES_UPDATE_SIGNING_KEY` 与发布者本地
 /// desktop-release/signing-key.hex（不入库）。env `BLOCKNOTES_UPDATE_SIGNING_PUBKEY`
@@ -41,14 +117,6 @@ const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 /// 自动检查节奏：启动后 30s 首查，之后每 6h。
 const FIRST_CHECK_SECS: u64 = 30;
 const CHECK_INTERVAL_SECS: u64 = 6 * 3600;
-
-fn manifest_url() -> String {
-    std::env::var(ENV_UPDATE_MANIFEST_URL)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_UPDATE_MANIFEST_URL.to_string())
-}
 
 /// 验签公钥：env 覆盖（测试钩子）优先，否则编译期内嵌公钥。
 fn update_signing_pubkey() -> Result<[u8; 32], AppError> {
@@ -65,19 +133,40 @@ fn update_signing_pubkey() -> Result<[u8; 32], AppError> {
 // ---------- 清单 ----------
 
 /// 校验过的更新清单。version 除展示外还进安装包文件名，字符集收紧到点分数字。
+/// `urls` 是安装包的镜像直链（清单可选字段），与 `url` 一起构成下载候选。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub version: String,
     pub url: String,
+    /// 安装包镜像直链（清单 urls 字段原样保序，非法项已丢弃）。去重见 download_candidates。
+    /// 旧清单没有该字段 → 空。
+    pub urls: Vec<String>,
     pub sha256: String,
     pub size: Option<u64>,
     pub notes: Option<Value>,
     pub min_version: Option<String>,
 }
 
+impl Manifest {
+    /// 下载候选（去重，保序）：主 url 在首，镜像按清单声明顺序其后。
+    pub fn download_candidates(&self) -> Vec<String> {
+        let mut out = vec![self.url.clone()];
+        for url in &self.urls {
+            if !out.contains(url) { out.push(url.clone()); }
+        }
+        out
+    }
+}
+
 fn is_sha256(value: &str) -> bool { value.len() == 64 && value.chars().all(|ch| ch.is_ascii_hexdigit()) }
 
-/// 解析并校验清单：必填 version/url/sha256，可选 size/notes/minVersion。
+fn is_http_url(value: &str) -> bool {
+    url::Url::parse(value).map(|parsed| matches!(parsed.scheme(), "http" | "https")).unwrap_or(false)
+}
+
+/// 解析并校验清单：必填 version/url/sha256，可选 urls/size/notes/minVersion。
+/// `urls` 里的非法项（非字符串/非 http(s) 绝对地址）静默丢弃——镜像只是加分项，
+/// 不该因为一个坏条目让整份有效清单被拒。
 pub fn parse_manifest(raw: &Value) -> Result<Manifest, AppError> {
     let invalid = |what: &str| AppError::new("UPDATE_MANIFEST", what.to_string());
     let version = raw.get("version").and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty())
@@ -87,15 +176,23 @@ pub fn parse_manifest(raw: &Value) -> Result<Manifest, AppError> {
     }
     let url = raw.get("url").and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty())
         .ok_or_else(|| invalid("清单缺 url"))?;
-    if url::Url::parse(url).is_err() || !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err(invalid("清单 url 必须是 http(s) 绝对地址"));
-    }
+    if !is_http_url(url) { return Err(invalid("清单 url 必须是 http(s) 绝对地址")); }
+    let urls: Vec<String> = raw.get("urls")
+        .and_then(Value::as_array)
+        .map(|items| items.iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|value| is_http_url(value))
+            .map(str::to_string)
+            .collect())
+        .unwrap_or_default();
     let sha256 = raw.get("sha256").and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty())
         .ok_or_else(|| invalid("清单缺 sha256"))?;
     if !is_sha256(sha256) { return Err(invalid("清单 sha256 必须是 64 位 hex")); }
     Ok(Manifest {
         version: version.to_string(),
         url: url.to_string(),
+        urls,
         sha256: sha256.to_string(),
         size: raw.get("size").and_then(Value::as_u64),
         notes: raw.get("notes").filter(|value| value.is_object()).cloned(),
@@ -139,6 +236,10 @@ struct UpdateState {
     downloaded_version: Option<String>,
     install_requested: bool,
     last_check: Option<String>,
+    /// 上次尝试/成功取清单用的地址（env 覆盖或所选源；供界面与冒烟观察）。
+    manifest_url: Option<String>,
+    /// 本次清单实际取自哪个源：(id, label)。env 覆盖时 id=label=「自定义」。
+    source: Option<(String, String)>,
     /// 通知去重：同一版本只入队一次（周期检查每 6h 重复发现不重复打扰）。
     notified_version: Option<String>,
 }
@@ -157,6 +258,8 @@ impl Default for UpdateState {
             downloaded_version: None,
             install_requested: false,
             last_check: None,
+            manifest_url: None,
+            source: None,
             notified_version: None,
         }
     }
@@ -166,7 +269,6 @@ impl Default for UpdateState {
 pub struct Manager {
     data_dir: PathBuf,
     current_version: String,
-    manifest_url: String,
     persist_path: PathBuf,
     state: Mutex<UpdateState>,
     /// 下载进行中的进度源（fetch_package 写原子量，status() 只读）。
@@ -191,7 +293,6 @@ impl Manager {
         let manager = Manager {
             data_dir: data_dir.to_path_buf(),
             current_version: current_version.to_string(),
-            manifest_url: manifest_url(),
             persist_path: data_dir.join(PERSIST_FILE),
             state: Mutex::new(UpdateState::default()),
             active_progress: Mutex::new(None),
@@ -255,7 +356,10 @@ impl Manager {
             "installerPath": state.installer_path.as_ref().map(|path| path.to_string_lossy().to_string()),
             "installRequested": state.install_requested,
             "lastCheck": state.last_check,
-            "manifestUrl": self.manifest_url,
+            "source": state.source.as_ref().map(|(id, _)| id),
+            "sourceLabel": state.source.as_ref().map(|(_, label)| label),
+            // env 覆盖时源是确定的，idle 态也如实报出（否则等首次检查后才有值）
+            "manifestUrl": state.manifest_url.as_deref().or(env_manifest_url().as_deref()),
         })
     }
 
@@ -271,11 +375,12 @@ impl Manager {
         true
     }
 
-    /// 检查一轮：拉清单 → 验签 → 版本判定。网络失败不改写「已就绪」状态（安装包
-    /// 仍然有效），只在其余状态下落 failed；全程返回当前 status（错误进 error 字段，
-    /// 前端按 phase 渲染，不靠 HTTP 状态码）。注意 std Mutex 非重入：status() 也拿
-    /// 这把锁，任何持守卫调 status() 的写法都是自死锁（守卫必须先出作用域）。
-    pub async fn check(&self) -> Value {
+    /// 检查一轮：按偏好解析源序 → 逐源「拉清单 → 验签」（首个成功即止）→ 版本判定。
+    /// 全部源失败才算失败。网络失败不改写「已就绪」状态（安装包仍然有效），只在其余
+    /// 状态下落 failed；全程返回当前 status（错误进 error 字段，前端按 phase 渲染，不靠
+    /// HTTP 状态码）。注意 std Mutex 非重入：status() 也拿这把锁，任何持守卫调 status()
+    /// 的写法都是自死锁（守卫必须先出作用域）。
+    pub async fn check(&self, preference: Option<&str>) -> Value {
         let downloading = {
             let mut state = self.state.lock().unwrap();
             if state.phase == "downloading" {
@@ -290,11 +395,11 @@ impl Manager {
             // 下载进行中不抢状态：下载完成后的 ready 就是最新事实
             return self.status();
         }
-        let outcome = self.fetch_manifest().await;
+        let outcome = self.fetch_manifest(&resolve_sources(preference, env_manifest_url().as_deref())).await;
         {
             let mut state = self.state.lock().unwrap();
             match outcome {
-                Ok((manifest, signed)) => {
+                Ok((manifest, signed, source, url)) => {
                     let (phase, required) = evaluate(&self.current_version, &manifest, state.downloaded_version.as_deref());
                     state.phase = phase;
                     state.required = required;
@@ -303,6 +408,8 @@ impl Manager {
                     state.latest_version = Some(manifest.version);
                     state.notes = manifest.notes;
                     state.last_check = Some(now_iso());
+                    state.source = Some(source);
+                    state.manifest_url = Some(url);
                     self.persist(&state);
                 }
                 Err(error) => {
@@ -316,21 +423,40 @@ impl Manager {
         self.status()
     }
 
-    /// 拉清单 + 可选验签。签名状态：缺失 unsigned（放行）、verified、验而不过直接拒收。
-    async fn fetch_manifest(&self) -> Result<(Manifest, &'static str), AppError> {
+    /// 按序逐源取清单，首个成功即止。回退边界：只有**网络类**失败才换下一个源
+    ///（连不上/超时/非 2xx）；验签不符与清单格式错误立即返回、不换源——签名不符意味着
+    /// 这份清单被篡改，换个源找一份「验得过」的等于绕过安全检查。
+    async fn fetch_manifest(&self, sources: &[(String, String, String)]) -> Result<(Manifest, &'static str, (String, String), String), AppError> {
         let client = bazaar::http_client()?;
-        let response = client.get(&self.manifest_url).timeout(Duration::from_secs(60)).send().await
+        let mut failures: Vec<String> = Vec::new();
+        for (id, label, url) in sources {
+            match self.fetch_manifest_from(&client, url).await {
+                Ok((manifest, signed)) => return Ok((manifest, signed, (id.clone(), label.clone()), url.clone())),
+                Err(error) if is_network_failure(&error) => failures.push(format!("{label}：{}", error.message)),
+                Err(error) => return Err(error),
+            }
+        }
+        let head = if sources.len() > 1 { "所有更新源均失败" } else { "获取更新清单失败" };
+        Err(AppError::new("UPDATE_NETWORK", format!("{}（{}）", head, failures.join("；"))))
+    }
+
+    /// 单源：拉清单 + 可选验签。签名状态：缺失 unsigned（放行）、verified、验而不过拒收。
+    /// 超时收紧（清单 15s / 签名 10s）：多源回退时「前一源连上但慢」不能拖垮后一源。
+    async fn fetch_manifest_from(&self, client: &reqwest::Client, manifest_url: &str) -> Result<(Manifest, &'static str), AppError> {
+        let response = client.get(manifest_url).timeout(Duration::from_secs(15)).send().await
             .map_err(|error| AppError::new("UPDATE_NETWORK", format!("获取更新清单失败：{}", bazaar::short_error(error))))?;
         let status = response.status();
         if !status.is_success() { return Err(AppError::new("UPDATE_NETWORK", format!("获取更新清单失败：HTTP {status}"))); }
-        let body = bazaar::read_capped(response, MAX_MANIFEST_BYTES, "获取更新清单").await?;
-        let signed = self.verify_signature(&client, &body).await?;
+        // 读 body 的中断沿用 bazaar 的错误码（BAZAAR_NETWORK）；统一归到网络类，回退判定才认得
+        let body = bazaar::read_capped(response, MAX_MANIFEST_BYTES, "获取更新清单").await
+            .map_err(|error| if error.code == "BAZAAR_NETWORK" { AppError::new("UPDATE_NETWORK", error.message) } else { error })?;
+        let signed = self.verify_signature(client, manifest_url, &body).await?;
         let raw: Value = serde_json::from_slice(&body).map_err(|error| AppError::new("UPDATE_MANIFEST", format!("更新清单不是合法 JSON：{error}")))?;
         Ok((parse_manifest(&raw)?, signed))
     }
 
-    async fn verify_signature(&self, client: &reqwest::Client, body: &[u8]) -> Result<&'static str, AppError> {
-        let response = client.get(format!("{}.sig", self.manifest_url)).timeout(Duration::from_secs(30)).send().await
+    async fn verify_signature(&self, client: &reqwest::Client, manifest_url: &str, body: &[u8]) -> Result<&'static str, AppError> {
+        let response = client.get(format!("{manifest_url}.sig")).timeout(Duration::from_secs(10)).send().await
             .map_err(|error| AppError::new("UPDATE_NETWORK", format!("获取更新清单签名失败：{}", bazaar::short_error(error))))?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok("unsigned");
@@ -367,21 +493,40 @@ impl Manager {
         Ok((manifest, dest))
     }
 
-    /// 下载任务的执行体：fetch_package 一步完成流式下载 + SHA-256 校验（不符自动
-    /// 删残留并报错）；成功 → ready + 落盘 + 入队通知（壳 4s 轮询弹 toast）。
+    /// 下载任务的执行体：按下载候选（主 url + 镜像）逐个 fetch_package，每个候选一步
+    /// 完成流式下载 + SHA-256 校验（不符自动删残留并报错）。只有网络类失败才换下一个
+    /// 候选——哈希不符说明该源内容被篡改，立即失败而不是换源掩盖。成功 → ready +
+    /// 落盘 + 入队通知（壳 4s 轮询弹 toast）。
     pub async fn run_download(&self, state: Arc<tokio::sync::Mutex<AppState>>, pending: (Manifest, PathBuf)) {
         let (manifest, dest) = pending;
         let progress = Arc::new(Progress::default());
         *self.active_progress.lock().unwrap() = Some(progress.clone());
-        let outcome = bazaar::fetch_package(
-            &bazaar::http_client().expect("HTTP 客户端初始化失败"),
-            &Fetch::Http(manifest.url.clone()),
-            &dest,
-            Some(&manifest.sha256),
-            manifest.size,
-            Arc::new(AtomicBool::new(false)),
-            progress,
-        ).await;
+        let mut outcome = Err(AppError::invalid("清单没有可用的下载地址"));
+        let mut failures: Vec<String> = Vec::new();
+        for url in manifest.download_candidates() {
+            outcome = bazaar::fetch_package(
+                &bazaar::http_client().expect("HTTP 客户端初始化失败"),
+                &Fetch::Http(url.clone()),
+                &dest,
+                Some(&manifest.sha256),
+                manifest.size,
+                Arc::new(AtomicBool::new(false)),
+                progress.clone(),
+            ).await;
+            match &outcome {
+                Ok(_) => break,
+                Err(error) if is_download_fallback(&error) => {
+                    failures.push(format!("{}：{}", redact_url(&url), error.message));
+                    progress.set(0, 0); // 换源重来，进度归零（Progress::set 不清非零 total，仅重置已收字节）
+                }
+                Err(_) => break,
+            }
+        }
+        if !failures.is_empty() {
+            if let Err(error) = &mut outcome {
+                error.message = format!("{}（已尝试的源：{}）", error.message, failures.join("；"));
+            }
+        }
         *self.active_progress.lock().unwrap() = None;
         match outcome {
             Ok(_) => {
@@ -428,6 +573,11 @@ impl Manager {
         state.desktop.get_settings().get("autoUpdateCheck").and_then(Value::as_bool).unwrap_or(true)
     }
 
+    /// 偏好的更新源（auto / gitee / github / lan）。desktop.rs 已校验候选集，这里只透传。
+    pub fn update_source(state: &AppState) -> Option<String> {
+        state.desktop.get_settings().get("updateSource").and_then(Value::as_str).map(str::to_string)
+    }
+
     #[cfg(test)]
     fn state_for_tests(&self) -> std::sync::MutexGuard<'_, UpdateState> {
         self.state.lock().unwrap()
@@ -441,12 +591,12 @@ pub fn spawn_ticker(state: Arc<tokio::sync::Mutex<AppState>>) {
         tokio::time::sleep(Duration::from_secs(FIRST_CHECK_SECS)).await;
         let Some(manager) = get() else { return };
         loop {
-            let enabled = {
+            let (enabled, preference) = {
                 let guard = state.lock().await;
-                Manager::auto_check_enabled(&guard)
+                (Manager::auto_check_enabled(&guard), Manager::update_source(&guard))
             };
             if enabled {
-                let status = manager.check().await;
+                let status = manager.check(preference.as_deref()).await;
                 if status.get("phase").and_then(Value::as_str) == Some("available") {
                     if let Some(latest) = manager.latest_version() {
                         if manager.should_notify(&latest) {
@@ -481,6 +631,7 @@ mod tests {
         Manifest {
             version: version.to_string(),
             url: "https://example.com/setup.exe".into(),
+            urls: Vec::new(),
             sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
             size: Some(1024),
             notes: None,
@@ -519,6 +670,120 @@ mod tests {
         assert!(parse_manifest(&bad).is_err());
         bad["version"] = json!("a/b");
         assert!(parse_manifest(&bad).is_err());
+    }
+
+    #[test]
+    fn parse_manifest_urls_mirrors_dedupe_and_drop_invalid() {
+        // 旧清单（无 urls）照常解析，下载候选只有主 url —— 向后兼容
+        let plain = parse_manifest(&manifest_json("0.8.0")).unwrap();
+        assert!(plain.urls.is_empty());
+        assert_eq!(plain.download_candidates(), vec!["https://example.com/setup.exe"]);
+        // 镜像保序、如实保留清单原样（含与主 url 重复的项——去重在 download_candidates 做）；
+        // 非法项（非 http(s)/非字符串/空串）静默丢弃
+        let mut raw = manifest_json("0.8.0");
+        raw["urls"] = json!([
+            "https://mirror-a.example/setup.exe",
+            "https://example.com/setup.exe", // 与主 url 重复
+            "ftp://bad.example/setup.exe",
+            42,
+            "   ",
+            "https://mirror-b.example/setup.exe",
+        ]);
+        let parsed = parse_manifest(&raw).unwrap();
+        assert_eq!(parsed.urls, vec![
+            "https://mirror-a.example/setup.exe",
+            "https://example.com/setup.exe",
+            "https://mirror-b.example/setup.exe",
+        ]);
+        // 下载候选：主 url 在首，重复项折叠，镜像按声明顺序
+        assert_eq!(parsed.download_candidates(), vec![
+            "https://example.com/setup.exe",
+            "https://mirror-a.example/setup.exe",
+            "https://mirror-b.example/setup.exe",
+        ]);
+        // urls 不是数组（写坏了）→ 当没有镜像，不拒整份清单
+        let mut raw = manifest_json("0.8.0");
+        raw["urls"] = json!("https://oops.example/setup.exe");
+        assert!(parse_manifest(&raw).unwrap().urls.is_empty());
+        // 与发布脚本 make-update-manifest.mjs 的输出形状对齐（跨语言契约）：字段名、
+        // 字段顺序无关，但 urls 必须能被原样读出；真实清单样例
+        let published: Value = serde_json::from_str(r#"{
+  "version": "9.9.9",
+  "url": "https://gitee.example/a/setup.exe",
+  "sha256": "524fec52d04bb9cd0a3743a38aca92fab553cf9e9d7f1ccbc531229ca11d6f3c",
+  "size": 9957094,
+  "urls": [
+    "https://github.example/b/setup.exe",
+    "https://gitea.example/c/setup.exe"
+  ],
+  "notes": { "zh-CN": "印记 v9.9.9", "default": "BlockNotes v9.9.9" },
+  "minVersion": "0.8.0"
+}
+"#).unwrap();
+        let real = parse_manifest(&published).unwrap();
+        assert_eq!(real.version, "9.9.9");
+        assert_eq!(real.download_candidates().len(), 3);
+        assert_eq!(real.urls.len(), 2);
+        assert_eq!(real.min_version.as_deref(), Some("0.8.0"));
+        assert_eq!(real.notes.as_ref().unwrap()["zh-CN"], "印记 v9.9.9");
+    }
+
+    fn ids(sources: &[(String, String, String)]) -> Vec<String> {
+        sources.iter().map(|(id, _, _)| id.clone()).collect()
+    }
+
+    #[test]
+    fn resolve_sources_follows_preference_and_env_override() {
+        // 源地址改写钩子读进程 env：单测不依赖运行环境，断言地址前先确认钩子未设
+        let overrides = SOURCES.iter().filter(|source| source_url_override(source.id).is_some()).count();
+        assert_eq!(overrides, 0, "测试进程不应设 BLOCKNOTES_UPDATE_SOURCE_*_URL");
+        // auto / 缺省：按表序全试（Gitee → GitHub → 内网）
+        assert_eq!(ids(&resolve_sources(None, None)), vec!["gitee", "github", "lan"]);
+        assert_eq!(ids(&resolve_sources(Some("auto"), None)), vec!["gitee", "github", "lan"]);
+        // 锁定单源：只试那一个
+        assert_eq!(ids(&resolve_sources(Some("github"), None)), vec!["github"]);
+        assert_eq!(ids(&resolve_sources(Some("lan"), None)), vec!["lan"]);
+        // 偏好值不在表里（不该发生）→ 退回 auto，而不是一个源都不试
+        assert_eq!(ids(&resolve_sources(Some("bogus"), None)), vec!["gitee", "github", "lan"]);
+        // env 覆盖：成为唯一源，盖过偏好
+        let env = resolve_sources(Some("github"), Some("  http://127.0.0.1:9/latest.json "));
+        assert_eq!(env.len(), 1);
+        assert_eq!(env[0].2, "http://127.0.0.1:9/latest.json");
+        assert_eq!((env[0].0.as_str(), env[0].1.as_str()), (ENV_SOURCE_LABEL, ENV_SOURCE_LABEL));
+        // 空白 env 视为未设
+        assert_eq!(ids(&resolve_sources(Some("gitee"), Some("  "))), vec!["gitee"]);
+        // 表自洽：id 唯一、与偏好候选集一致、地址都以 latest.json 结尾（签名拼 {.sig}）
+        let table_ids: Vec<&str> = SOURCES.iter().map(|source| source.id).collect();
+        assert_eq!(table_ids, SOURCE_IDS[1..]);
+        for source in SOURCES {
+            assert!(source.manifest_url.ends_with("/latest.json"), "{}", source.id);
+        }
+    }
+
+    #[test]
+    fn fallback_classification_keeps_content_errors_fatal() {
+        let network = |code: &str| AppError::new(code, "x");
+        // 清单阶段：只有网络类回退
+        assert!(is_network_failure(&network("UPDATE_NETWORK")));
+        assert!(is_network_failure(&network("BAZAAR_NETWORK")));
+        assert!(!is_network_failure(&network("UPDATE_SIGNATURE")));
+        assert!(!is_network_failure(&network("UPDATE_MANIFEST")));
+        // 下载阶段更宽（镜像各自托管：限流/未同步/5xx 都换源），但哈希不符必须立即失败
+        for code in ["BAZAAR_NETWORK", "BAZAAR_RATE_LIMIT", "BAZAAR_FETCH", "NOT_FOUND"] {
+            assert!(is_download_fallback(&network(code)), "{code} 应回退");
+        }
+        assert!(!is_download_fallback(&network("BAZAAR_HASH")));
+        assert!(!is_download_fallback(&network("INVALID_INPUT")));
+    }
+
+    #[test]
+    fn redact_url_strips_query_and_truncates() {
+        assert_eq!(redact_url("https://h.example/a/b.exe?sig=SECRET&token=x"), "h.example/a/b.exe");
+        assert_eq!(redact_url("http://127.0.0.1:9/installer-good"), "127.0.0.1/installer-good");
+        assert!(redact_url("not a url").contains("无效"));
+        let long = format!("https://h.example/{}.exe", "x".repeat(200));
+        let shown = redact_url(&long);
+        assert!(shown.ends_with('…') && shown.chars().count() <= 96, "{shown}");
     }
 
     #[test]

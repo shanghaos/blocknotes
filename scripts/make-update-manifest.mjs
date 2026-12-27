@@ -7,17 +7,21 @@
 //
 // 用法：
 //   node scripts/make-update-manifest.mjs --installer desktop/target/release/bundle/nsis/BlockNotes_0.8.0_x64-setup.exe \
-//        --url https://…/BlockNotes_0.8.0_x64-setup.exe [--version 0.8.0] \
-//        [--notes "…"] [--notes-zh "…"] [--notes-en "…"] [--min-version 0.7.0] \
+//        --url https://…/BlockNotes_0.8.0_x64-setup.exe [--mirror-url https://镜像1/… [--mirror-url …]] \
+//        [--version 0.8.0] [--notes "…"] [--notes-zh "…"] [--notes-en "…"] [--min-version 0.7.0] \
 //        [--out desktop-release/latest.json] [--private-key-hex <32字节ed25519种子hex>]
 //
 // 私钥也可走环境变量 BLOCKNOTES_UPDATE_SIGNING_KEY（hex，32 字节种子）。给了私钥就
 // 顺带写出 latest.json.sig 并用公钥自验一次；不给则只出清单（签名缺失时内核放行，
 // 完整性由清单内 sha256 兜底）。
 //
+// 多平台发布：同一份清单落到内网 Gitea / Gitee / GitHub 三处的 raw 路径（内容逐字节
+// 相同，签名通用）。--url 是主下载直链，--mirror-url 是其余平台的直链 → 清单 urls 数组，
+// 内核下载时按序回退。urls 是新增可选字段，旧内核忽略它（向后兼容）。
+//
 // 发布流程（README「桌面壳 · 发布新版本」同文）：构建内核 + web + cargo tauri build
 // → 本脚本生成清单 → 安装包上传下载渠道（--url 指向直链）→ 清单（连同 .sig）落到
-// raw 路径（默认源 http://192.168.3.66:3000/kelvins/blocknotes/raw/branch/master/desktop-release/）。
+// raw 路径。
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -78,7 +82,20 @@ if (!/^\d+(\.\d+)*$/.test(version)) { fail(`版本号只能是点分数字（与
 
 const url = (args.url || "").trim();
 if (!url || !(url.startsWith("http://") || url.startsWith("https://"))) {
-  fail("缺合法的 --url <下载直链>（http/https 绝对地址）");
+  fail(`缺合法的 --url <下载直链>（http/https 绝对地址）`);
+}
+
+// 镜像直链（可重复 --mirror-url）：清单 urls 数组。内核按「主 url → 镜像声明序」逐个
+// 尝试下载，网络类失败才换下一个（哈希不符立即失败）。与 publish-release 的
+// --mirror 语义区分：那边是平台名，这边是最终直链。
+const mirrors = [];
+for (let i = 0; i < process.argv.length - 1; i++) {
+  if (process.argv[i] !== "--mirror-url") { continue; }
+  const value = String(process.argv[i + 1] || "").trim();
+  if (!value || !(value.startsWith("http://") || value.startsWith("https://"))) {
+    fail(`--mirror-url 必须是 http/https 绝对地址，收到：${value}`);
+  }
+  mirrors.push(value);
 }
 
 const sha256 = sha256Of(fs.readFileSync(installerPath));
@@ -90,6 +107,7 @@ const manifest = {
   sha256,
   size,
 };
+if (mirrors.length > 0) { manifest.urls = [...new Set(mirrors)]; }
 const notes = {};
 // 文件输入优先（CI 传 tag 说明给 node 再落文件，绕开 PowerShell 5.1 的中文码位坑），
 // 行内参数兜底（本地手敲）
