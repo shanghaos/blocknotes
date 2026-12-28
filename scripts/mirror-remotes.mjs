@@ -35,7 +35,7 @@ const TARGETS = [
   },
   {
     name: "Gitee", tokenEnv: "GITEE_TOKEN", user: "oauth2", host: "gitee.com",
-    owner: process.env.BLOCKNOTES_GITEE_OWNER || "kelvins-shen",
+    owner: process.env.BLOCKNOTES_GITEE_OWNER || "shanghao11",
     repo: process.env.BLOCKNOTES_GITEE_REPO || "blocknotes",
   },
 ];
