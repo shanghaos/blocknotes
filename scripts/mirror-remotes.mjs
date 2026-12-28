@@ -34,7 +34,10 @@ const TARGETS = [
     repo: process.env.BLOCKNOTES_GITHUB_REPO || "blocknotes",
   },
   {
-    name: "Gitee", tokenEnv: "GITEE_TOKEN", user: "oauth2", host: "gitee.com",
+    name: "Gitee", tokenEnv: "GITEE_TOKEN",
+    // Gitee HTTPS 推送的用户名是**Gitee 用户名**（密码=私人令牌），不是 oauth2——
+    // oauth2 会被服务端以 "Incorrect username or password (access token)" 拒掉
+    user: process.env.BLOCKNOTES_GITEE_USER || "shanghao11", host: "gitee.com",
     owner: process.env.BLOCKNOTES_GITEE_OWNER || "shanghao11",
     repo: process.env.BLOCKNOTES_GITEE_REPO || "blocknotes",
   },
@@ -51,7 +54,9 @@ const log = (message) => console.log(`mirror-remotes: ${message}`);
 
 // 一次性 credential helper：git 通过「get」请求拿凭据，脚本从 env 读并经 stdout 回给 git。
 // host 匹配才给，其它主机一律不给（不给凭据 = git 对该主机按匿名处理并失败，不误用）。
-const HELPER = `!f() { test "$1" = get || exit 0; echo "username=${process.env.BN_HELPER_USER}"; echo "password=${process.env.BN_HELPER_TOKEN}"; }; f`;
+// 注意 \${...} 必须转义——不带反斜杠会被 Node 在定义时展开成空串（BN_HELPER_* 此刻未设），
+// 必须把 ${} 原样交给 git 调的 sh 在运行时展开。
+const HELPER = `!f() { test "$1" = get || exit 0; echo "username=\${BN_HELPER_USER}"; echo "password=\${BN_HELPER_TOKEN}"; }; f`;
 
 // 返回 null = 成功（输出已打码）；否则返回打码后的错误文本，由调用方决定告警还是中止
 function gitTry(args, env) {
