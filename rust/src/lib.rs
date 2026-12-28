@@ -28,6 +28,7 @@ mod s3;
 mod seams;
 mod service_trust;
 mod snapshots;
+mod source;
 mod studio;
 mod siyuan;
 mod spaces;

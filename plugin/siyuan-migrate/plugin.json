@@ -1,7 +1,7 @@
 {
   "name": "siyuan-migrate",
   "displayName": { "default": "思源迁移", "zh_CN": "思源迁移", "en_US": "SiYuan Import" },
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "把思源笔记的笔记本与文档树（含附件图片）迁移进印记：手动触发、增量跟随思源——已有文档原位更新（文档 ID 不变）、新增导入、可选同步删除。左侧 dock 栏进入",
   "author": "buddy",
   "api": "blocknotes",

@@ -483,13 +483,13 @@ export function SpacesTab({ app }) {
                   onClick={() => app.switchSpace(space.id).catch((err) => setError(err.message))}>{t("切换")}</button>
                 <button type="button" className="bn-btn" disabled={Boolean(busy)}
                   onClick={() => rename(space)}>{t("重命名")}</button>
-                <button type="button" className="bn-btn" disabled={Boolean(busy)}
+                <button type="button" className="bn-btn with-icon" disabled={Boolean(busy)}
                   title={t("在文件管理器中打开该空间的数据目录")}
                   onClick={() => openLocation(space)}>
                   <FolderOpen size={14} strokeWidth={1.8} aria-hidden="true" />
                   {busy === `open:${space.id}` ? t("正在打开…") : t("打开位置")}
                 </button>
-                <button type="button" className="bn-btn danger" disabled={Boolean(busy) || space.id === "default"}
+                <button type="button" className="bn-btn danger with-icon" disabled={Boolean(busy) || space.id === "default"}
                   id={`delete-space-${space.id}`}
                   aria-label={t("删除空间「{name}」", { name: space.name })}
                   title={t(space.id === "default" ? "默认空间不可删除" : "永久删除该空间及其全部数据")}
@@ -511,7 +511,7 @@ export function SpacesTab({ app }) {
         <div className="cfg-item cfg-item-col">
           <div className="cfg-desc">{t("为笔记选择一个独立的存储位置。")}</div>
           <div className="cfg-ctrl">
-            <button id="open-create-space" type="button" className="bn-btn primary" onClick={() => app.openCreateSpace()}>
+            <button id="open-create-space" type="button" className="bn-btn primary with-icon" onClick={() => app.openCreateSpace()}>
               <Plus size={14} strokeWidth={1.8} aria-hidden="true" />
               {t("新建空间")}
             </button>

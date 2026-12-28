@@ -1,72 +1,77 @@
-/* 模型中心插件（M4 §3.3）：设置页样式，mc- 前缀命名空间 */
+/* 模型中心插件（M4 §3.3）：设置页样式，mc- 前缀命名空间。
+   取色走宿主 theme.css 令牌（界面样式约定，2026-12-27）：早先用了一组宿主从未定义的
+   自造变量（--text-1/2/3、--bg-1/2/3、--border-1），一直走浅色兜底，暗色主题下提供方
+   名称与厂商名称不可见——宿主已在 theme.css §0 补了同名桥（本文件也改用规范名），
+   徽标/时延的写死浅色底改从状态色（--ok/--warn/--destructive）派生。协议标签的
+   OpenAI/Anthropic 色是品牌标识色（非主题色），保留写死。 */
 
 /* 页面撑满设置内容区的高度——宿主给插件页包的一层默认只定了最小高度——目录清单才随可用高度伸缩 */
 .settings-plugin-panels:has(> .mc-page) { height: 100%; }
 .mc-page { display: flex; flex-direction: column; gap: 12px; height: 100%; }
 .mc-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.mc-summary { display: flex; align-items: baseline; gap: 6px; font-size: 12px; color: var(--text-2, #666); }
+.mc-summary { display: flex; align-items: baseline; gap: 6px; font-size: 12px; color: var(--muted-foreground); }
 .mc-summary-label { opacity: 0.8; }
-.mc-summary-value { font-weight: 600; color: var(--text-1, #222); }
+.mc-summary-value { font-weight: 600; color: var(--foreground); }
 .mc-summary-sep { opacity: 0.4; }
 
 .mc-list { display: flex; flex-direction: column; gap: 10px; }
-.mc-empty { padding: 18px; text-align: center; color: var(--text-3, #999); font-size: 12px; border: 1px dashed var(--border-1, #ddd); border-radius: 8px; }
-.mc-error { padding: 12px; color: #b33; font-size: 12px; }
+.mc-empty { padding: 18px; text-align: center; color: var(--fg-faint); font-size: 12px; border: 1px dashed var(--border); border-radius: 8px; }
+.mc-error { padding: 12px; color: var(--destructive); font-size: 12px; }
 
-.mc-card { display: flex; gap: 12px; padding: 12px; border: 1px solid var(--border-1, #e3e3e3); border-radius: 10px; background: var(--bg-2, #fafafa); }
+.mc-card { display: flex; gap: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-raised); }
 .mc-card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .mc-card-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .mc-card-title { font-weight: 600; font-size: 13px; }
-.mc-card-url { font-size: 11px; color: var(--text-3, #888); word-break: break-all; }
-.mc-card-models { font-size: 11px; color: var(--text-2, #666); word-break: break-all; }
+.mc-card-url { font-size: 11px; color: var(--fg-faint); word-break: break-all; }
+.mc-card-models { font-size: 11px; color: var(--muted-foreground); word-break: break-all; }
 
-.mc-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border-1, #ddd); color: var(--text-2, #666); }
-.mc-badge.ok { color: #1a7f4b; border-color: #bfe3cf; background: #eaf7ef; }
-.mc-badge.warn { color: #9a6700; border-color: #ecd9a0; background: #fdf6e0; }
-.mc-badge.accent { color: var(--accent, #4a6cf7); border-color: color-mix(in srgb, var(--accent, #4a6cf7) 35%, transparent); background: color-mix(in srgb, var(--accent, #4a6cf7) 8%, transparent); }
+.mc-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted-foreground); }
+.mc-badge.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 32%, transparent); background: var(--ok-soft); }
+.mc-badge.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 32%, transparent); background: var(--warn-soft); }
+.mc-badge.accent { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .mc-protocol-openai { color: #1f6feb; }
 .mc-protocol-anthropic { color: #a2508a; }
 
 .mc-card-actions { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
 .mc-action { font-size: 11px; padding: 3px 10px; }
 .mc-latency { font-size: 11px; text-align: center; padding: 2px 8px; border-radius: 999px; }
-.mc-latency.good { color: #1a7f4b; background: #eaf7ef; }
-.mc-latency.mid { color: #9a6700; background: #fdf6e0; }
-.mc-latency.slow { color: #b33; background: #fdeaea; }
-.mc-latency.bad { color: #b33; background: #fdeaea; }
+.mc-latency.good { color: var(--ok); background: var(--ok-soft); }
+.mc-latency.mid { color: var(--warn); background: var(--warn-soft); }
+.mc-latency.slow { color: var(--destructive); background: color-mix(in srgb, var(--destructive) 10%, transparent); }
+.mc-latency.bad { color: var(--destructive); background: color-mix(in srgb, var(--destructive) 10%, transparent); }
 .mc-latency.hidden { display: none; }
 
-.mc-form { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border-1, #e3e3e3); border-radius: 10px; background: var(--bg-2, #fafafa); }
+.mc-form { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-raised); }
 .mc-form.hidden { display: none; }
 .mc-form-title { font-weight: 600; font-size: 13px; }
 .mc-field { display: flex; align-items: center; gap: 8px; }
-.mc-field-label { flex: 0 0 140px; font-size: 12px; color: var(--text-2, #666); }
-.mc-input { flex: 1; font-size: 12px; padding: 5px 8px; border: 1px solid var(--border-1, #ddd); border-radius: 6px; background: var(--bg-1, #fff); color: var(--text-1, #222); }
+.mc-field-label { flex: 0 0 140px; font-size: 12px; color: var(--muted-foreground); }
+.mc-input { flex: 1; font-size: 12px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-raised); color: var(--foreground); }
 .mc-key-row { justify-content: space-between; }
-.mc-key-state { font-size: 12px; color: var(--text-2, #666); }
+.mc-key-state { font-size: 12px; color: var(--muted-foreground); }
 .mc-form-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 /* 厂商 / 中转站目录：面板顶部页签条（同插件管理页 .cfg-tabs 的下划线样式）。
    清单的高度随对话框可用高度伸缩：页面撑满设置内容区，清单占面板里剩下的空间；
    空间不够时收到最少约 4 行，再多就交给整页滚动。原来写死 260px，高对话框下留一片空白。 */
-.mc-catalog { --mc-list-floor: 120px; display: flex; flex-direction: column; flex: 0 1 auto; min-height: calc(var(--mc-list-floor) + 53px); /* 清单下限 + 页签条 37 + 间距 6 + 底部内边距 8 + 边框 2 */ border: 1px solid var(--border-1, #e3e3e3); border-radius: 10px; padding: 0 12px 8px; }
-.mc-tabs { flex: none; display: flex; align-items: center; gap: 2px; margin: 0 -12px 6px; padding: 0 8px; border-bottom: 1px solid var(--border-1, #e3e3e3); }
-.mc-tab { position: relative; padding: 8px 10px; font-size: 12px; color: var(--text-2, #666); }
-.mc-tab:hover { color: var(--text-1, #222); }
-.mc-tab[aria-selected="true"] { color: var(--accent, #4a6cf7); font-weight: 600; }
-.mc-tab[aria-selected="true"]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 2px; border-radius: 2px 2px 0 0; background: var(--accent, #4a6cf7); }
-.mc-tabs-hint { margin-left: auto; padding-right: 10px; font-size: 11px; color: var(--text-3, #999); }
+.mc-catalog { --mc-list-floor: 120px; display: flex; flex-direction: column; flex: 0 1 auto; min-height: calc(var(--mc-list-floor) + 53px); /* 清单下限 + 页签条 37 + 间距 6 + 底部内边距 8 + 边框 2 */ border: 1px solid var(--border); border-radius: 10px; padding: 0 12px 8px; }
+.mc-tabs { flex: none; display: flex; align-items: center; gap: 2px; margin: 0 -12px 6px; padding: 0 8px; border-bottom: 1px solid var(--border); }
+.mc-tab { position: relative; padding: 8px 10px; font-size: 12px; color: var(--muted-foreground); }
+.mc-tab:hover { color: var(--foreground); }
+.mc-tab[aria-selected="true"] { color: var(--accent); font-weight: 600; }
+.mc-tab[aria-selected="true"]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 2px; border-radius: 2px 2px 0 0; background: var(--accent); }
+.mc-tabs-hint { margin-left: auto; padding-right: 10px; font-size: 11px; color: var(--fg-faint); }
 .mc-catalog-list { flex: 0 1 auto; min-height: var(--mc-list-floor); overflow: auto; }
-.mc-catalog-row { display: flex; align-items: center; gap: 10px; padding: 5px 6px; border: 0; background: none; cursor: pointer; text-align: left; font-size: 12px; border-radius: 6px; color: var(--text-1, #222); }
-.mc-catalog-row:hover { background: var(--bg-3, #f0f0f0); }
+.mc-catalog-row { display: flex; align-items: center; gap: 10px; padding: 5px 6px; border: 0; background: none; cursor: pointer; text-align: left; font-size: 12px; border-radius: 6px; color: var(--foreground); }
+.mc-catalog-row:hover { background: var(--surface-sunken); }
 .mc-catalog-name { flex: 0 0 140px; font-weight: 500; }
-.mc-catalog-url { flex: 1; color: var(--text-3, #999); font-size: 11px; word-break: break-all; }
-.mc-catalog-model { color: var(--text-3, #999); font-size: 11px; }
+.mc-catalog-url { flex: 1; color: var(--fg-faint); font-size: 11px; word-break: break-all; }
+.mc-catalog-model { color: var(--fg-faint); font-size: 11px; }
 
 /* 厂商 / 中转站 logo：目录行与提供方卡片共用。没有图标的目录行用首字占位，保持名称对齐 */
 .mc-logo { flex: none; width: 16px; height: 16px; object-fit: contain; pointer-events: none; }
-.mc-logo-fallback { display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; font-size: 10px; font-weight: 600; line-height: 1; color: var(--text-3, #999); background: var(--bg-3, #f0f0f0); }
+.mc-logo-fallback { display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; font-size: 10px; font-weight: 600; line-height: 1; color: var(--fg-faint); background: var(--surface-sunken); }
 :root[data-theme="light"] .mc-logo[data-invert-light], :root[data-theme="dark"] .mc-logo[data-invert-dark] { filter: invert(1) hue-rotate(180deg); }
 
-.bn-secret-input { width: 100%; margin: 8px 0; font-size: 13px; padding: 7px 10px; border: 1px solid var(--border-1, #ddd); border-radius: 6px; background: var(--bg-1, #fff); color: var(--text-1, #222); }
-.bn-secret-error { color: #b33; font-size: 12px; margin-bottom: 4px; }
+.bn-secret-input { width: 100%; margin: 8px 0; font-size: 13px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-raised); color: var(--foreground); }
+.bn-secret-error { color: var(--destructive); font-size: 12px; margin-bottom: 4px; }

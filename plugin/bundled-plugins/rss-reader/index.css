@@ -1,5 +1,7 @@
 /* rss-reader 样式：取色全部走宿主 theme.css 令牌（--foreground/--muted-foreground/
- * --border/--card/--panel/--popover/--accent/--radius），不写主题色值，亮暗自动适配；
+ * --border/--accent/--radius + 表面令牌 --surface-raised/--surface-overlay，约定见扩展
+ * 目录「界面样式约定」），不写主题色值，亮暗自动适配；壁纸开着时表面令牌自动半透明，
+ * 与宿主一起透出背景。阅读视图不涂底（纸面由宿主 --surface-paper 出）；对话框用 overlay。
  * .rss- 前缀避免与宿主冲突。按钮复用全局 .bn-btn。 */
 
 .rss-host {
@@ -56,7 +58,7 @@
 }
 
 .rss-filter.active {
-  background: var(--card);
+  background: var(--surface-raised);
   color: var(--foreground);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 8%, transparent);
 }
@@ -185,7 +187,7 @@
 }
 
 .rss-entry.active {
-  background: var(--card);
+  background: var(--surface-raised);
   border-color: var(--border);
 }
 
@@ -257,13 +259,12 @@
   overflow: hidden;
 }
 
-/* 右栏：阅读视图 */
+/* 右栏：阅读视图（不涂底——纸面由宿主 .doc-area 的 --surface-paper 出，壁纸开着时透出背景） */
 .rss-reader {
   flex: 1;
   min-width: 0;
   overflow-y: auto;
   padding: 16px 20px 32px;
-  background: var(--card);
 }
 
 .rss-reader-head {
@@ -394,7 +395,7 @@
   max-height: min(70vh, 640px);
   display: flex;
   flex-direction: column;
-  background: var(--popover);
+  background: var(--surface-overlay);
   color: var(--foreground);
   border: 1px solid var(--border);
   border-radius: var(--radius, 8px);

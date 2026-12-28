@@ -260,7 +260,7 @@ try {
   drainErrors();
   check("S0 页面加载零异常", errors.length === 0, JSON.stringify(errors).slice(0, 200));
 
-  // 顶栏独立的插件管理入口：一键落到设置浮层的「插件管理」页签，不必先开设置再点导航
+  // 顶栏独立的插件管理入口：一键落到主区设置页签的「插件管理」，不必先开设置再点导航
   const entry = await cdp.eval(`(() => {
     const el = document.getElementById("btn-plugins");
     return el ? { inTopbar: Boolean(el.closest(".topbar-right")), title: el.getAttribute("title"), label: el.getAttribute("aria-label") } : null;
@@ -270,13 +270,13 @@ try {
   const direct = await waitFor(async () => await cdp.eval(`document.querySelector('.settings-nav-item[data-tab-id="plugins"]')?.getAttribute("aria-selected") === "true"`), 6000);
   const directState = await cdp.eval(`({
     title: document.querySelector(".settings-head-title")?.textContent.trim() || "",
-    opened: Boolean(document.getElementById("settings-overlay")),
+    inTab: Boolean(document.querySelector(".doc-area.is-settings-view > .settings-surface")),
   })`);
-  check("S0 点顶栏入口直达「插件管理」页签", direct && directState.opened && directState.title === "插件管理", JSON.stringify(directState));
-  await cdp.eval(`window.__bnApp.closeSettings()`);
-  // 设置浮层关闭有退场动画：等它从 DOM 摘掉，再走「设置 → 导航」这条老路（否则会撞上退场中的旧浮层）
-  await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 6000, 60);
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  check("S0 点顶栏入口直达「插件管理」页签", direct && directState.inTab && directState.title === "插件管理", JSON.stringify(directState));
+  await cdp.eval(`window.__bnApp.closeSettingsTab()`);
+  // 主区页签收起后再走「设置 → 导航」这条老路（浮层承载后续密集表单断言）
+  await waitFor(async () => await cdp.eval(`window.__bnApp.view !== "settings"`), 6000, 60);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent.includes("插件管理"))`), 5000);
   check("S0 设置按钮仍缺省落在外观（与顶栏入口互不影响）", await cdp.eval(`document.querySelector('.settings-nav-item[data-tab-id="plugins"]')?.getAttribute("aria-selected") === "false"`));
   await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("插件管理"))?.click()`);
@@ -460,7 +460,8 @@ try {
   // 置灰要看得出来：被点的实心按钮禁用后是中性灰，不再是淡掉的强调色（令牌取值用探针现场解析，别写死色值）
   const grey = await cdp.eval(`(() => {
     const button = document.querySelector('[data-entry="slow-pack"] button[data-entry-action]');
-    const probe = (token, property) => { const el = document.createElement("span"); el.style[property] = token; document.body.append(el); const value = getComputedStyle(el)[property === "color" ? "color" : "backgroundColor"]; el.remove(); return value; };
+    const scope = button.closest(".settings-surface") || document.body;
+    const probe = (token, property) => { const el = document.createElement("span"); el.style[property] = token; scope.append(el); const value = getComputedStyle(el)[property === "color" ? "color" : "backgroundColor"]; el.remove(); return value; };
     const style = getComputedStyle(button);
     return { disabled: button.disabled, bg: style.backgroundColor, text: style.color, opacity: style.opacity, grey: probe("var(--border)", "background"), accent: probe("var(--accent)", "background"), mute: probe("var(--fg-mute)", "color") };
   })()`);
@@ -522,7 +523,7 @@ try {
   // 重开「插件管理」：新挂载默认停在已装页，「更新」入口要直接就有（目录不必先去市场页才读）
   await cdp.eval(`document.querySelector(".settings-close")?.click()`);
   await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 5000);
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent.includes("插件管理"))`), 5000);
   await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("插件管理"))?.click()`);
   await waitFor(async () => await cdp.eval(`document.querySelectorAll('${TABS}').length === 3`), 5000);
@@ -622,7 +623,7 @@ try {
   await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 5000);
 
   // ---------- S8b 不合规插件：只显示「加载失败」，界面不能崩 ----------
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   // 重新打开设置默认回到「外观」，不记住上次的页签：每次都重新进入「插件管理」
   await waitFor(async () => await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent.includes("插件管理"))`), 5000);
   await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("插件管理"))?.click()`);
@@ -654,7 +655,7 @@ try {
   await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 5000);
 
   // ---------- S9 仓库地址直装 ----------
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   // 重新打开设置默认回到「外观」，不记住上次的页签：每次都重新进入「插件管理」
   await waitFor(async () => await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent.includes("插件管理"))`), 5000);
   await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("插件管理"))?.click()`);

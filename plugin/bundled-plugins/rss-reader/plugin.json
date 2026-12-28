@@ -10,7 +10,7 @@
     "zh_CN": "订阅 RSS/Atom 源并在独立页签里阅读：订阅源管理、定时自动刷新（失败退避）、OPML 导入导出、未读/星标、readability 式正文提取的面板内阅读、一键把文章存为笔记。抓取在伴生服务里进行，需要本机安装 Node.js（≥ 22）。",
     "en_US": "Subscribe to RSS/Atom feeds and read them in a dedicated tab: feed management, scheduled auto-refresh with backoff, OPML import/export, unread/starred state, in-app reading with readability-style article extraction, and one-click save of an article as a note. Fetching runs in a companion service (Node.js ≥ 22 required)."
   },
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "blocknotes",
   "api": "blocknotes",
   "engines": {

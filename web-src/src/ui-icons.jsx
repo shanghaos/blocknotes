@@ -27,7 +27,12 @@ export const UI_ICON_SLOTS = {
   sun:      { emoji: "☀️", names: ["light", "sun", "weather-sunny", "white-balance-sunny", "brightness-7", "brightness-5"] },
   settings: { emoji: "⚙", names: ["settings", "gear", "cog", "settings-gear", "tune", "preferences", "sliders"] },
   space:    { emoji: "🗂", names: ["workspace", "space", "folder-group", "library", "database", "server"] },
-  width:    { emoji: "↔", names: ["fit-width", "width", "horizontal-rules", "arrow-expand-horizontal", "arrow-collapse-horizontal", "resize-horizontal"] },
+  // 笔记工具条上的限宽/全宽切换键：左右箭头类字形。思源系图标包多半没有这类字形，
+  // 故带内核自带的同风格字形（glyph）兜底——不然选了包还落回 ↔ Emoji，风格与邻键不一致
+  width:    { emoji: "↔", names: ["fit-width", "width", "horizontal-rules", "arrow-expand-horizontal", "arrow-collapse-horizontal", "resize-horizontal", "arrow-left-right", "arrowleftright", "move-horizontal"], glyph: true },
+  // 左栏「所在目录」面板（source-dir 插件）在面包屑工具条的切换键：打开的文件夹类字形。
+  // 与 width 同理带内核字形兜底，不让工具条键落回彩色 Emoji（🗂）
+  sourceDir: { emoji: "🗂", names: ["folder-open", "folderopen", "folder-open-outline", "folder", "dir", "directory", "folder-outline"], glyph: true },
   // 设置对话框：左导航页签、主题切换与关闭按钮，和顶栏共用同一批图标包
   appearance: { emoji: "🎨", names: ["palette", "theme", "color-palette", "format-paint", "brush", "paint"] },
   // 插件管理（顶栏入口与设置导航同一槽位）：拼图 / 插件类字形优先；bazaar 是思源系图标包的集市字形——
@@ -48,6 +53,9 @@ export const UI_ICON_SLOTS = {
   // 模型中心（原生插件的设置页导航）：脑 / 芯片 / 机器人类字形。思源系图标包多半没有这类字形，
   // 故带内核自带的同风格字形（glyph）兜底
   modelCenter: { emoji: "🧠", names: ["brain", "brain-circuit", "brain-cog", "cpu", "microchip", "bot", "robot"], glyph: true },
+  // 消息/邮件类设置页的导航（飞书采集）：信封类字形，按 email 排——思源系图标包的邮件字形叫 Email；
+  // 没有信封字形的包由内核字形兜底，不出单色文本符号 ✉（它的行盒比图标高，会把那一行撑高）
+  mail:     { emoji: "✉", names: ["email", "mail", "envelope", "inbox", "message-square-text", "message-square", "at-sign"], glyph: true },
   close:    { emoji: "✕", names: ["close", "window-close", "close-circle", "cancel", "x"] },
   // 设置对话框：最大化 / 还原按钮（与关闭按钮并排，思源窗口控制语义）
   maximize: { emoji: "⛶", names: ["arrow-expand-all", "fullscreen", "maximize", "arrow-expand", "enlarge", "window-maximize", "fullscreen-maximize"] },
@@ -138,13 +146,21 @@ export function uiIconValue(snap, slot) {
 }
 
 // 内置 Emoji 是槽位「未选图标包」时的默认取值。下表里的槽位允许页面直接借用：页面图标正是它的
-// 默认 Emoji 时（模型中心的 🧠、小红书收藏的 📕、未带图标页面的缺省 🧩）视同该槽位，
+// 默认 Emoji 时（模型中心的 🧠、小红书收藏的 📕、飞书采集的 ✉、未带图标页面的缺省 🧩）视同该槽位，
 // 调用方据此让它跟随用户的图标包。
 // 只开白名单——close/newDoc 这类符号形 Emoji 太常见，不能见着就认。
-const BORROWABLE_SLOTS = ["plugins", "modelCenter", "bookmark"];
+const BORROWABLE_SLOTS = ["plugins", "modelCenter", "bookmark", "mail", "sourceDir"];
 export function slotForEmoji(icon) {
   const slot = BORROWABLE_SLOTS.find((name) => UI_ICON_SLOTS[name].emoji === icon);
   return slot || null;
+}
+
+// 面板条目（registerPane / registerLeftPane）工具条切换键的图标槽位解析：
+// 显式声明的 slot 字段优先（与 registerSettingsPage 同一正道）；旧声明只有 icon 时
+// 按默认 Emoji 借槽（白名单）兼容——已装旧副本不用抬版本也能跟图标包走，别再新依赖。
+export function paneIconSlot(entry) {
+  if (entry?.slot && UI_ICON_SLOTS[entry.slot]) return entry.slot;
+  return slotForEmoji(entry?.icon);
 }
 
 // 插件设置页导航图标的槽位解析（registerSettingsPage）：显式声明的 slot 字段优先——

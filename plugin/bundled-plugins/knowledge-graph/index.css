@@ -1,5 +1,8 @@
 /* knowledge-graph 插件样式（知识图谱插件 §3.5/§3.9）。
-   取色全部走宿主 theme.css 令牌，不写主题色值；.kg- 前缀避免与宿主冲突。 */
+   取色全部走宿主 theme.css 令牌，不写主题色值；表面层用表面令牌（约定见扩展目录
+   「界面样式约定」）：纸面上的条带/卡片用 --surface-raised、输入与画布底用
+   --surface-sunken、下拉/悬浮卡用 --surface-overlay——壁纸开着时前两类自动半透明，
+   与宿主一起透出背景，悬浮面恒实色。.kg- 前缀避免与宿主冲突。 */
 
 .kg-host {
   height: 100%;
@@ -23,7 +26,7 @@
   flex-wrap: wrap;
   padding: 8px 12px;
   border-bottom: 1px solid var(--border);
-  background: var(--card);
+  background: var(--surface-raised);
 }
 
 .kg-toggles {
@@ -55,7 +58,7 @@
   border-radius: 4px;
   display: inline-block;
   position: relative;
-  background: var(--background);
+  background: var(--surface-sunken);
   flex: none;
 }
 
@@ -88,7 +91,7 @@
 
 .kg-search-input {
   width: 220px;
-  background: var(--background);
+  background: var(--surface-sunken);
   border: 1px solid var(--border);
   border-radius: var(--radius, 8px);
   padding: 4px 10px;
@@ -108,7 +111,7 @@
   min-width: 240px;
   max-height: 280px;
   overflow: auto;
-  background: var(--popover, var(--card));
+  background: var(--surface-overlay);
   border: 1px solid var(--border);
   border-radius: var(--radius, 8px);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
@@ -143,7 +146,7 @@
 
 .kg-btn {
   border: 1px solid var(--border);
-  background: var(--background);
+  background: var(--surface-sunken);
   color: var(--foreground);
   border-radius: var(--radius, 8px);
   padding: 4px 10px;
@@ -152,7 +155,7 @@
 }
 
 .kg-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--foreground) 6%, var(--background));
+  background: color-mix(in srgb, var(--foreground) 6%, var(--surface-sunken));
 }
 
 .kg-btn:disabled {
@@ -174,7 +177,7 @@
   flex-wrap: wrap;
   padding: 6px 12px;
   border-bottom: 1px solid var(--border);
-  background: var(--card);
+  background: var(--surface-raised);
   font-size: 12.5px;
   color: var(--muted-foreground);
 }
@@ -198,12 +201,12 @@
   color: var(--destructive, var(--cinnabar));
 }
 
-/* 画布区 */
+/* 画布区：底随纸面走（sunken），壁纸开着时图谱浮在背景上 */
 .kg-stage {
   position: relative;
   flex: 1;
   min-height: 0;
-  background: var(--background);
+  background: var(--surface-sunken);
   overflow: hidden;
 }
 
@@ -220,7 +223,7 @@
   position: absolute;
   z-index: 5;
   pointer-events: none;
-  background: var(--popover, var(--card));
+  background: var(--surface-overlay);
   color: var(--foreground);
   border: 1px solid var(--border);
   border-radius: var(--radius, 8px);
@@ -245,7 +248,7 @@
 /* 详情条：选中节点、相邻文档、两篇文档间的块级引用 */
 .kg-detail {
   border-top: 1px solid var(--border);
-  background: var(--card);
+  background: var(--surface-raised);
   padding: 10px 12px;
   max-height: 42%;
   overflow: auto;

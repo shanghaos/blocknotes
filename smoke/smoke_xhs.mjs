@@ -142,7 +142,7 @@ async function settingsPageCheck(kernelPort) {
     await cdp.send("Page.navigate", { url: `http://127.0.0.1:${kernelPort}/` });
 
     check("应用加载出设置入口", await waitFor(() => cdp.eval(`Boolean(document.getElementById("btn-settings"))`), 30000));
-    await cdp.eval(`document.getElementById("btn-settings").click()`);
+    await cdp.eval(`window.__bnApp.openSettingsDialog()`);
     check("设置页登记「小红书收藏」页签", await waitFor(() => cdp.eval(`Boolean(document.querySelector('[data-tab-id="plugin-page:xhs-favorites"]'))`), 10000));
     await cdp.eval(`document.querySelector('[data-tab-id="plugin-page:xhs-favorites"]').click()`);
     const PANEL = "#settings-overlay .xhs-favorites";

@@ -1,0 +1,152 @@
+/* source-dir 样式：取色全部走宿主 theme.css 令牌（--foreground / --muted-foreground /
+ * --border / --card / --accent / --accent-soft / --destructive / --radius），不写死主题色，
+ * 亮暗自动适配。.sd- 前缀避免与宿主冲突。外层容器（#leftpane .lp-body）负责滚动。 */
+
+.sd-pane {
+  padding: 4px 6px 12px;
+  color: var(--foreground);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sd-icon { display: block; flex: none; }
+
+/* ---------- 头部：目录名（即「在文件管理器中打开」键）+ 计数 + 刷新 ---------- */
+.sd-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 2px 6px 4px;
+}
+.sd-dir {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 4px 6px;
+  border-radius: calc(var(--radius, 12px) - 5px);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+}
+.sd-dir:hover { background: var(--accent-soft); }
+.sd-dir-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-dir .sd-icon { color: var(--muted-foreground); }
+.sd-count { flex: none; color: var(--muted-foreground); font-size: 11px; font-variant-numeric: tabular-nums; }
+.sd-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.sd-btn:hover:not(:disabled) { color: var(--foreground); background: var(--accent-soft); }
+.sd-btn:disabled { cursor: default; opacity: 0.4; }
+
+/* ---------- 文件清单 ---------- */
+.sd-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.sd-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 3px 6px 3px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  color: var(--foreground);
+}
+.sd-row.is-busy { opacity: 0.55; }
+.sd-row.is-other { color: var(--muted-foreground); }
+.sd-row.is-other .sd-icon { color: var(--muted-foreground); }
+button.sd-row { cursor: pointer; }
+button.sd-row:disabled { cursor: default; }
+.sd-row[role="button"] { cursor: pointer; }
+.sd-row[role="button"]:focus-visible,
+button.sd-row:focus-visible,
+.sd-reimport:focus-visible,
+.sd-dir:focus-visible,
+.sd-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+button.sd-row:hover:not(:disabled),
+.sd-row[role="button"]:hover { background: var(--accent-soft); }
+/* 当前文档自己的源文件：与笔记列表活动行同一强调底 */
+.sd-row.is-current { background: var(--accent-soft); }
+
+/* Markdown 文件用字形徽标（MD）代替图标包：不依赖任何图标包插件 */
+.sd-badge {
+  flex: none;
+  width: 22px;
+  height: 16px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: 600 9px/1 var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.02em;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.sd-row.is-current .sd-badge { background: var(--accent); color: var(--primary-foreground, #fff); }
+.sd-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sd-state {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.sd-state.is-changed { color: var(--destructive); }
+.sd-reimport {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+/* 悬浮底用强调淡色而不用 --card：亮色主题下面板底色本就是 --card，同色会看不出悬浮 */
+.sd-reimport:hover:not(:disabled) { color: var(--accent); background: var(--accent-soft); }
+.sd-reimport:disabled { cursor: default; opacity: 0.4; }
+
+/* ---------- 提示 / 空态 ---------- */
+.sd-hint {
+  padding: 10px 8px;
+  color: var(--muted-foreground);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.sd-hint.is-error { color: var(--destructive); }
+.sd-hint.is-error > div + div { color: var(--muted-foreground); }
+.sd-path-full { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; }
+.sd-truncated { padding-top: 6px; font-size: 11px; }

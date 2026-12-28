@@ -548,9 +548,13 @@ try {
       disabled: button?.disabled || false,
     };
   })()`);
-  check("S7 大纲入口为面包屑行图标按钮", outlineButton.exists && !outlineButton.text && outlineButton.hasIcon && outlineButton.inCrumbs && !outlineButton.inTopbar && outlineButton.pressed === "false" && !outlineButton.disabled, JSON.stringify(outlineButton));
-  check("S7 右侧面板默认关闭", await cdp.eval(`!document.getElementById("rightpane")`));
-  await cdp.eval(`document.getElementById("btn-right-outline").click()`);
+  check("S7 大纲入口为面包屑行图标按钮", outlineButton.exists && !outlineButton.text && outlineButton.hasIcon && outlineButton.inCrumbs && !outlineButton.inTopbar && !outlineButton.disabled, JSON.stringify(outlineButton));
+  // 2026-12-28 大纲默认展示：标题 >1 的文档打开即自动展开大纲面板（原「右侧面板默认关闭」断言随之更新）
+  check("S7 多标题文档默认展开大纲面板", outlineButton.pressed === "true"
+    && await cdp.eval(`Boolean(document.getElementById("rightpane")) && document.querySelectorAll(".rp-outline").length > 0`));
+  await cdp.eval(`document.getElementById("btn-right-outline").click()`); // 默认已开 → 先收起
+  await waitFor(async () => await cdp.eval(`!document.getElementById("rightpane")`), 3000);
+  await cdp.eval(`document.getElementById("btn-right-outline").click()`); // 再展开，后续步骤沿用原开态流程
   await waitFor(async () => await cdp.eval(`document.getElementById("rightpane")?.classList.contains("rp-open") && (document.getElementById("rightpane")?.getBoundingClientRect().width || 0) > 200 && getComputedStyle(document.querySelector(".rp-outline .rp-outline-label")).opacity === "1"`), 3000);
   const outlinePanel = await cdp.eval(`(() => {
     const pane = document.getElementById("rightpane");
@@ -587,6 +591,32 @@ try {
     rows: document.querySelectorAll(".rp-outline").length,
   }))()`);
   check("S7.2 大纲可收起为迷你指示条", miniOutline.width <= 40 && miniOutline.bars > 0 && miniOutline.rows === 0, JSON.stringify(miniOutline));
+  // 迷你大纲悬浮标题：指针停在指示条上即时弹出自绘标签，文本＝该行标题，落在面板外侧；移开即消失
+  const miniBar = await cdp.eval(`(() => {
+    const bar = document.querySelector(".rp-mini-item:not(.active)") || document.querySelector(".rp-mini-item");
+    const pane = document.getElementById("rightpane").getBoundingClientRect();
+    const r = bar.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, label: bar.getAttribute("aria-label"), nativeTitle: bar.getAttribute("title"), side: document.getElementById("rightpane").dataset.side };
+  })()`);
+  const tipBefore = await cdp.eval(`Boolean(document.querySelector(".rp-mini-tip"))`);
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: miniBar.x, y: miniBar.y });
+  await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".rp-mini-tip"))`), 3000);
+  const miniTip = await cdp.eval(`(() => {
+    const tip = document.querySelector(".rp-mini-tip");
+    if (!tip) return null;
+    const pane = document.getElementById("rightpane").getBoundingClientRect();
+    const r = tip.getBoundingClientRect();
+    const cs = getComputedStyle(tip);
+    return { text: tip.textContent, role: tip.getAttribute("role"), w: r.width, h: r.height, mid: r.top + r.height / 2, pointer: cs.pointerEvents, visible: cs.visibility };
+  })()`);
+  check("S7.2 迷你大纲悬浮前无标题标签", tipBefore === false);
+  check("S7.2 迷你大纲悬浮显示该行标题", Boolean(miniTip) && !miniBar.nativeTitle && miniTip.text === miniBar.label && miniTip.text.length > 0 && miniTip.role === "tooltip" && miniTip.pointer === "none", JSON.stringify({ miniBar, miniTip }));
+  const miniTipOnRight = miniBar.side === "right";
+  const miniTipBox = await cdp.eval(`(() => { const r = document.querySelector(".rp-mini-tip").getBoundingClientRect(); const p = document.getElementById("rightpane").getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, paneLeft: p.left, paneRight: p.right, vw: innerWidth }; })()`);
+  check("S7.2 迷你大纲标题标签贴靠指示条并落在面板外侧且不出视口", Boolean(miniTip) && Math.abs(miniTip.mid - miniBar.y) < 3 && (miniTipOnRight ? miniTipBox.right <= miniTipBox.paneLeft + 1 : miniTipBox.left >= miniTipBox.paneRight - 1) && miniTipBox.left >= 0 && miniTipBox.right <= miniTipBox.vw, JSON.stringify(miniTipBox));
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: miniTipBox.vw / 2, y: 60 });
+  await waitFor(async () => await cdp.eval(`!document.querySelector(".rp-mini-tip")`), 3000);
+  check("S7.2 迷你大纲移开指针标题标签消失", await cdp.eval(`!document.querySelector(".rp-mini-tip")`));
   await shot("03b-outline-mini.png");
   await cdp.eval(`document.getElementById("rp-toggle-collapse").click()`);
   await waitFor(async () => await cdp.eval(`document.getElementById("rightpane")?.dataset.collapsed !== "true" && document.querySelectorAll(".rp-outline").length > 0`), 3000);
@@ -652,6 +682,15 @@ try {
   check("S7.1 固定后点击外部或按 Esc 不收起", await cdp.eval(`Boolean(document.getElementById("rightpane")) && document.getElementById("rp-pin").getAttribute("aria-pressed") === "true"`));
   await cdp.eval(`document.getElementById("rp-pin").click()`);
   await waitFor(async () => await cdp.eval(`document.getElementById("rp-pin").getAttribute("aria-pressed") === "false"`), 3000);
+  // 未固定（悬浮）大纲失去焦点——点击面板外部/正文——不自动隐藏；Esc 仍可收起
+  await cdp.eval(`document.getElementById("doc-title").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))`);
+  await sleep(200);
+  check("S7.1 未固定大纲点击外部不自动隐藏", await cdp.eval(`Boolean(document.getElementById("rightpane")) && document.getElementById("rp-pin").getAttribute("aria-pressed") === "false"`));
+  await cdp.eval(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+  await waitFor(async () => await cdp.eval(`!document.getElementById("rightpane")`), 3000);
+  check("S7.1 未固定大纲 Esc 仍可收起", await cdp.eval(`!document.getElementById("rightpane")`));
+  await cdp.eval(`document.getElementById("btn-right-outline").click()`);
+  await waitFor(async () => await cdp.eval(`document.getElementById("rightpane")?.classList.contains("rp-open") && document.getElementById("rp-pin").getAttribute("aria-pressed") === "false"`), 3000);
   // 大纲单击 = 定位：滚动到标题位置（不进聚焦）
   const scrollTop0 = await cdp.eval(`document.querySelector(".doc-area")?.scrollTop || 0`);
   await cdp.eval(`document.querySelector(".rp-outline")?.click();`);
@@ -710,6 +749,42 @@ try {
   await cdp.eval(`document.getElementById("doc-title").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))`);
   await waitFor(async () => await cdp.eval(`!document.getElementById("rightpane")`), 3000);
   check("S7 点击面板外部收起", await cdp.eval(`!document.getElementById("rightpane")`));
+
+  // S7.4 窄窗顶栏：右侧按钮组塞不下时，「已保存 / 已同步」两段状态文字不得折成竖排把整组撑高、
+  // 压住面包屑行的大纲/反链/历史按钮（2026-12-27「大纲不显示了」根因：约 861–930px 宽时
+  // .topbar-right 的透明盒子盖在大纲按钮上吃掉点击）。全新空间未配同步、同步状态为空，这里补成实际长度来复现挤兑。
+  const syncTextBackup = await cdp.eval(`(() => { const el = document.getElementById("sync-state"); const prev = el.textContent; el.textContent = "已同步 12 分钟前"; return prev; })()`);
+  for (const narrowW of [900, 881]) {
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: narrowW, height: 860, deviceScaleFactor: 1, mobile: false });
+    await sleep(700);
+    const narrowTop = await cdp.eval(`(() => {
+      const hitSelf = (id) => { const b = document.getElementById(id); if (!b) return null; const r = b.getBoundingClientRect(); const t = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return Boolean(t) && (t === b || b.contains(t)); };
+      const right = document.querySelector(".topbar-right").getBoundingClientRect();
+      const pane = document.getElementById("rightpane");
+      return { rightH: Math.round(right.height), outline: hitSelf("btn-right-outline"), backlinks: hitSelf("btn-right-backlinks"), history: hitSelf("btn-right-history"), rightEdge: Math.round(right.right), vw: innerWidth, paneOpen: Boolean(pane) };
+    })()`);
+    check(`S7.4 窄窗 ${narrowW}px 顶栏右侧组不压面包屑行（大纲/反链/历史可点）`, narrowTop.rightH <= 45 && narrowTop.outline === true && narrowTop.backlinks === true && narrowTop.history === true && narrowTop.rightEdge <= narrowTop.vw, JSON.stringify(narrowTop));
+  }
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1500, height: 950, deviceScaleFactor: 1, mobile: false });
+  await cdp.eval(`document.getElementById("sync-state").textContent = ${JSON.stringify(syncTextBackup)}`);
+  await sleep(700);
+
+  // S7.3 非笔记页面不渲染上一份文档的大纲残留：设置页签/新标签页隐藏，回到文档视图自动恢复（面板状态保留）
+  await cdp.eval(`document.getElementById("btn-right-outline").click()`);
+  await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("rightpane")) && document.querySelectorAll(".rp-outline").length > 0`), 3000);
+  await cdp.eval(`window.__bnApp.openSettingsTab()`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.view === "settings"`), 6000);
+  check("S7.3 设置页签不渲染上一份文档的大纲面板", await cdp.eval(`!document.getElementById("rightpane") && document.querySelector(".workarea")?.dataset.mPane === undefined`));
+  await cdp.eval(`window.__bnApp.closeSettingsTab()`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.view === "doc" && Boolean(document.getElementById("rightpane")) && document.querySelectorAll(".rp-outline").length > 0`), 6000);
+  check("S7.3 回到文档视图大纲面板自动恢复", await cdp.eval(`Boolean(document.getElementById("rightpane")) && document.querySelectorAll(".rp-outline").length > 0`));
+  await cdp.eval(`window.__bnApp.openNewTab()`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.view === "newtab"`), 6000);
+  check("S7.3 新标签页同样不渲染大纲面板", await cdp.eval(`!document.getElementById("rightpane")`));
+  await cdp.eval(`window.__bnApp.closeNewTab()`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.view === "doc" && Boolean(document.getElementById("rightpane"))`), 6000);
+  await cdp.eval(`document.getElementById("btn-right-outline").click()`);
+  await waitFor(async () => await cdp.eval(`!document.getElementById("rightpane")`), 3000);
 
   // ---------- S8 Ctrl+K 全库搜索 ----------
   await cdp.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }))`);
@@ -1026,14 +1101,14 @@ try {
     return {
       labels: actions.map((action) => action.label),
       icons: actions.every((action) => action.hasIcon),
-      deleteDanger: actions[2]?.danger === true,
+      deleteDanger: actions[3]?.danger === true,
       toolbarLabel: menu.querySelector(".bn-menu-actions")?.getAttribute("aria-label"),
       width: Math.round(menu.getBoundingClientRect().width),
       duplicateActions: listLabels.some((label) => ["固定", "取消固定", "重命名", "删除", "删除文档"].includes(label)),
     };
   })()`);
-  check("S9.10 笔记菜单顶部为固定、重命名、删除图标操作",
-    JSON.stringify(noteMenu.labels) === JSON.stringify(["固定", "重命名", "删除"])
+  check("S9.10 笔记菜单快捷条为右侧栏、固定、重命名、删除图标操作",
+    JSON.stringify(noteMenu.labels) === JSON.stringify(["右侧栏", "固定", "重命名", "删除"])
       && noteMenu.icons && noteMenu.deleteDanger && noteMenu.toolbarLabel === "笔记操作"
       && noteMenu.width >= 260 && noteMenu.width <= 300 && !noteMenu.duplicateActions,
     JSON.stringify(noteMenu));
@@ -1447,7 +1522,7 @@ try {
   check("S11 主题切换", themeBefore !== themeAfter, `${themeBefore} → ${themeAfter}`);
 
   // ---------- S11.1 已移除主题 ----------
-  await cdp.eval(`document.getElementById("btn-settings").click();`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog();`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".settings-overlay"))`), 5000);
   const removedTheme = await cdp.eval(`(() => {
     const hasOption = [...document.querySelectorAll(".cfg-seg button")]
@@ -1537,7 +1612,7 @@ try {
   // ---------- S11.2 主题色配置 ----------
   // 个性化主题色写的是规范令牌内联 --primary；旧名 --accent 是它的别名（theme.css），
   // 所以内联值读 --primary、计算值读 --accent，两头都验
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".cfg-swatch"))`), 5000);
   await cdp.eval(`document.querySelector('.cfg-swatch[data-accent="#3e6b5f"]')?.click()`);
   await sleep(150);
@@ -1572,7 +1647,7 @@ try {
   await cdp.send("Page.reload", { ignoreCache: true });
   await waitFor(async () => await cdp.eval(`window.__bnApp?.currentDocId && document.documentElement.style.getPropertyValue("--primary").trim() === "#7c5cbf"`), 10000);
   check("S11.2 刷新后保留自定义主题色", await cdp.eval(`localStorage.getItem("bn.accent") === "#7c5cbf" && getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() === "#7c5cbf"`));
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("theme-accent-reset"))`), 5000);
   await cdp.eval(`document.getElementById("theme-accent-reset")?.click()`);
   await sleep(150);
@@ -1597,7 +1672,7 @@ try {
       checked: document.getElementById("tab-accent-line")?.getAttribute("aria-checked"),
     };
   })()`);
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("tab-accent-line"))`), 5000);
   const tabLineDefault = await readTabLine();
   check("S11.2b 页签顶线默认显示", tabLineDefault.checked === "true" && tabLineDefault.shown === true
@@ -1614,7 +1689,7 @@ try {
   const tabLineOffReloaded = await readTabLine();
   check("S11.2b 刷新后仍隐藏", tabLineOffReloaded.shown === false && tabLineOffReloaded.attr === "off"
     && tabLineOffReloaded.display === "none", JSON.stringify(tabLineOffReloaded));
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("tab-accent-line"))`), 5000);
   await cdp.eval(`document.getElementById("tab-accent-line").click()`);
   await sleep(150);
@@ -1625,16 +1700,26 @@ try {
   await cdp.eval(`window.__bnApp.closeSettings()`);
 
   // ---------- S11.3 界面字体与字号 ----------
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("ui-font-family"))`), 5000);
-  await cdp.eval(`(() => {
-    const family = document.getElementById("ui-font-family");
-    family.value = "serif";
-    family.dispatchEvent(new Event("change", { bubbles: true }));
-    const size = document.getElementById("ui-font-size");
-    size.value = "16";
-    size.dispatchEvent(new Event("change", { bubbles: true }));
-    return true;
+  // Base UI Select 驱动（同 S16）：点开触发器 → 浮层选项按文案点选；旧版原生 select 驱动已随设置页 Radix 化失效
+  const fontPicked = await cdp.eval(`(async () => {
+    const pick = async (triggerId, label) => {
+      const trigger = document.getElementById(triggerId);
+      if (!trigger) return false;
+      trigger.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      trigger.click();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const target = [...document.querySelectorAll('[data-slot="select-item"]')].find((el) => el.textContent.trim() === label);
+      if (!target) return false;
+      target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      target.click();
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      return true;
+    };
+    const family = await pick("ui-font-family", "宋体（思源宋体）");
+    const size = await pick("ui-font-size", "16 px");
+    return { family, size };
   })()`);
   await waitFor(async () => await cdp.eval(`getComputedStyle(document.body).fontSize === "16px" && getComputedStyle(document.body).fontFamily.includes("Songti SC")`), 3000);
   const fontConfig = await cdp.eval(`(() => ({
@@ -1649,11 +1734,11 @@ try {
     fontConfig.inlineFamily.includes("Songti SC") && fontConfig.inlineSize === "16px"
       && fontConfig.computedFamily.includes("Songti SC") && fontConfig.computedSize === "16px"
       && fontConfig.savedFamily === "serif" && fontConfig.savedSize === "16",
-    JSON.stringify(fontConfig));
+    JSON.stringify({ ...fontConfig, fontPicked }));
   await cdp.send("Page.reload", { ignoreCache: true });
   await waitFor(async () => await cdp.eval(`window.__bnApp?.currentDocId && getComputedStyle(document.body).fontSize === "16px"`), 10000);
   check("S11.3 刷新后保留字体配置", await cdp.eval(`localStorage.getItem("bn.fontFamily") === "serif" && localStorage.getItem("bn.fontSize") === "16" && getComputedStyle(document.body).fontFamily.includes("Songti SC")`));
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("ui-font-reset"))`), 5000);
   await cdp.eval(`document.getElementById("ui-font-reset").click()`);
   await sleep(150);
@@ -1905,7 +1990,7 @@ try {
   check("S12.7 切回页签后插件配置状态保留", await waitFor(inFixtureTab, 5000) && await cdp.eval(`document.querySelector(${JSON.stringify(`${FIXTURE_PANEL} #fixture-api-key`)})?.value === "fixture-secret" && document.querySelector(${JSON.stringify(`${FIXTURE_PANEL} #fixture-state`)})?.textContent === "已保存"`));
   await shot("08c-plugin-settings.png");
   // 设置导航不再列页签形态的插件面板；打开设置也不把面板从页签里搬走
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".settings-nav-item"))`), 5000);
   const navKept = await cdp.eval(`(() => ({
     listed: Boolean(document.querySelector(${JSON.stringify(`.settings-nav-item[data-tab-id="plugin:${FIXTURE_KEY}"]`)})),
@@ -1916,7 +2001,7 @@ try {
   await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 3000);
 
   // ---------- S12.9 设置中的插件管理：清单 / 启停 / 配置入口 ----------
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent.includes("插件管理"))`), 5000);
   await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("插件管理"))?.click()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-plugin-name="siyuan-ui-fixture"]'))`), 5000);
@@ -2099,7 +2184,7 @@ try {
   await cdp.eval(`window.__bnApp.switchSpace("default")`);
   await waitFor(async () => await cdp.eval(`window.__bnApp.spaceId === "default" && window.__bnApp.boot.docs.length > 0`), 8000);
   const defaultDocCount = await cdp.eval(`window.__bnApp.boot.docs.length`);
-  await cdp.eval(`window.__bnApp.openSettings("spaces")`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog("spaces")`);
   await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("migrate-from") && document.getElementById("migrate-to"))`), 5000);
   const openLocationUi = await cdp.eval(`(() => {
     const app = window.__bnApp;
@@ -2152,7 +2237,7 @@ try {
   await cdp.send("Page.reload", { ignoreCache: true });
   await waitFor(async () => await cdp.eval(`window.__bnApp.spaceId === ${JSON.stringify(uiSpace.id)} && window.__bnApp.boot.docs.length === ${defaultDocCount} && window.__bnApp.currentDocId`), 10000);
   check("S13 刷新后保留当前空间与文档", await cdp.eval(`window.__bnApp.spaceId === ${JSON.stringify(uiSpace.id)} && window.__bnApp.boot.docs.length === ${defaultDocCount}`));
-  await cdp.eval(`window.__bnApp.openSettings("spaces")`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog("spaces")`);
   await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("delete-space-default"))`), 5000);
   const deleteSpaceUi = await cdp.eval(`(() => {
     window.__bnDeleteConfirm = "";
@@ -2505,32 +2590,50 @@ try {
     JSON.stringify(previewPinned));
 
   // ---------- S16 界面语言：中文基线 → English → 中文恢复 ----------
-  await cdp.eval(`window.__bnApp.openSettings("appearance")`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog("appearance")`);
   const languageSelectorReady = await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("ui-language"))`), 5000);
   if (!languageSelectorReady) throw new Error("S16 语言选择器未渲染");
+  // Base UI Select（shadcn 封装）驱动：点开触发器 → 浮层选项按文案点选；语言选项断言改为浮层选项清单。
+  // 旧版按原生 <select> 驱动（select.value=… / change 事件 / select.options）已随设置页 Radix 化（b66d3c6）失效。
   const englishUi = await cdp.eval(`(async () => {
-    const select = document.getElementById("ui-language");
-    select.value = "en";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    const trigger = document.getElementById("ui-language");
+    if (!trigger) return null;
+    trigger.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    trigger.click();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const items = [...document.querySelectorAll('[data-slot="select-item"]')];
+    const languageOptions = items.map((el) => el.textContent.trim());
+    const target = items.find((el) => el.textContent.trim() === "English");
+    if (!target) {
+      return { lang: document.documentElement.lang, saved: localStorage.getItem("bn.lang"), languageOptions, settingsTitle: document.getElementById("btn-settings")?.getAttribute("title"), notebookLabel: document.getElementById("sb-new-nb")?.getAttribute("aria-label") };
+    }
+    target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    target.click();
+    await new Promise((resolve) => setTimeout(resolve, 120));
     return {
       lang: document.documentElement.lang,
       saved: localStorage.getItem("bn.lang"),
       settingsTitle: document.getElementById("btn-settings")?.getAttribute("title"),
       notebookLabel: document.getElementById("sb-new-nb")?.getAttribute("aria-label"),
-      languageOptions: [...select.options].map((option) => option.value),
+      languageOptions,
     };
   })()`);
   check("S16 切换到英文并持久化语言偏好",
     englishUi.lang === "en" && englishUi.saved === "en"
       && englishUi.settingsTitle === "Settings" && englishUi.notebookLabel === "New notebook"
-      && englishUi.languageOptions.includes("zh-CN") && englishUi.languageOptions.includes("en"),
+      && englishUi.languageOptions.includes("简体中文") && englishUi.languageOptions.includes("English"),
     JSON.stringify(englishUi));
   const chineseUi = await cdp.eval(`(async () => {
-    const select = document.getElementById("ui-language");
-    select.value = "zh-CN";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    const trigger = document.getElementById("ui-language");
+    if (!trigger) return null;
+    trigger.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    trigger.click();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const target = [...document.querySelectorAll('[data-slot="select-item"]')].find((el) => el.textContent.trim() === "简体中文");
+    if (!target) return null;
+    target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    target.click();
+    await new Promise((resolve) => setTimeout(resolve, 120));
     return {
       lang: document.documentElement.lang,
       saved: localStorage.getItem("bn.lang"),

@@ -48,7 +48,7 @@
 .bnhome-btn {
   appearance: none;
   border: 1px solid var(--border);
-  background: var(--card);
+  background: var(--surface-raised);
   color: var(--fg);
   border-radius: 8px;
   padding: 6px 12px;
@@ -96,7 +96,7 @@
   padding: 8px 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: var(--card);
+  background: var(--surface-sunken);
   color: var(--fg);
   font: inherit;
   font-size: 13px;
@@ -126,7 +126,7 @@
   padding: 6px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: var(--panel);
+  background: var(--surface-overlay);
   max-height: 240px;
   overflow-y: auto;
 }
@@ -227,7 +227,7 @@
 .bnhome-sec--card {
   border: 1px solid var(--border);
   border-radius: 14px;
-  background: var(--bg);
+  background: var(--surface-sunken);
   padding: 10px 12px;
 }
 
@@ -245,7 +245,7 @@
 .bnhome-detail:not(:empty) {
   border: 1px solid var(--border);
   border-radius: 14px;
-  background: var(--bg);
+  background: var(--surface-sunken);
   padding: 10px 12px;
 }
 

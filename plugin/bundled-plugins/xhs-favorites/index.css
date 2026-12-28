@@ -5,7 +5,7 @@
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--bg-panel);
+  background: var(--surface-sunken);
   color: var(--text);
   font: inherit;
 }

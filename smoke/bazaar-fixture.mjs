@@ -143,7 +143,7 @@ export async function startBazaarFixture() {
     makeEntry("sneaky", "1.0.0", "packages/sneaky.zip", packs.sneaky),
     makeEntry("liar", "1.0.0", "packages/liar.zip", packs.liar),
     makeEntry("no-hash", "1.0.0", "packages/no-hash.zip", packs.noHash, { sha256: undefined }),
-    // 与内置条目撞名且版本更低（内置 homepage 是 0.2.0）：较新的仍是内置，这条不该出现在目录里。
+    // 与内置条目撞名且版本更低（内置 homepage 是 0.3.0）：较新的仍是内置，这条不该出现在目录里。
     // 远程版本更高时顶替内置的情形见 smoke_bazaar.mjs 的撞名段。
     makeEntry("homepage", "0.1.0", "packages/fixture-pack-1.0.0.zip", packs.v1),
     makeEntry("slow-pack", "1.0.0", "packages/slow.zip", packs.slow),

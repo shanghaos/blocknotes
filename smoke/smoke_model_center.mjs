@@ -185,7 +185,7 @@ try {
   };
 
   // 主题固定为亮色：默认主题跟随系统，logo 反相断言需要一个确定的起点
-  await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `localStorage.setItem("bn.theme", "light");` });
+  await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `try { localStorage.setItem("bn.theme", "light"); } catch {}` });
   await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/` });
   await waitFor(async () => await cdp.eval(`Boolean(window.__bnApp && window.__bnApp.boot?.docs?.length)`), 20000);
 
@@ -198,7 +198,7 @@ try {
   check("REST 创建提供方", r.status === 201 && Boolean(providerId));
 
   // 打开设置 → 模型中心页
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   const pageTab = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-tab-id="plugin-page:${PLUGIN_NAME}"]'))`), 10000);
   check("设置页出现模型中心页签（默认插件已加载）", pageTab);
   await cdp.eval(`document.querySelector('[data-tab-id="plugin-page:${PLUGIN_NAME}"]').click()`);
@@ -249,6 +249,11 @@ try {
     });
   })()`);
   const logoOf = (logos, name) => logos.find((logo) => logo.name === name);
+  // 图标由内核逐张伺服，等全部解码完再断言（避免图片尚未加载完的竞态）
+  await waitFor(async () => {
+    const list = await catalogLogos();
+    return list.length === directory.providers.length && list.every((logo) => logo.kind !== "IMG" || logo.loaded);
+  }, 8000, 100);
   const vendorLogos = await catalogLogos();
   const vendorImages = vendorLogos.filter((logo) => logo.kind === "IMG");
   check("厂商行首都有 logo 且图片加载成功",
@@ -333,7 +338,7 @@ try {
   // 重开页面（关闭再打开设置）触发重挂，拿最新数据
   await cdp.eval(`document.querySelector(".settings-close")?.click()`);
   await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 3000);
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-tab-id="plugin-page:${PLUGIN_NAME}"]'))`), 5000);
   await cdp.eval(`document.querySelector('[data-tab-id="plugin-page:${PLUGIN_NAME}"]').click()`);
   const modelsShown = await waitFor(async () => await cdp.eval(`(document.querySelector(".mc-card[data-provider-id='${providerId}'] .mc-card-models")?.textContent || "").includes("glm-fixture-pro")`), 8000);
@@ -388,7 +393,7 @@ try {
   // 重开设置页触发重挂，拿最新的卡片
   await cdp.eval(`document.querySelector(".settings-close")?.click()`);
   await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 3000);
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-tab-id="plugin-page:${PLUGIN_NAME}"]'))`), 5000);
   await cdp.eval(`document.querySelector('[data-tab-id="plugin-page:${PLUGIN_NAME}"]').click()`);
   const cardLogosReady = await waitFor(async () => await cdp.eval(`(() => {

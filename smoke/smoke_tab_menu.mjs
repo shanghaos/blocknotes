@@ -347,8 +347,9 @@ try {
   check("S8 关闭插件页签回文档视图且文档页签保留", s.pluginTab === null && s.view === "doc" && s.tabs.length === 2, JSON.stringify(s));
 
   // ---------- S9 设置页签：主区不渲染面包屑行，设置面板顶到页签条下 ----------
-  // 面包屑行（文档路径 + 右栏工具）只属于文档视图；固定态右栏在文档视图靠负 top
-  // 上移一个面包屑高度去对齐侧栏顶，没有面包屑行时改留 4px 缝
+  // 面包屑行（文档路径 + 右栏工具）只属于文档视图；右栏（含固定态）在非文档视图一律不渲染
+  // （2026-12-26 用户反馈收紧：非笔记页面不残留上一份文档的大纲，固定态不再随纸面顶缘落位），
+  // 回到文档视图固定态右栏恢复负 top 对齐侧栏顶。
   const layoutState = () => cdp.eval(`(() => {
     const docArea = document.querySelector(".doc-area");
     const docAreaStyle = docArea ? getComputedStyle(docArea) : null;
@@ -364,15 +365,17 @@ try {
       rpToolbar: Boolean(document.querySelector(".rp-toolbar")),
       marginTop: docAreaStyle?.marginTop ?? null,
       topRadius: docAreaStyle?.borderTopLeftRadius ?? null,
+      paneMounted: Boolean(pane),
       pinned: pane?.classList.contains("rp-pinned") || false,
       paneTop: pane ? getComputedStyle(pane).top : null,
+      reserve: getComputedStyle(document.querySelector(".workarea")).getPropertyValue("--rp-reserve").trim(),
     };
   })()`);
 
-  // 前置：停在甲的文档视图，大纲面板固定
+  // 前置：停在甲的文档视图，大纲面板固定（2026-12-28 起多标题文档会默认展开大纲，只在未开时补点）
   await openDoc(docA.id);
   await waitFor(async () => await cdp.eval(`window.__bnApp.currentDocId === "${docA.id}" && window.__bnApp.view === "doc"`), 15000);
-  await cdp.eval(`document.getElementById("btn-right-outline").click()`);
+  await cdp.eval(`(() => { const b = document.getElementById("btn-right-outline"); if (b.getAttribute("aria-pressed") !== "true") b.click(); })()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("rightpane"))`), 8000);
   await cdp.eval(`document.getElementById("rp-pin").click()`);
   await waitFor(async () => await cdp.eval(`document.getElementById("rightpane")?.classList.contains("rp-pinned")`), 8000);
@@ -382,7 +385,7 @@ try {
       && docView.pinned && docView.paneTop === "-45px", JSON.stringify(docView));
 
   // 设置浮层 →「在页签中打开」转入主区页签
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("#settings-overlay .settings-maximize"))`), 5000);
   await cdp.eval(`document.querySelector("#settings-overlay .settings-maximize").click()`);
   // 上边距带过渡：等计算值落定再采样
@@ -395,8 +398,9 @@ try {
   check("S9 设置视图不渲染面包屑行，面板自留 4px 缝并收顶角",
     !settingsView.crumbs && !settingsView.rpToolbar && settingsView.dataView === "settings"
       && settingsView.marginTop === "4px" && settingsView.topRadius === "12px", JSON.stringify(settingsView));
-  check("S9 固定态右栏随纸面顶缘落位（不再上移一个面包屑高度）",
-    settingsView.pinned && settingsView.paneTop === "4px", JSON.stringify({ pinned: settingsView.pinned, paneTop: settingsView.paneTop }));
+  check("S9 固定态右栏在设置视图也不渲染，纸面不再留固定让位",
+    settingsView.paneMounted === false && settingsView.reserve === "0px",
+    JSON.stringify({ paneMounted: settingsView.paneMounted, pinned: settingsView.pinned, paneTop: settingsView.paneTop, reserve: settingsView.reserve }));
 
   // 设置页签右键仅「关闭」；关闭后回文档视图，面包屑行与右栏几何复原
   await cdp.eval(`(() => {
@@ -452,7 +456,7 @@ try {
   s95 = await snap();
   check("S9.5 双击插件页签关闭并回文档视图", dblPluginFired && s95.pluginTab === null && s95.view === "doc", JSON.stringify(s95));
   // 设置页签：双击 → 收掉并回文档视图
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("#settings-overlay .settings-maximize"))`), 5000);
   await cdp.eval(`document.querySelector("#settings-overlay .settings-maximize").click()`);
   await waitFor(async () => await cdp.eval(`window.__bnApp.view === "settings" && Boolean(document.querySelector("#tabs .tab[data-settings-tab]"))`), 5000);

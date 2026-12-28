@@ -1,0 +1,23 @@
+{
+  "name": "source-dir",
+  "displayName": {
+    "default": "Source Folder",
+    "zh_CN": "所在目录",
+    "en_US": "Source Folder"
+  },
+  "description": {
+    "default": "A column next to the note list that lists the files in the folder of a Markdown file opened from the desktop (file association): click a note to open it, with already-imported notes marked and reopening jumping back to the existing note; notes whose source file changed since import are flagged for re-import. Data comes from kernel endpoints anchored on the document's recorded source path; the plugin never touches the file system and needs no companion service.",
+    "zh_CN": "打开本地 Markdown 文件（桌面壳文件关联）后，在左侧文档列表旁列出一栏，显示该文件所在目录下的文件：点一下即可打开同目录的另一篇，已导入的会标出、再点回到原文档，源文件在导入后改过的标「已修改」并可重新导入。数据来自内核以文档来源路径为锚的端点，插件不碰文件系统，无需伴生服务。",
+    "en_US": "A column next to the note list that lists the files in the folder of a Markdown file opened from the desktop (file association): click a note to open it, with already-imported notes marked and reopening jumping back to the existing note; notes whose source file changed since import are flagged for re-import. Data comes from kernel endpoints anchored on the document's recorded source path; the plugin never touches the file system and needs no companion service."
+  },
+  "version": "0.1.1",
+  "author": "blocknotes",
+  "api": "blocknotes",
+  "engines": { "blocknotes": ">=0.9.0" },
+  "main": "index.js",
+  "css": "index.css",
+  "capabilities": ["notes:read", "notes:write"],
+  "platforms": ["desktop"],
+  "frontends": ["all"],
+  "backends": ["all"]
+}

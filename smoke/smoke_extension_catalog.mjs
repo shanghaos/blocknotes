@@ -112,7 +112,11 @@ try {
   console.log("[A] 目录与单一出处");
   let r = await api(appPort, "GET", "/api/extensions/catalog");
   const catalog = r.data;
-  check("GET /api/extensions/catalog", r.status === 200 && catalog?.catalogVersion === 8);
+  check("GET /api/extensions/catalog", r.status === 200 && catalog?.catalogVersion === 11);
+  // 面板条目 slot 约定（2026-12-28）：registerPane / registerLeftPane 条目支持 slot 字段，
+  // 工具条切换键图标随用户图标包（与 settingsPages 同约定）
+  check("面板契约教 slot 字段", ["panes", "leftPanes"].every((id) => (catalog.contributions || []).some((c) => c.id === id && c.shape.includes("slot?"))),
+    JSON.stringify((catalog?.contributions || []).filter((c) => ["panes", "leftPanes"].includes(c.id))));
   check("缝与 seams.rs 同源", JSON.stringify(catalog?.seams?.names) === JSON.stringify(["llm", "agent", "search"]));
   check("钩子与 hooks.rs 同源", JSON.stringify(catalog?.hooks?.events) === JSON.stringify(["tool:before", "turn:before"]));
   check("每个缝都有提供方契约", (catalog?.seams?.contracts || []).length === 3
@@ -122,8 +126,12 @@ try {
     && (catalog.service.placeholders || []).some((p) => p.name === "{kernel_exe}"));
   // 插件工坊章节（M6 §3.11）：流程与草稿约束教给 Agent
   const studio = catalog?.studio || {};
-  check("目录带插件工坊章节", ["flow", "draftLimits", "manifestMinimal", "iconSlots", "theme", "install"].every((key) => typeof studio[key] === "string" && studio[key].length > 0)
+  check("目录带插件工坊章节", ["flow", "draftLimits", "manifestMinimal", "iconSlots", "theme", "uiStyles", "install"].every((key) => typeof studio[key] === "string" && studio[key].length > 0)
     && studio.flow.includes("notes_plugin_draft_preview") && studio.install.includes("confirm: true"), JSON.stringify(studio).slice(0, 120));
+  // 界面样式约定（插件复用宿主主题与背景，2026-12-27）：表面令牌、根不涂底、派生色规矩与 SDK 入口教给 Agent
+  check("目录带界面样式约定", typeof studio.uiStyles === "string" && studio.uiStyles.includes("--surface-raised")
+    && studio.uiStyles.includes("--surface-overlay") && studio.uiStyles.includes("theme:changed") && studio.uiStyles.includes("useTheme"),
+    JSON.stringify(studio.uiStyles || "").slice(0, 120));
   // 端类型声明（platforms，2026-12-22）：manifestFields 教字段语义与忽略 frontends/backends
   check("目录带端类型声明", typeof catalog?.manifestFields?.platforms === "string" && catalog.manifestFields.platforms.includes("ctx.platform")
     && typeof catalog?.manifestFields?.frontendsBackends === "string" && catalog.manifestFields.frontendsBackends.includes("platforms"),
@@ -139,6 +147,7 @@ try {
   check("?format=markdown 渲染稿", mdRes.status === 200 && (mdRes.headers.get("content-type") || "").includes("text/markdown"));
   check("渲染稿含缝/钩子/贡献点三节", markdown.includes("## 缝") && markdown.includes("## 决断钩子") && markdown.includes("## 贡献点"));
   check("渲染稿含插件工坊章节", markdown.includes("## 插件工坊") && markdown.includes("notes_plugin_draft_preview") && markdown.includes("confirm: true"));
+  check("渲染稿含界面样式约定", markdown.includes("界面样式约定") && markdown.includes("--surface-raised") && markdown.includes("theme:changed"));
   check("渲染稿列技能而不内联正文", markdown.includes("## 技能") && markdown.includes("publish-plugin") && markdown.includes('section: "skills"') && !markdown.includes("## 第 1 步"));
   check("渲染稿在 8k token 预算内（<24k 字符）", markdown.length < 24_000, String(markdown.length));
 

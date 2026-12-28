@@ -9,7 +9,7 @@ import { llmComplete, llmEmbed, llmModels, llmStream } from "../llm/client.js";
 import { promptSecret } from "../secret-prompt.jsx";
 import {
   agentContextRegistry, blockMenuRegistry, blockRenderRegistry, commandsRegistry, docKindsRegistry,
-  panesRegistry, paneUi, searchProvidersRegistry, settingsPagesRegistry, slashRegistry, topbarRegistry,
+  leftPanesRegistry, leftPaneUi, panesRegistry, paneUi, searchProvidersRegistry, settingsPagesRegistry, slashRegistry, topbarRegistry,
   DOC_KIND_RE, ENVELOPE_LANG,
 } from "./registry.js";
 import { LIMITS, cloneBlocks } from "../../../core.mjs";
@@ -36,7 +36,7 @@ export function contextShape() {
     events: [...EVENT_NAMES].sort(),
     registries: [
       "docks", "topbar", "commands", "settingsPages", "slash",
-      "blockRender", "blockMenu", "docKinds", "panes", "agentContext", "searchProviders",
+      "blockRender", "blockMenu", "docKinds", "panes", "leftPanes", "agentContext", "searchProviders",
     ],
   };
 }
@@ -173,6 +173,33 @@ export function createPluginContext({ host, entry }) {
         paneUi.openPane(id);
       },
       closePane: () => paneUi.closePane(),
+      // 左栏面板槽位（第十三张表，2026-12-26）：文档列表与正文之间的常驻列，条目字段同右栏面板。
+      // 与右栏的差别在壳层语义：同一时刻只展示一个条目、换文档不自动收起、开合随应用偏好恢复。
+      registerLeftPane: (entry) => {
+        const id = entry?.id;
+        if (!id || typeof id !== "string") throw new Error("registerLeftPane 需要 id（字符串）");
+        if (leftPanesRegistry.get(id)) throw new Error(`左栏面板 id 已被登记：${id}`);
+        const num = (value) => (Number.isFinite(value) ? value : null);
+        const undo = leftPanesRegistry.register({
+          id,
+          title: entry?.title || id,
+          icon: entry?.icon || "🧩",
+          order: num(entry?.order) ?? 100,
+          docScoped: Boolean(entry?.docScoped),
+          minWidth: num(entry?.minWidth),
+          maxWidth: num(entry?.maxWidth),
+          component: typeof entry?.component === "function" ? entry.component : null,
+          mount: typeof entry?.mount === "function" ? entry.mount : null,
+          unmount: typeof entry?.unmount === "function" ? entry.unmount : null,
+        }, name);
+        host.trackUndo(name, undo);
+        return undo;
+      },
+      openLeftPane: (id) => {
+        if (!leftPanesRegistry.get(id)) throw new Error(`左栏面板不存在：${id}`);
+        leftPaneUi.openPane(id);
+      },
+      closeLeftPane: () => leftPaneUi.closePane(),
       toast: (message, tone) => toast(message, tone),
       // 密钥录入（M4 §3.3）：弹窗由内核渲染，值直达内核密钥库，插件只拿到「已设置」。
       // options: { title, label, providerId, anchor } → Promise<{ ok, cleared?, hasApiKey? }>

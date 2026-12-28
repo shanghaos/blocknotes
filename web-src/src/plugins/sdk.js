@@ -60,6 +60,7 @@ import {
 import { createPortal, flushSync } from "react-dom";
 import { createRoot, hydrateRoot } from "react-dom/client";
 import { jsx, jsxs } from "react/jsx-runtime";
+import { useTheme, themeVar } from "./theme.js";
 
 export {
   // react
@@ -97,6 +98,11 @@ export {
   // react/jsx-runtime（自动 JSX 运行时的插件）
   jsx,
   jsxs,
+  // 主题入口（「插件复用宿主主题和背景」2026-12-27）：useTheme 订阅亮暗/主题色/主题插件/
+  // 减少动态/壁纸，themeVar 读主题变量计算值（canvas 绘图用）；变化还会派发 window 的
+  // theme:changed 事件（非 React 插件用）
+  useTheme,
+  themeVar,
 };
 
 // 侧效应占位：保持入口模块含副作用，防止产物被进一步摇树

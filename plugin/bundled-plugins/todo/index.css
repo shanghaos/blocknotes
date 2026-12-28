@@ -1,5 +1,8 @@
 /* todo 样式：取色全部走宿主 theme.css 令牌（--foreground/--muted-foreground/--border/
- * --card/--popover/--accent/--primary/--destructive/--radius），不写死主题色，亮暗自动适配。
+ * --accent/--primary/--destructive/--radius + 表面令牌 --surface-raised/--surface-overlay，
+ * 约定见扩展目录「界面样式约定」），不写死主题色，亮暗自动适配；壁纸开着时表面令牌
+ * 自动半透明，与宿主一起透出背景。规则：根元素不涂底；纸面上的卡片用 raised，
+ * 对话框/下拉用 overlay；弹窗内部的实色面（--card）不吃壁纸，保持不动。
  * .td- 前缀避免与宿主冲突；按钮复用全局 .bn-btn。
  * 任务条的藕粉/蓝灰/浅灰蓝/薄荷是语义色（非主题色），用 color-mix 融进卡片底，亮暗皆可读。 */
 
@@ -11,13 +14,13 @@
   min-height: 0;
 }
 
+/* 根不涂底：页签本身就在宿主纸面（--surface-paper）上，再涂一层壁纸开着时会成双层 */
 .td-app {
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
   color: var(--foreground);
-  background: var(--card);
 }
 
 .td-icon { display: block; flex: none; }
@@ -66,7 +69,7 @@
   max-width: 260px;
 }
 .td-list-name:hover { background: var(--accent-soft); }
-.td-list-name:focus { outline: none; border-color: var(--accent); background: var(--popover); }
+.td-list-name:focus { outline: none; border-color: var(--accent); background: var(--surface-raised); }
 .td-count-badge {
   font-size: 12px;
   color: var(--muted-foreground);
@@ -108,7 +111,7 @@
 
 /* ---------- 日历 ---------- */
 .td-calendar {
-  background: var(--popover);
+  background: var(--surface-raised);
   border: 1px solid var(--border);
   border-radius: var(--radius, 12px);
   padding: 14px 12px 10px;
@@ -128,7 +131,7 @@
 .td-today-btn {
   appearance: none;
   border: 1px solid var(--border);
-  background: var(--card);
+  background: var(--surface-raised);
   color: var(--foreground);
   font: inherit;
   font-size: 12px;
@@ -345,10 +348,10 @@
   min-height: 40px;
   transition: opacity 0.15s ease;
 }
-.td-color-peach { --td-task-color: #e8a07a; --td-task-bg: color-mix(in srgb, #e8a07a 13%, var(--popover)); }
-.td-color-blue  { --td-task-color: #8fa8c8; --td-task-bg: color-mix(in srgb, #8fa8c8 15%, var(--popover)); }
-.td-color-gray  { --td-task-color: #9aa6ad; --td-task-bg: color-mix(in srgb, #9aa6ad 12%, var(--popover)); }
-.td-color-mint  { --td-task-color: #7fb79a; --td-task-bg: color-mix(in srgb, #7fb79a 13%, var(--popover)); }
+.td-color-peach { --td-task-color: #e8a07a; --td-task-bg: color-mix(in srgb, #e8a07a 13%, var(--surface-raised)); }
+.td-color-blue  { --td-task-color: #8fa8c8; --td-task-bg: color-mix(in srgb, #8fa8c8 15%, var(--surface-raised)); }
+.td-color-gray  { --td-task-color: #9aa6ad; --td-task-bg: color-mix(in srgb, #9aa6ad 12%, var(--surface-raised)); }
+.td-color-mint  { --td-task-color: #7fb79a; --td-task-bg: color-mix(in srgb, #7fb79a 13%, var(--surface-raised)); }
 .td-task.is-done { opacity: 0.5; }
 .td-task.is-done .td-task-title { text-decoration: line-through; }
 .td-task[draggable='true'] { cursor: grab; }
@@ -495,7 +498,7 @@
   width: min(460px, 100%);
   max-height: 90%;
   overflow: auto;
-  background: var(--popover);
+  background: var(--surface-overlay);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg, 16px);
   padding: 18px 20px 16px;
@@ -613,7 +616,7 @@
 
 /* ---------- 任务详情面板（最右栏；点任务行选中） ---------- */
 .td-detail {
-  background: var(--popover);
+  background: var(--surface-raised);
   border: 1px solid var(--border);
   border-radius: var(--radius, 12px);
   display: flex;

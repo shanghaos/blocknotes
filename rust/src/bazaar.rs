@@ -66,7 +66,7 @@ pub const STAGING_DIR: &str = ".bazaar-staging";
 pub const MARKER_FILE: &str = "blocknotes-market.json";
 /// 空间插件目录内的默认安装标记：首次挂载装好指定内置包后写入，之后不再自动补装。
 const DEFAULT_PLUGINS_MARKER: &str = ".blocknotes-default-plugins.json";
-const DEFAULT_PLUGIN_NAMES: [&str; 12] = ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent", "knowledge-graph", "theme-sepia", "xhs-favorites", "rss-reader", "todo"];
+const DEFAULT_PLUGIN_NAMES: [&str; 13] = ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper", "feishu-collector", "model-center", "agent", "knowledge-graph", "theme-sepia", "xhs-favorites", "rss-reader", "todo", "source-dir"];
 const REMOTE_TTL_MS: i64 = 6 * 3600 * 1000;
 const REMOTE_STALE_MS: i64 = 24 * 3600 * 1000;
 const REFRESH_RETRY_MS: i64 = 5 * 60 * 1000;
@@ -1721,6 +1721,35 @@ mod tests {
             ("plugin.json".into(), format!(r#"{{ "name": "{name}", "version": "{version}" }}"#).into_bytes()),
             ("index.js".into(), b"module.exports = class {}".to_vec()),
         ]
+    }
+
+    /// 防漂移：内置目录登记的版本必须与插件包内 plugin.json 一致。两处不一致时内置安装被拒
+    /// （「目录登记的版本与包内清单不一致」），而且已有空间拿不到「可更新」——抬插件版本时
+    /// 漏改 bazaar/index.json 就在这里红（2026-12-27 连踩两次）。图标包没有 plugin.json，跳过。
+    #[test]
+    fn builtin_index_versions_match_plugin_manifests() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo = manifest_dir.parent().unwrap();
+        let index: serde_json::Value = serde_json::from_slice(
+            &fs::read(repo.join("bazaar").join("index.json")).expect("仓库应带 bazaar/index.json"),
+        ).unwrap();
+        let mut checked = 0;
+        let mut mismatches = Vec::new();
+        for entry in index["entries"].as_array().into_iter().flatten() {
+            if entry["package"]["type"].as_str() != Some("local") { continue; }
+            let dir = repo.join(entry["package"]["path"].as_str().unwrap_or_default());
+            let Ok(manifest) = fs::read(dir.join("plugin.json")) else { continue };
+            let version = serde_json::from_slice::<serde_json::Value>(&manifest).ok()
+                .and_then(|value| value["version"].as_str().map(str::to_string)).unwrap_or_default();
+            let name = entry["name"].as_str().unwrap_or_default();
+            let registered = entry["version"].as_str().unwrap_or_default();
+            if version != registered {
+                mismatches.push(format!("{name}：index.json 登记 {registered}，plugin.json 为 {version}"));
+            }
+            checked += 1;
+        }
+        assert!(checked >= 10, "内置 local 条目应不止 {checked} 个，检查测试是否读对了目录");
+        assert!(mismatches.is_empty(), "内置目录登记版本与插件清单不一致（抬版本要两处一起改）：\n{}", mismatches.join("\n"));
     }
 
     #[test]

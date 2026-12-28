@@ -145,7 +145,7 @@ try {
   drainErrors();
   check("页面加载零异常", errors.length === 0, JSON.stringify(errors).slice(0, 300));
 
-  await cdp.eval(`window.__bnApp.openSettings("snapshots")`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog("snapshots")`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".cfg-snapshot-overview"))`));
   check("设置页显示数据快照页签", await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((item) => item.textContent.includes("数据快照"))`));
   await shot("01-snapshots-empty.png");
@@ -204,7 +204,7 @@ try {
   check("恢复快照还原文档并自动备份", restored);
 
   await waitFor(async () => await cdp.eval(`Boolean(window.__bnApp) && Boolean(document.querySelector(".topbar"))`), 20000);
-  await cdp.eval(`window.__bnApp.openSettings("snapshots")`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog("snapshots")`);
   await waitFor(async () => await cdp.eval(`document.querySelectorAll(".cfg-snapshot-row").length === 2`));
   const snapshotTitles = await cdp.eval(`[...document.querySelectorAll(".cfg-snapshot-title")].map((item) => item.textContent)`);
   check("恢复前自动备份出现在列表", snapshotTitles.includes("恢复前自动备份"), JSON.stringify(snapshotTitles));
@@ -224,7 +224,7 @@ try {
   try { await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, configuration: "mobile", maxTouchPoints: 5 }); } catch { /* 旧协议 */ }
   await cdp.eval(`window.__bnApp.closeSettings()`);
   await waitFor(async () => await cdp.eval(`!document.querySelector(".settings-dialog")`));
-  await cdp.eval(`window.__bnApp.openSettings("snapshots")`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog("snapshots")`);
   await waitFor(async () => await cdp.eval(`document.querySelectorAll(".cfg-snapshot-row").length === 1 && matchMedia("(max-width: 640px)").matches`));
   await sleep(300);
   const mobileLayout = await cdp.eval(`(() => {

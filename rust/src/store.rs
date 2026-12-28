@@ -40,8 +40,26 @@ struct CachedDoc {
     doc: Arc<Value>,
 }
 
-fn mtime_ms(meta: &fs::Metadata) -> i64 {
+pub(crate) fn mtime_ms(meta: &fs::Metadata) -> i64 {
     meta.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// 建档时的文档级属性（可选 attrs）：与块属性同一清洗口径（block.rs）——只收字符串与数字
+/// （数字转字符串），键名限定字母数字与 - _。非字符串值一律丢弃，免得 frontmatter 里
+/// 嵌进任意结构。
+fn sanitize_doc_attrs(value: Option<&Value>) -> Value {
+    let mut clean = Map::new();
+    if let Some(pairs) = value.and_then(Value::as_object) {
+        for (key, value) in pairs.iter().take(64) {
+            if !regex(r"^[A-Za-z0-9_-]{1,128}$").is_match(key) { continue; }
+            match value {
+                Value::String(text) => { clean.insert(key.clone(), json!(truncate_chars(text, 4000))); }
+                Value::Number(number) => { clean.insert(key.clone(), json!(number.to_string())); }
+                _ => {}
+            }
+        }
+    }
+    Value::Object(clean)
 }
 
 fn default_sync() -> Value {
@@ -70,8 +88,11 @@ fn parse_bazaar(raw: Option<&Value>) -> Value {
     json!({ "active": active, "sources": sources })
 }
 
+/// 已保存的背景清单上限（settings.backgrounds）
+const MAX_SAVED_BACKGROUNDS: usize = 50;
+
 fn default_settings() -> Value {
-    json!({ "iconPacks": { "disabled": [] }, "uiIconPack": "", "siyuanPlugins": { "disabled": [] }, "dailyNote": { "notebookId": "" }, "bazaar": default_bazaar(), "sync": default_sync(), "feishuCollector": {} })
+    json!({ "iconPacks": { "disabled": [] }, "uiIconPack": "", "siyuanPlugins": { "disabled": [] }, "dailyNote": { "notebookId": "" }, "bazaar": default_bazaar(), "sync": default_sync(), "feishuCollector": {}, "background": null, "backgrounds": [] })
 }
 
 fn normalize_sync_prefix(value: &Value) -> Result<String, AppError> {
@@ -447,7 +468,7 @@ impl NotesStore {
     /// docs/ 下全部文档对象，每篇只读一次、解析一次（重复请求命中 doc_cache），顺序同 list_docs。
     /// 列表、检索、标签/书签索引与 bootstrap 都以它为底：读一篇文档要解析整篇 Kramdown，
     /// 先前 bootstrap 会把每篇重复解析 7 次、检索 2 次。
-    fn read_all_docs(&self) -> Result<Vec<Value>, AppError> {
+    pub(crate) fn read_all_docs(&self) -> Result<Vec<Value>, AppError> {
         let mut out = Vec::new();
         for entry in fs::read_dir(&self.docs_dir)? {
             let entry = entry?;
@@ -538,6 +559,7 @@ impl NotesStore {
             "icon": truncate_chars(body.get("icon").and_then(Value::as_str).filter(|v| !v.is_empty()).unwrap_or(default_icon), 200),
             "kind": kind, "version": 1, "created": now_iso(), "updated": now_iso(), "sort": sort,
             "whiteboard": board, "database": database, "pluginData": plugin_doc, "blocks": blocks,
+            "attrs": sanitize_doc_attrs(body.get("attrs")),
         });
         self.write_doc_file(&file)?;
         self.get_doc(file["id"].as_str().unwrap())
@@ -840,12 +862,48 @@ impl NotesStore {
         Value::Object(out)
     }
 
+    /// 动态背景（HTML 动画壁纸）：{ assetId, name }，指向本空间 assets/ 里的一份 HTML 资产
+    /// （前端取回后注入 CSP，在沙箱 iframe 里铺在整个窗口底层）。未设置、结构不对或
+    /// 资产 id 非法一律 null——宁可回落无背景。设置随空间同步，资产在 assets/ 里同步。
+    fn parse_background(value: Option<&Value>) -> Value {
+        let Some(object) = value.and_then(Value::as_object) else { return Value::Null };
+        let Some(id) = object.get("assetId").and_then(Value::as_str).filter(|id| regex(crate::util::ASSET_ID_RE).is_match(id)) else { return Value::Null };
+        let name = object.get("name").and_then(Value::as_str).unwrap_or("");
+        json!({ "assetId": id, "name": truncate_chars(name, 200) })
+    }
+
+    /// 已保存的背景清单：[{ assetId, name }]，按导入先后排列。载入时只整形（结构不对的条目
+    /// 丢弃、按资产 id 去重、截到上限），不查资产在不在——另一台设备导入的背景，资产可能
+    /// 还没同步到本机，清单条目允许暂时悬空，启用时才校验
+    fn parse_backgrounds(value: Option<&Value>) -> Vec<Value> {
+        let Some(items) = value.and_then(Value::as_array) else { return Vec::new() };
+        let mut seen = HashSet::new();
+        items.iter().filter_map(|item| {
+            let parsed = Self::parse_background(Some(item));
+            let Some(id) = parsed["assetId"].as_str() else { return None };
+            seen.insert(id.to_string()).then_some(parsed)
+        }).take(MAX_SAVED_BACKGROUNDS).collect()
+    }
+
+    /// 不变量：启用中的背景必在清单里。旧版 settings.json 只有 background 没有 backgrounds，
+    /// 载入时把启用中的那一份并进清单末尾
+    fn with_current_in_list(background: &Value, mut list: Vec<Value>) -> Vec<Value> {
+        let Some(id) = background.get("assetId").and_then(Value::as_str) else { return list };
+        if list.iter().any(|item| item["assetId"].as_str() == Some(id)) { return list; }
+        list.push(background.clone());
+        list
+    }
+
     pub fn load_settings(&self) -> Result<Value, AppError> {
         let Some(raw) = read_json(self.settings_path()) else { return Ok(default_settings()) };
+        let background = Self::parse_background(raw.get("background"));
+        let backgrounds = Self::with_current_in_list(&background, Self::parse_backgrounds(raw.get("backgrounds")));
         let disabled = |key: &str| raw.get(key).and_then(|v| v.get("disabled")).and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>()).unwrap_or_default();
         Ok(json!({
             "iconPacks": { "disabled": disabled("iconPacks") },
             "uiIconPack": raw.get("uiIconPack").and_then(Value::as_str).filter(|v| v.len() <= 64).unwrap_or(""),
+            "background": background,
+            "backgrounds": backgrounds,
             "siyuanPlugins": { "disabled": disabled("siyuanPlugins") },
             "dailyNote": { "notebookId": raw.get("dailyNote").and_then(|v| v.get("notebookId")).and_then(Value::as_str).map(|v| v.trim()).filter(|v| !v.is_empty() && v.len() <= 128).unwrap_or("") },
             "bazaar": parse_bazaar(raw.get("bazaar")),
@@ -919,6 +977,55 @@ impl NotesStore {
         if let Some(ui_icon) = patch.get("uiIconPack") {
             let value = ui_icon.as_str().ok_or_else(|| AppError::invalid("settings.uiIconPack 必须是字符串"))?;
             self.settings["uiIconPack"] = json!(truncate_chars(value, 64));
+            self.write_settings()?;
+        }
+        if let Some(list) = patch.get("backgrounds") {
+            // 整份替换已保存的背景清单。只校验「新进」的条目——资产须已在本空间（拒收悬空 id）；
+            // 清单里已有的条目不复查：它的资产可能还没同步到本机，复查会把「删掉别的条目」一并卡死。
+            // 先于 background 处理：同一份补丁同时带两键时，无论清单怎样替换，随后启用的那一份都会进清单
+            let items = list.as_array().ok_or_else(|| AppError::invalid("settings.backgrounds 须为 { assetId, name } 的数组"))?;
+            if items.len() > MAX_SAVED_BACKGROUNDS { return Err(AppError::invalid(format!("最多保存 {MAX_SAVED_BACKGROUNDS} 个背景"))); }
+            let known = Self::parse_backgrounds(Some(&self.settings["backgrounds"]));
+            let mut clean: Vec<Value> = Vec::new();
+            for item in items {
+                let parsed = Self::parse_background(Some(item));
+                let Some(id) = parsed["assetId"].as_str() else {
+                    return Err(AppError::invalid("settings.backgrounds 每项须为 { assetId, name }，其中 assetId 为资产 id"));
+                };
+                if clean.iter().any(|kept| kept["assetId"].as_str() == Some(id)) { continue; }
+                if !known.iter().any(|kept| kept["assetId"].as_str() == Some(id)) && self.asset_meta(id).is_err() {
+                    return Err(AppError::invalid(format!("settings.backgrounds 引用的资产不存在：{}", parsed["name"].as_str().unwrap_or(id))));
+                }
+                clean.push(parsed);
+            }
+            // 启用中的那份在清单里改了名 → 启用态跟着改名（状态行读的是 background.name）
+            if let Some(current) = self.settings["background"].get("assetId").and_then(Value::as_str) {
+                if let Some(kept) = clean.iter().find(|kept| kept["assetId"].as_str() == Some(current)) {
+                    self.settings["background"]["name"] = kept["name"].clone();
+                }
+            }
+            // 从清单里删掉启用中的那一份 = 连带停用
+            let current = self.settings["background"].clone();
+            if current.get("assetId").and_then(Value::as_str).is_some_and(|id| !clean.iter().any(|kept| kept["assetId"].as_str() == Some(id))) {
+                self.settings["background"] = Value::Null;
+            }
+            self.settings["backgrounds"] = Value::Array(clean);
+            self.write_settings()?;
+        }
+        if let Some(background) = patch.get("background") {
+            // null = 清除背景；否则须是 { assetId, name } 且资产已在本空间（先上传后引用，拒收悬空 id）
+            let next = if background.is_null() { Value::Null } else {
+                let parsed = Self::parse_background(Some(background));
+                if parsed.is_null() { return Err(AppError::invalid("settings.background 须为 { assetId, name }，其中 assetId 为资产 id")); }
+                if self.asset_meta(parsed["assetId"].as_str().unwrap_or("")).is_err() {
+                    return Err(AppError::invalid("settings.background 引用的资产不存在，请先上传背景文件"));
+                }
+                parsed
+            };
+            self.settings["background"] = next.clone();
+            // 启用即进已保存清单（清单里已有则不重复）；null = 只停用，清单不动
+            let tracked = Self::with_current_in_list(&next, Self::parse_backgrounds(Some(&self.settings["backgrounds"])));
+            self.settings["backgrounds"] = Value::Array(tracked);
             self.write_settings()?;
         }
         if let Some(daily) = patch.get("dailyNote") {
@@ -1000,6 +1107,8 @@ impl NotesStore {
 
     pub fn set_doc_attrs(&self, id: &str, patch: &Value) -> Result<Value, AppError> {
         self.mutate_doc(id, None, |file| {
+            // 旧 JSON 文档可能没有 attrs 键：缺则补空对象（此前直接 unwrap，遇存量会 panic）
+            if !file.get("attrs").map(Value::is_object).unwrap_or(false) { file["attrs"] = json!({}); }
             let attrs = file.get_mut("attrs").and_then(Value::as_object_mut).unwrap();
             for (key, value) in patch.as_object().cloned().unwrap_or_default() {
                 if value.is_null() { attrs.remove(&key); }
@@ -1606,6 +1715,18 @@ impl NotesStore {
     }
 
     pub fn import_markdown(&self, body: &Value) -> Result<Value, AppError> {
+        // 本地源文件（source.rs）：带 sourcePath 的导入按路径幂等——同一文件再开一次回到已导入的
+        // 那篇（桌面壳文档 §8.7 已知边界③）；reimport 才新建，并把旧文档的来源标记摘掉。
+        // 不带 sourcePath 的调用（网页导入弹层、Ctrl+O、思源迁移）走原路，行为不变。
+        let source_path = crate::source::clean_source_path(body.get("sourcePath"));
+        let reimport = body.get("reimport").and_then(Value::as_bool).unwrap_or(false);
+        if let Some(path) = &source_path {
+            if !reimport {
+                if let Some(existing) = crate::source::find_doc_by_source(self, path)? {
+                    return self.get_doc(&existing);
+                }
+            }
+        }
         let notebook_id = body.get("notebookId").and_then(Value::as_str).unwrap_or("");
         self.get_notebook(notebook_id)?;
         let mut blocks = markdown_to_blocks(body.get("markdown").and_then(Value::as_str).unwrap_or(""));
@@ -1624,6 +1745,14 @@ impl NotesStore {
         if let Some(plugin_doc) = plugin_docs::from_markdown(body.get("markdown").and_then(Value::as_str).unwrap_or("")) {
             payload["kind"] = plugin_doc["kind"].clone();
             payload["pluginDocData"] = plugin_doc;
+        }
+        if let Some(path) = &source_path {
+            if reimport {
+                if let Some(previous) = crate::source::find_doc_by_source(self, path)? {
+                    self.set_doc_attrs(&previous, &json!({ crate::source::PATH_KEY: null, crate::source::MTIME_KEY: null, crate::source::SIZE_KEY: null }))?;
+                }
+            }
+            payload["attrs"] = crate::source::source_attrs(std::path::Path::new(path));
         }
         self.create_doc(&payload)
     }
@@ -1939,6 +2068,106 @@ mod cache_tests {
         let legacy = store.read_doc_file("20260101000000-cc0001").unwrap();
         assert_eq!(legacy["title"], json!("旧格式"));
         assert_eq!(store.list_docs(None).unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&store.data_dir);
+    }
+}
+
+#[cfg(test)]
+mod background_tests {
+    use super::*;
+
+    fn temp_store(tag: &str) -> NotesStore {
+        let dir = std::env::temp_dir().join(format!("bn-store-background-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        NotesStore::new(&dir, false).unwrap()
+    }
+
+    fn save(store: &NotesStore, text: &str, name: &str) -> Value {
+        store.save_asset(text.as_bytes(), "text/html", name).unwrap()
+    }
+
+    fn ids(settings: &Value) -> Vec<String> {
+        settings["backgrounds"].as_array().unwrap().iter().map(|item| item["assetId"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn saved_list_tracks_the_current_background() {
+        let mut store = temp_store("track");
+        let a = save(&store, "<p>a</p>", "a.html");
+        let b = save(&store, "<p>b</p>", "b.html");
+        assert_eq!(store.get_settings()["backgrounds"], json!([]), "未导入过背景时清单为空");
+        // 启用即进清单，按导入先后
+        store.update_settings(&json!({ "background": { "assetId": a["id"], "name": "a.html" } })).unwrap();
+        store.update_settings(&json!({ "background": { "assetId": b["id"], "name": "b.html" } })).unwrap();
+        assert_eq!(ids(&store.get_settings()), vec![a["id"].as_str().unwrap(), b["id"].as_str().unwrap()]);
+        // 再启用清单里已有的 → 不重复
+        store.update_settings(&json!({ "background": { "assetId": a["id"], "name": "a.html" } })).unwrap();
+        assert_eq!(ids(&store.get_settings()).len(), 2);
+        // 清单里改名（按 id 认条目）：启用中的那份改名后启用态跟着改，没启用的不影响启用态
+        store.update_settings(&json!({ "backgrounds": [{ "assetId": a["id"], "name": "新年.html" }, { "assetId": b["id"], "name": "旧名.html" }] })).unwrap();
+        let settings = store.get_settings();
+        assert_eq!(settings["background"]["assetId"], a["id"]);
+        assert_eq!(settings["background"]["name"], json!("新年.html"));
+        assert_eq!(settings["backgrounds"][1]["name"], json!("旧名.html"));
+        // 清除只是停用：清单不动
+        store.update_settings(&json!({ "background": null })).unwrap();
+        assert_eq!(store.get_settings()["background"], Value::Null);
+        assert_eq!(ids(&store.get_settings()).len(), 2);
+        // 从清单里删掉启用中的那一份 → 连带停用
+        store.update_settings(&json!({ "background": { "assetId": a["id"], "name": "a.html" } })).unwrap();
+        store.update_settings(&json!({ "backgrounds": [{ "assetId": b["id"], "name": "b.html" }] })).unwrap();
+        assert_eq!(store.get_settings()["background"], Value::Null);
+        assert_eq!(ids(&store.get_settings()), vec![b["id"].as_str().unwrap().to_string()]);
+        // 同一份补丁带两键：清单替换后，随后启用的那一份必在清单里
+        store.update_settings(&json!({ "backgrounds": [], "background": { "assetId": a["id"], "name": "a.html" } })).unwrap();
+        assert_eq!(store.get_settings()["background"]["assetId"], a["id"]);
+        assert_eq!(ids(&store.get_settings()), vec![a["id"].as_str().unwrap().to_string()]);
+        let _ = fs::remove_dir_all(&store.data_dir);
+    }
+
+    #[test]
+    fn saved_list_rejects_bad_additions_but_allows_removal() {
+        let mut store = temp_store("dangling");
+        let a = save(&store, "<p>a</p>", "a.html");
+        let ghost = save(&store, "<p>g</p>", "ghost.html");
+        store.update_settings(&json!({ "background": { "assetId": a["id"], "name": "a.html" } })).unwrap();
+        // 悬空的新条目 / 非法 id / 非对象条目 / 非数组 / 超上限：一律拒收，清单与启用态不变
+        assert!(store.update_settings(&json!({ "backgrounds": [{ "assetId": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef", "name": "x.html" }] })).is_err());
+        assert!(store.update_settings(&json!({ "backgrounds": [{ "assetId": "not-an-id", "name": "x.html" }] })).is_err());
+        assert!(store.update_settings(&json!({ "backgrounds": ["a.html"] })).is_err());
+        assert!(store.update_settings(&json!({ "backgrounds": "a.html" })).is_err());
+        let too_many: Vec<Value> = (0..=MAX_SAVED_BACKGROUNDS).map(|i| json!({ "assetId": a["id"], "name": format!("a{i}.html") })).collect();
+        assert!(store.update_settings(&json!({ "backgrounds": too_many })).is_err());
+        assert_eq!(ids(&store.get_settings()), vec![a["id"].as_str().unwrap().to_string()]);
+        assert_eq!(store.get_settings()["background"]["assetId"], a["id"]);
+        // 重复条目按资产 id 去重
+        store.update_settings(&json!({ "backgrounds": [{ "assetId": a["id"], "name": "a.html" }, { "assetId": ghost["id"], "name": "ghost.html" }, { "assetId": ghost["id"], "name": "dup.html" }] })).unwrap();
+        assert_eq!(ids(&store.get_settings()).len(), 2);
+        // 清单里已有的条目资产缺失（未同步 / 被清）时，删掉别的条目不受影响
+        fs::remove_file(store.assets_dir.join(ghost["id"].as_str().unwrap())).unwrap();
+        store.update_settings(&json!({ "backgrounds": [{ "assetId": a["id"], "name": "a.html" }] })).unwrap();
+        assert_eq!(ids(&store.get_settings()), vec![a["id"].as_str().unwrap().to_string()]);
+        assert_eq!(store.get_settings()["background"]["assetId"], a["id"], "a 仍在清单里，启用态不受影响");
+        let _ = fs::remove_dir_all(&store.data_dir);
+    }
+
+    #[test]
+    fn legacy_settings_without_list_keep_the_current_background() {
+        let store = temp_store("legacy");
+        let a = save(&store, "<p>a</p>", "a.html");
+        let b = save(&store, "<p>b</p>", "b.html");
+        // 旧版 settings.json：只有 background，没有 backgrounds → 启用中的那一份并进清单
+        let mut raw = default_settings();
+        raw["background"] = json!({ "assetId": a["id"], "name": "a.html" });
+        write_json(store.settings_path(), &raw).unwrap();
+        let mut store = store;
+        let loaded = store.reload_settings().unwrap();
+        assert_eq!(ids(&loaded), vec![a["id"].as_str().unwrap().to_string()]);
+        // 清单已有别的条目：启用中的排在其后；结构不对的条目与重复项被整形掉
+        raw["backgrounds"] = json!([{ "assetId": b["id"], "name": "b.html" }, "junk", { "assetId": "not-an-id", "name": "x.html" }, { "assetId": b["id"], "name": "dup.html" }]);
+        write_json(store.settings_path(), &raw).unwrap();
+        let loaded = store.reload_settings().unwrap();
+        assert_eq!(ids(&loaded), vec![b["id"].as_str().unwrap().to_string(), a["id"].as_str().unwrap().to_string()]);
         let _ = fs::remove_dir_all(&store.data_dir);
     }
 }

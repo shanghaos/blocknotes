@@ -772,7 +772,7 @@ server.listen(port, "127.0.0.1");
       }, 20000);
       const loaded = await cdp.eval("window.__pluginHost.natives.map((entry) => entry.name)");
       check("浏览器加载 feishu-collector 插件", Array.isArray(loaded) && loaded.includes("feishu-collector"), JSON.stringify(loaded));
-      await cdp.eval(`window.__bnApp.openSettings("plugin-page:feishu-collector")`);
+      await cdp.eval(`window.__bnApp.openSettingsDialog("plugin-page:feishu-collector")`);
       const panelReady = await waitFor(async () => {
         const found = await cdp.eval(`document.querySelector('[data-settings-page="feishu-collector"]') ? document.querySelectorAll('[data-settings-page="feishu-collector"] input').length : 0`);
         return Number(found) > 0;
@@ -800,7 +800,7 @@ server.listen(port, "127.0.0.1");
         const ready = await cdp.eval("Boolean(window.__bnApp && window.__pluginHost && window.__pluginHost.status === 'ready')");
         return Boolean(ready);
       }, 20000);
-      await cdp.eval(`window.__bnApp.openSettings("plugins")`);
+      await cdp.eval(`window.__bnApp.openSettingsDialog("plugins")`);
       // 对话框驱动（与 smoke_bazaar_ui 同款口径）：Boolean 包在 eval 表达式里，returnByValue 才可靠；
       // 确认框是 shadcn AlertDialog，按 data-slot 钩子驱动
       const DLG = '[data-slot="alert-dialog-content"]';

@@ -1,7 +1,7 @@
 {
   "name": "homepage",
   "displayName": { "default": "首页", "zh_CN": "首页", "en_US": "Homepage" },
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "印记首页仪表盘：今日每日笔记、最近文档、书签标签与全文快捷搜索、新建入口，左侧 dock 栏进入",
   "author": "buddy",
   "api": "blocknotes",

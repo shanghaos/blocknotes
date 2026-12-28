@@ -61,7 +61,7 @@ pnpm build        # vite 库模式；react / react-dom / blocknotes 保持 exter
 | `ctx.app` | openDoc / openDaily / newDoc / newWhiteboard / newDatabase / openSearch / openSettings / activeDoc / theme / language |
 | `ctx.notes` | bootstrap / search / listDocs / getDoc / createDoc / renameDoc / moveDoc / deleteDoc / importMarkdown / replaceDocBlocks / uploadAsset / exportMarkdown |
 | `ctx.storage` | get / set / remove（JSON；物理位置 `siyuan-storage/petal/<插件名>/`） |
-| `ctx.ui` | registerDock / registerTopbar / registerSettingsPage / toast / confirm / showMenu |
+| `ctx.ui` | registerDock / registerTopbar / registerSettingsPage / registerPane（右栏）/ registerLeftPane（左栏，文档列表与正文之间的常驻列：openLeftPane / closeLeftPane）/ toast / confirm / showMenu |
 | `ctx.commands` | register（无热键进命令面板 Ctrl+Shift+P）/ execute |
 | `ctx.i18n` | language / t / messages / onChange |
 | `ctx.events` | on / off（app:ready、space:changed、doc:open、doc:close、doc:changed、doc:saved、selection:changed、plugins:changed、vault:changed；只带标识不带内容） |
@@ -73,6 +73,23 @@ pnpm build        # vite 库模式；react / react-dom / blocknotes 保持 exter
 
 `activate(ctx)` 返回的函数会在插件停用、卸载或重载时被调用——清理 DOM、定时器、
 监听器都放在这里。`ctx.ui.register*` 返回撤销函数（宿主也会按插件名统一撤销）。
+
+## 界面样式（复用宿主主题与背景）
+
+取色只用宿主 theme.css 的令牌，不写死颜色；完整约定见扩展目录（`notes_extension_catalog`
+的 `studio.uiStyles`）。要点：
+
+- **根元素不涂底色**——页签/面板本身就在宿主纸面（`--surface-paper`）上；
+- 纸面上的卡片用 `--surface-raised`，输入框/凹陷面用 `--surface-sunken`，
+  对话框/菜单/下拉用 `--surface-overlay`（恒实色）；
+- 壁纸开着时这些令牌自动变半透明，插件界面与宿主一起透出背景；
+- 半透明/晕染从前景色派生：`color-mix(in srgb, var(--foreground) N%, transparent)`，
+  不要 `color-mix(…, #fff)`（暗色主题下会反向）；
+- 思源方言变量（`--b3-theme-*`）与常见自造名（`--text-1/2/3`、`--bg-1/2/3`、
+  `--border-1`）宿主已桥接，移植样式可直接落；
+- JS 侧：`import { useTheme, themeVar } from "blocknotes"`——`useTheme()` 订阅亮暗/
+  主题色/主题插件/减少动态/壁纸并触发重渲染，`themeVar(name)` 读主题变量计算值
+  （canvas/SVG 绘图用）；非 React 插件监听 window 的 `theme:changed` 事件。
 
 `ctx.docKinds` / `ctx.blocks` / `ctx.editor` 为 M2 编辑层接口；`ctx.editor` 标
 experimental，接口面可能调整。信封块与文档类型的完整契约见

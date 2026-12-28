@@ -11,14 +11,17 @@
 
 import bookmarkGlyph from "./icons/bookmark.svg";
 import desktopGlyph from "./icons/desktop.svg";
+import mailGlyph from "./icons/mail.svg";
 import modelCenterGlyph from "./icons/model-center.svg";
+import sourceDirGlyph from "./icons/source-dir.svg";
+import widthGlyph from "./icons/width.svg";
 
 // 兼容历史值 svg: 与界面槽位专用 ui:（两者共用同一 URL 解析，仅渲染方式不同）
 const SVG_ICON_RE = /^(svg|ui):([\w][\w.-]{0,63})\/([\w][\w.-]{0,99})$/;
 
 // 内置槽位字形的虚拟包名；字形见 icons/ 目录
 export const KERNEL_ICON_PACK = "_kernel";
-const KERNEL_SLOT_GLYPHS = { bookmark: bookmarkGlyph, desktop: desktopGlyph, modelCenter: modelCenterGlyph };
+const KERNEL_SLOT_GLYPHS = { bookmark: bookmarkGlyph, desktop: desktopGlyph, mail: mailGlyph, modelCenter: modelCenterGlyph, sourceDir: sourceDirGlyph, width: widthGlyph };
 
 export function isSvgIcon(icon) {
   return SVG_ICON_RE.test(String(icon || ""));

@@ -1,0 +1,21 @@
+{
+  "所在目录": "Source Folder",
+  "打开所在目录": "Open Source Folder",
+  "加载中…": "Loading…",
+  "加载失败：{error}": "Failed to load: {error}",
+  "当前内核不支持同目录浏览，请更新印记": "This kernel version does not support browsing the source folder. Please update BlockNotes.",
+  "该文档不是从本地文件导入的": "This note was not imported from a local file",
+  "源文件所在目录不存在或无法访问": "The source folder no longer exists or cannot be reached",
+  "目录中没有文件": "This folder has no files",
+  "在文件管理器中打开": "Open in file manager",
+  "刷新": "Refresh",
+  "{count} 个文件": "{count} files",
+  "仅显示前 {count} 个文件": "Showing the first {count} files",
+  "当前": "Current",
+  "已导入": "Imported",
+  "已修改": "Changed",
+  "重新导入": "Re-import",
+  "仅支持打开 Markdown 文件": "Only Markdown files can be opened",
+  "修改于 {time}": "Modified {time}",
+  "导入接口未返回文档 id": "The import endpoint did not return a note id"
+}

@@ -1,4 +1,4 @@
-// 印记插件贡献点注册表（十二张表）：内核内置贡献与插件贡献同池登记，
+// 印记插件贡献点注册表（十三张表）：内核内置贡献与插件贡献同池登记，
 // 消费方（编辑器、controller、App 壳）只读表不写死清单。
 // 每次登记返回撤销函数——插件宿主在卸载/重载某个插件时统一撤销其全部登记。
 // M0：只有内核自己登记（不改用户可见行为，这是检验注册表够不够用的第一步）；
@@ -57,7 +57,7 @@ function createRegistry(name) {
   return registry;
 }
 
-// ---------- 十二张表 ----------
+// ---------- 十三张表 ----------
 
 // 斜杠菜单条目：{ key, label, icon, keys, action(editor) }（action 收 editor 以脱离实例闭包）
 export const slashRegistry = createRegistry("slash");
@@ -163,6 +163,43 @@ export function paneEntryFor(tab) {
   return panesRegistry.get(tab.slice("pane:".length)) || null;
 }
 
+// 左栏面板槽位（第十三张表，2026-12-26）：文档列表与正文之间的一栏，条目形状同右栏面板
+// { id, title, icon, order, docScoped, minWidth, maxWidth, component, mount, unmount }。
+// 与右栏的区别在壳层语义：它是常驻列——同一时刻只展示一个条目，换文档不自动收起，
+// 开合状态随应用偏好（bn.leftPane）恢复；docScoped 条目只在文档视图且有当前文档时显示。
+export const leftPanesRegistry = createRegistry("leftPanes");
+leftPanesRegistry.get = function (id) {
+  return this.all().find((entry) => entry.id === id) || null;
+};
+
+// 左栏面板的开合请求（App 壳与 ctx.ui.openLeftPane/closeLeftPane 共享，形态同 paneUi）。
+// 快照是单调 nonce：重复 openLeftPane 同一面板也要驱动壳层重开（此前可能已被用户关掉）。
+export const leftPaneUi = (() => {
+  let open = null;
+  let nonce = 0;
+  const listeners = new Set();
+  const emit = () => { for (const fn of listeners) fn(); };
+  return {
+    openPane(id) {
+      if (!id) return;
+      open = id;
+      nonce += 1;
+      emit();
+    },
+    closePane() {
+      open = null;
+      nonce += 1;
+      emit();
+    },
+    current() { return open; },
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    getSnapshot() { return nonce; },
+  };
+})();
+
 export const pluginRegistry = {
   slash: slashRegistry,
   blockRender: blockRenderRegistry,
@@ -173,6 +210,7 @@ export const pluginRegistry = {
   commands: commandsRegistry,
   settingsPages: settingsPagesRegistry,
   panes: panesRegistry,
+  leftPanes: leftPanesRegistry,
   themes: themesRegistry,
   searchProviders: searchProvidersRegistry,
 };

@@ -309,7 +309,7 @@ try {
   check("S2 插件页签视图不渲染面包屑行", await cdp.eval(`window.__bnApp.view === "plugin" && !document.getElementById("crumbs") && !document.querySelector(".rp-toolbar")`));
 
   // ---------- S3 设置导航：不再列这些面板，也不会把面板从页签里搬走 ----------
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".settings-nav-item"))`), 5000, 100);
   const nav = await cdp.eval(`(() => ({
     items: [...document.querySelectorAll(".settings-nav-item")].map((el) => el.getAttribute("data-tab-id")),
@@ -320,7 +320,7 @@ try {
   await cdp.eval(`document.querySelector(".settings-close")?.click()`);
   await waitOverlayGone();
   // 旧入口若仍带着 plugin:<页签形态 dock> 打开设置，不得把面板从页签搬进设置
-  await cdp.eval(`window.__bnApp.openSettings("plugin:${NOTE_KEY}")`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog("plugin:${NOTE_KEY}")`);
   await sleep(300);
   const stolen = await openedBy(NOTE_KEY);
   check("S3 设置不接管页签形态的面板（面板仍在页签里）", stolen?.inTab === true && stolen?.inSettings === false, JSON.stringify(stolen));
@@ -357,7 +357,7 @@ try {
 
   // ---------- S5 插件管理「配置」：页签形态开页签，settings 形态开设置 ----------
   const openManager = async () => {
-    await cdp.eval(`document.getElementById("btn-settings").click()`);
+    await cdp.eval(`window.__bnApp.openSettingsDialog()`);
     await waitFor(async () => await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent.includes("插件管理"))`), 5000, 100);
     await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("插件管理"))?.click()`);
     await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-plugin-name="${SY_NAME}"]'))`), 5000, 100);
@@ -438,6 +438,32 @@ try {
   const backToDoc = await waitFor(async () => await cdp.eval(
     `window.__bnApp && window.__bnApp.view === "doc" && (window.__bnApp.pluginTabs || []).length === 2`), 25000, 300);
   check("S7.5 停在文档时刷新：回文档视图，插件页签仍在页签栏", backToDoc, JSON.stringify({ tabs: await tabKeys() }));
+  // ---------- S7.6 刷新：设置页签同样持久化（随插件页签同一个 key），停在它上面刷新原样回来 ----------
+  await cdp.eval(`window.__bnApp.openSettingsTab()`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.view === "settings"`), 6000, 100);
+  await cdp.send("Page.reload", { ignoreCache: true });
+  const settingsBack = await waitFor(async () => await cdp.eval(
+    `window.__bnApp && window.__bnApp.view === "settings" && window.__bnApp.settingsTabOpen === true`), 25000, 300);
+  await sleep(600);
+  check("S7.6 停在设置页签时刷新：页签还在、仍停在设置视图",
+    settingsBack && Boolean(await cdp.eval(`Boolean(document.querySelector('#tabs .tab--settings.active'))`))
+    && (await tabKeys()).length === 2, JSON.stringify({ tabs: await tabKeys() }));
+  // 停在文档、设置页签开着（未激活）时刷新：回文档视图，设置页签仍在页签栏
+  await cdp.eval(`window.__bnApp.openDoc(window.__bnApp.tabs[0].docId)`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.view === "doc"`), 8000, 100);
+  await cdp.send("Page.reload", { ignoreCache: true });
+  const settingsIdle = await waitFor(async () => await cdp.eval(
+    `window.__bnApp && window.__bnApp.view === "doc" && window.__bnApp.settingsTabOpen === true`), 25000, 300);
+  await sleep(600);
+  check("S7.6 停在文档时刷新：回文档视图，设置页签仍在页签栏",
+    settingsIdle && !await cdp.eval(`document.querySelector('#tabs .tab--settings.active')`)
+    && Boolean(await cdp.eval(`Boolean(document.querySelector('#tabs .tab--settings'))`)), JSON.stringify({ tabs: await tabKeys() }));
+  // 关掉设置页签后刷新不复活
+  await cdp.eval(`window.__bnApp.closeSettingsTab()`);
+  await cdp.send("Page.reload", { ignoreCache: true });
+  const settingsGone = await waitFor(async () => await cdp.eval(
+    `window.__bnApp && window.__bnApp.settingsTabOpen === false && !document.querySelector('#tabs .tab--settings')`), 25000, 300);
+  check("S7.6 关掉设置页签后刷新不复活", settingsGone, JSON.stringify({ tabs: await tabKeys() }));
   await activateChip(NOTE_KEY); // 回到同步助手页签，保持 S8 的前置（当前页签是同步助手）
   await waitView(NOTE_KEY);
   await openManager(); // reload 刷掉了 S7 留下的设置浮层，S8 的停用开关在里面，重开补回前置

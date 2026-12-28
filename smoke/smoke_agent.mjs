@@ -737,10 +737,10 @@ try {
       //（原生插件设置页的页签 id 是 plugin-page:<id>，不是 dock 页签的 plugin:<key>）
       const hintReady = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector(".agent-hint .bn-btn"))`), 10000);
       await cdp.eval(`document.querySelector(".agent-hint .bn-btn")?.click()`);
-      const mcLanded = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.settings-dialog [role="tab"][aria-selected="true"][data-tab-id="plugin-page:model-center"]') && document.querySelector(".settings-dialog .settings-content .mc-page"))`), 8000);
+      const mcLanded = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.settings-surface [role="tab"][aria-selected="true"][data-tab-id="plugin-page:model-center"]') && document.querySelector(".settings-surface .settings-content .mc-page"))`), 8000);
       check("「打开模型中心」定位到模型中心页签并渲染", hintReady && mcLanded, `hint=${hintReady} landed=${mcLanded}`);
-      await cdp.eval(`document.querySelector(".settings-close")?.click()`);
-      await waitFor(async () => await cdp.eval(`!document.querySelector(".settings-dialog")`), 5000);
+      await cdp.eval(`window.__bnApp.closeSettingsTab()`);
+      await waitFor(async () => await cdp.eval(`!document.querySelector(".tab--settings.active")`), 5000);
       // 选中新会话并发送一轮（会话选择已 shadcn 化：点开浮层 → 按值/文案点选项 → 等浮层收起）
       const triggerClicked = await cdp.eval(`(() => {
         const trigger = document.querySelector('.agent-toolbar [data-slot="select-trigger"]');

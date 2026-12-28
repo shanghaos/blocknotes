@@ -215,13 +215,29 @@ export default definePlugin({
     window.__fixtureOpenPane = () => ctx.ui.openPane("fixture-pane");
     window.__fixtureClosePane = () => ctx.ui.closePane();
 
-    return () => { undoDock?.(); undoPane?.(); undoDocPane?.(); window.__fixtureOpenPane = null; window.__fixtureClosePane = null; };
+    // 第十三张表：左栏面板槽位（2026-12-26，文档列表与正文之间的常驻列）——docScoped 组件形态
+    const undoLeftPane = ctx.ui.registerLeftPane({
+      id: "fixture-left-pane",
+      title: "夹具左栏面板",
+      icon: "🗂",
+      order: 5,
+      docScoped: true,
+      component: () => createElement("div", { id: "fixture-left-pane-ok" }, "left-pane-mounted"),
+    });
+    window.__fixtureOpenLeftPane = () => ctx.ui.openLeftPane("fixture-left-pane");
+    window.__fixtureCloseLeftPane = () => ctx.ui.closeLeftPane();
+
+    return () => {
+      undoDock?.(); undoPane?.(); undoDocPane?.(); undoLeftPane?.();
+      window.__fixtureOpenPane = null; window.__fixtureClosePane = null;
+      window.__fixtureOpenLeftPane = null; window.__fixtureCloseLeftPane = null;
+    };
   },
 });
 `);
 fs.writeFileSync(path.join(fixtureDir, "index.css"), ".native-fixture { padding: 8px; }\n.native-fixture-react { display: flex; gap: 8px; }\n");
 fs.mkdirSync(path.join(fixtureDir, "i18n"), { recursive: true });
-fs.writeFileSync(path.join(fixtureDir, "i18n", "zh_CN.json"), JSON.stringify({ "夹具面板": "夹具面板", "夹具命令": "夹具命令" }));
+fs.writeFileSync(path.join(fixtureDir, "i18n", "zh_CN.json"), JSON.stringify({ "夹具面板": "夹具面板", "夹具命令": "夹具命令", "夹具左栏面板": "夹具左栏面板" }));
 
 // 版本不符夹具：engines 要求不存在的版本 → 不加载、管理页给原因、dock 不出现；
 // platforms 用非法值 ["all"] → 宽松回落缺省 ["desktop"] 并透出 platformsIssue
@@ -417,7 +433,7 @@ try {
   await waitFor(async () => await cdp.eval(`!document.querySelector("[cmdk-root]")`), 3000);
 
   // 插件设置页（ctx.ui.registerSettingsPage）
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-tab-id="plugin-page:fixture-page"]'))`), 5000);
   await cdp.eval(`document.querySelector('[data-tab-id="plugin-page:fixture-page"]').click()`);
   const pageOk = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("#settings-overlay #fixture-page-ok"))`), 5000);
@@ -426,7 +442,7 @@ try {
   await waitFor(async () => await cdp.eval(`!document.getElementById("settings-overlay")`), 3000);
 
   // 能力声明展示（插件管理页）
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent.includes("插件管理"))`), 5000);
   await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("插件管理"))?.click()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-plugin-name="${FIXTURE_NAME}"]'))`), 8000);
@@ -480,6 +496,63 @@ try {
   await cdp.eval(`document.getElementById("btn-right-pane-fixture-pane").click()`);
   check("工具栏按钮打开面板", await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("#rightpane #fixture-pane-ok"))`), 5000));
 
+  // ---------- R2.6 左栏面板槽位（第十三张表，2026-12-26） ----------
+  console.log("[R2.6] 左栏面板槽位");
+  const leftBtn = "btn-left-pane-fixture-left-pane";
+  const leftOpen = () => cdp.eval(`Boolean(document.querySelector("#leftpane[data-pane='fixture-left-pane'] #fixture-left-pane-ok"))`);
+  check("工具栏出现左栏面板按钮", await waitFor(async () => await cdp.eval(`Boolean(document.getElementById("${leftBtn}"))`), 5000));
+  check("左栏切换键排在右栏三键之前", await cdp.eval(`(() => {
+    const toolbar = document.getElementById("btn-right-outline")?.parentElement;
+    if (!toolbar) return false;
+    const kids = [...toolbar.children].map((el) => el.id || el.className);
+    return kids.indexOf("${leftBtn}") >= 0 && kids.indexOf("${leftBtn}") < kids.indexOf("btn-right-outline");
+  })()`));
+  await cdp.eval(`window.__fixtureOpenLeftPane()`);
+  check("ctx.ui.openLeftPane 打开并渲染", await waitFor(leftOpen, 5000));
+  // left-drawer 是 display:contents：面板与其分隔条直接是 app-body 的 flex 项，夹在笔记列与正文之间
+  check("左栏面板是笔记列与正文之间的常驻列", await cdp.eval(`(() => {
+    const pane = document.getElementById("leftpane");
+    const main = document.querySelector(".app-body > main");
+    const list = document.querySelector(".dl-pane");
+    if (!pane || !main || !list) return false;
+    const next = pane.nextElementSibling;
+    const rect = pane.getBoundingClientRect();
+    const mainRect = main.getBoundingClientRect();
+    const listRect = list.getBoundingClientRect();
+    // 卡片语义同笔记列：上下各缩 4px（正文白纸通高，顶边在 app-body 顶缘）
+    return pane.parentElement.classList.contains("left-drawer") && Boolean(next?.classList.contains("lp-splitter"))
+      && next.nextElementSibling === null && pane.parentElement.nextElementSibling === main
+      && rect.width >= 200 && rect.right <= mainRect.left + 0.5
+      && Math.abs(rect.top - listRect.top) < 0.5 && Math.abs(rect.bottom - listRect.bottom) < 0.5;
+  })()`));
+  check("左栏面板标题显示", await cdp.eval(`(document.querySelector("#leftpane .rp-title")?.textContent || "").includes("夹具左栏面板")`));
+  // 换文档不自动收起（常驻列；右栏未固定态会收起）
+  const second = (await api(appPort, "POST", "/api/docs", { notebookId: nb.id, title: "左栏换文档试验" })).data;
+  await cdp.eval(`(async () => { await window.__bnApp.refreshBoot(); window.__bnApp.openDoc(${JSON.stringify(second.id)}); return true; })()`);
+  await waitFor(async () => await cdp.eval(`window.__bnApp.currentDocId === ${JSON.stringify(second.id)}`), 5000);
+  check("换文档后左栏面板不收起", await leftOpen());
+  await cdp.eval(`document.getElementById("${leftBtn}").click()`);
+  check("切换键再点一次收起左栏", await waitFor(async () => await cdp.eval(`!document.getElementById("leftpane")`), 5000));
+  await cdp.eval(`document.getElementById("${leftBtn}").click()`);
+  check("切换键再点一次重新打开", await waitFor(leftOpen, 5000));
+  await cdp.eval(`document.getElementById("lp-close").click()`);
+  check("关闭键收起左栏", await waitFor(async () => await cdp.eval(`!document.getElementById("leftpane")`), 5000));
+  await cdp.eval(`window.__fixtureOpenLeftPane()`);
+  await waitFor(leftOpen, 5000);
+  await cdp.eval(`window.__fixtureCloseLeftPane()`);
+  check("ctx.ui.closeLeftPane 关闭左栏", await waitFor(async () => await cdp.eval(`!document.getElementById("leftpane")`), 5000));
+  // 开合状态随应用偏好恢复：开着面板刷新页面，插件晚于首帧注册也要恢复出来
+  await cdp.eval(`window.__fixtureOpenLeftPane()`);
+  await waitFor(leftOpen, 5000);
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}/` });
+  await waitFor(async () => await cdp.eval(`Boolean(window.__bnApp && document.querySelector(".sy-dock-rail"))`), 20000);
+  check("刷新后左栏面板按偏好恢复（插件晚注册不误关）", await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("#leftpane[data-pane='fixture-left-pane']"))`), 15000));
+  await cdp.eval(`window.__fixtureCloseLeftPane()`);
+  await waitFor(async () => await cdp.eval(`!document.getElementById("leftpane")`), 5000);
+  // 正显示时停用 → 卸载即回滚（R3 断言）
+  await cdp.eval(`window.__fixtureOpenLeftPane()`);
+  await waitFor(leftOpen, 5000);
+
   // ---------- R3 启停与空间切换重载 ----------
   // 与设置页开关同链路：PATCH 后由前端触发宿主重载（plugin-manager 的 togglePlugin）
   console.log("[R3] 启停与空间切换");
@@ -491,6 +564,7 @@ try {
   // 卸载即回滚（§3.5）：停用前面板正显示 → 停用重载后右栏自动关闭、按钮消失
   check("停用后正显示的面板右栏自动关闭", await waitFor(async () => await cdp.eval(`!document.getElementById("rightpane")`), 10000));
   check("停用后面板按钮消失", await waitFor(async () => await cdp.eval(`!document.getElementById("btn-right-pane-fixture-pane") && !document.getElementById("btn-right-pane-fixture-doc-pane")`), 10000));
+  check("停用后左栏面板自动关闭、切换键消失", await waitFor(async () => await cdp.eval(`!document.getElementById("leftpane") && !document.getElementById("btn-left-pane-fixture-left-pane")`), 10000));
   await api(appPort, "PATCH", `/api/siyuan/plugins/${FIXTURE_NAME}`, { enabled: true });
   await cdp.eval(`window.__pluginHost.reload()`);
   const dockBack = await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('.sy-dock-rail .dock__item[data-type="${DOCK_KEY}"]'))`), 15000);

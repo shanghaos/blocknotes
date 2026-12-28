@@ -8,7 +8,7 @@
 
 use serde_json::{json, Value};
 
-pub const CATALOG_VERSION: i64 = 8;
+pub const CATALOG_VERSION: i64 = 11;
 
 /// 随内核分发的 Agent 技能：标准 SKILL.md（YAML frontmatter + Markdown 正文）。单一出处是
 /// 仓库 `.agents/skills/<id>/SKILL.md`——ZCode 等按 `.agents/skills` 约定自动发现，内核在
@@ -29,7 +29,8 @@ pub const CONTRIBUTIONS: &[(&str, &str, &str)] = &[
     ("blockRender", "ctx.blocks.register", "信封块渲染器（同 slash 行，两表同一次登记）"),
     ("blockMenu", "ctx.editor.registerBlockMenu", "块菜单组：{ id, items(editor, block) → [{ label, action }] }"),
     ("docKinds", "ctx.docKinds.register", "文档类型：{ kind, label, icon, defaultTitle, component, plainText? }"),
-    ("panes", "ctx.ui.registerPane", "右栏面板（M4 §3.5）：{ id, title, icon, order, docScoped, minWidth?, maxWidth?, component | mount/unmount }"),
+    ("panes", "ctx.ui.registerPane", "右栏面板（M4 §3.5）：{ id, title, icon, slot?, order, docScoped, minWidth?, maxWidth?, component | mount/unmount }；slot 同 settingsPages——声明后工具条切换键的图标随用户图标包"),
+    ("leftPanes", "ctx.ui.registerLeftPane", "左栏面板（文档列表与正文之间的常驻列，换文档不自动收起）：{ id, title, icon, slot?, order, docScoped, minWidth?, maxWidth?, component | mount/unmount }；slot 同 settingsPages；开合经 ctx.ui.openLeftPane(id) / ctx.ui.closeLeftPane()，切换键在面包屑行工具条"),
     ("agentContext", "ctx.agent.registerContext", "上下文贡献（M5 §3.8）：{ id, label, order, budgetChars, collect({ app, docId }) }"),
     ("searchProviders", "ctx.search.registerProvider", "全局搜索贡献（Ctrl+K 搜索浮层分组展示，在快捷操作与文档结果之间）：{ id, label, search(query) → Promise<items[]> }，item：{ id, title, snippet?, done?, onSelect(app) }；空 query 由贡献方自决（返回 [] 即不出现）"),
 ];
@@ -61,7 +62,7 @@ pub const SERVICE_PLACEHOLDERS: &[(&str, &str)] = &[
 /// REST 路由族（给 Agent 写插件用的只读概览；不枚举每条路由）。
 pub const REST_FAMILIES: &[(&str, &str)] = &[
     ("notebooks", "/api/notebooks：笔记本 CRUD"),
-    ("docs", "/api/docs 与 /api/docs/:id（tree/blocks/history/whiteboard/database 等子段）：文档与块读写，写操作带 expectedVersion 乐观锁"),
+    ("docs", "/api/docs 与 /api/docs/:id（tree/blocks/history/whiteboard/database/source-dir 等子段）：文档与块读写，写操作带 expectedVersion 乐观锁；source-dir/source-open/source-reveal 以文档记下的本地来源（attrs 的 custom-source-path）为锚浏览同目录文件，不收任意路径"),
     ("search", "/api/search：全文检索（q/type/notebookId/limit）"),
     ("graph", "/api/graph：链接图谱（focus/depth/direction/notebook/maxNodes）——图谱、反链、助手共用的链接事实（知识图谱插件 §3.2）"),
     ("llm", "/api/llm/models|providers|chat|embed|complete|test|discover：模型中心与网关（密钥只存内核；chat 走归一 SSE）"),
@@ -161,6 +162,7 @@ pub fn catalog_payload(app_version: &str) -> Value {
             "manifestMinimal": "{ name, displayName?, version, api: \"blocknotes\", main, css?, i18n/ }；无 main 是无界面插件（只参与服务、缝与 MCP 聚合）",
             "iconSlots": "设置页图标跟图标包：registerSettingsPage 传 slot（界面图标槽位名，如 \"bookmark\"/\"modelCenter\"，只能用已存在的槽位，不发明名字）；icon 是未选图标包时的兜底 Emoji；没有合适槽位就只给 icon",
             "theme": "主题插件：theme: { mode: light|dark|both }，可省 main 只带 css；CSS 只写 :root 与 :root[data-theme=\"dark\"] 的变量覆盖，不写结构规则、不用 !important",
+            "uiStyles": "界面样式约定（插件复用宿主主题与背景）：取色只用宿主 theme.css 令牌，不写死颜色。插件根元素不涂底色（页签/面板本身在宿主纸面上）；纸面上的卡片用 --surface-raised、输入框与凹陷面用 --surface-sunken、对话框/菜单/下拉用 --surface-overlay（恒实色）；与正文纸面同款底用 --surface-paper。壁纸开着时这些令牌自动变半透明、与宿主一起透出背景。派生色从前景色派生：color-mix(in srgb, var(--foreground) N%, transparent)，不要 color-mix(..., #fff)（暗色下会反）。思源方言（--b3-theme-* 等）与常见自造名（--text-1/2/3、--bg-1/2/3、--border-1）宿主已桥接。JS 侧 import { useTheme, themeVar } from \"blocknotes\"（useTheme 订阅亮暗/主题色/主题插件/减少动态/壁纸，themeVar 读主题变量计算值）；非 React 插件监听 window 的 theme:changed 事件",
             "install": "confirm: true 必带；前端部分写入停用清单（用户在插件管理启用）；带 service/hooks 冻结在 awaiting_trust 且不可页面预览；同名已装回 409",
         },
         "skills": SKILLS.iter().filter_map(|(id, source)| parse_skill(source).map(|(_, description, _)| json!({
@@ -216,6 +218,7 @@ pub fn catalog_markdown(app_version: &str) -> String {
     out.push_str("- 清单最小集：`{ name, displayName?, version, api: \"blocknotes\", main, css?, i18n/ }`；无 main 是无界面插件（只参与服务、缝与 MCP 聚合）。\n");
     out.push_str("- 设置页图标跟图标包：`registerSettingsPage` 传 `slot`（界面图标槽位名，如 \"bookmark\"/\"modelCenter\"，只能用已存在的槽位，不发明名字），图标即随用户所选图标包；`icon` 是未选图标包时的兜底 Emoji，没有合适槽位就只给 icon。\n");
     out.push_str("- 主题插件：`theme: { mode: \"light\"|\"dark\"|\"both\" }`，可省 main 只带 css；CSS 只写 `:root` 与 `:root[data-theme=\"dark\"]` 的变量覆盖，不写结构规则、不用 `!important`。\n");
+    out.push_str("- 界面样式约定（插件复用宿主主题与背景）：取色只用宿主 theme.css 令牌，不写死颜色；插件根元素不涂底色；纸面上的卡片用 `--surface-raised`、输入框与凹陷面用 `--surface-sunken`、对话框/菜单/下拉用 `--surface-overlay`（恒实色）、与正文纸面同款底用 `--surface-paper`——壁纸开着时这些令牌自动半透明、与宿主一起透出背景。派生色从前景色派生（`color-mix(in srgb, var(--foreground) N%, transparent)`），不要 `color-mix(…, #fff)`（暗色下会反）。思源方言（`--b3-theme-*` 等）与常见自造名（`--text-1/2/3`、`--bg-1/2/3`、`--border-1`）宿主已桥接。JS 侧 `import { useTheme, themeVar } from \"blocknotes\"`；非 React 插件监听 window 的 `theme:changed` 事件。\n");
     out.push_str("- 安装：confirm: true 必带；前端部分默认停用（插件管理启用）；带 service/hooks 冻结在 awaiting_trust 且不可页面预览；同名已装回 409。\n");
 
     out.push_str("\n## 技能（按需读全文）\n\n常驻这里的只有 id 与描述；对上号就用 notes_extension_catalog（section: \"skills\", id: …）读正文，照着执行。\n\n");
@@ -263,10 +266,10 @@ mod tests {
         assert!(markdown.contains("provides") && markdown.contains("tool:before") && markdown.contains("turn:before"));
         // 插件工坊章节（M6 §3.11）：JSON 与 markdown 都要教流程与约束
         let studio = payload["studio"].as_object().expect("目录应有 studio 节");
-        for key in ["flow", "draftLimits", "manifestMinimal", "iconSlots", "theme", "install"] {
+        for key in ["flow", "draftLimits", "manifestMinimal", "iconSlots", "theme", "uiStyles", "install"] {
             assert!(studio.contains_key(key), "studio 节缺 {key}");
         }
-        for needle in ["插件工坊", "notes_plugin_draft_preview", "confirm: true", "!important", "随用户图标包"] {
+        for needle in ["插件工坊", "notes_plugin_draft_preview", "confirm: true", "!important", "随用户图标包", "界面样式约定", "--surface-raised", "theme:changed"] {
             assert!(markdown.contains(needle), "markdown 渲染稿缺「{needle}」");
         }
         // M7.4：agent 契约登记 features 协商与触发端点

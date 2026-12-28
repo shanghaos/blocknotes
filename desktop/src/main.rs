@@ -658,6 +658,43 @@ fn markdown_has_h1(markdown: &str) -> bool {
     })
 }
 
+/// 导入请求体：正文 + 源文件绝对路径。内核据 sourcePath 在文档 attrs 记来源、按路径幂等——
+/// 同一文件再开一次回到已导入的那篇（内核 source.rs；此前每次双击都新建一篇重复文档）。
+/// 无 H1 才带文件名标题（有 H1 让内核提取，同上）。
+fn import_request_body(notebook_id: &str, path: &Path, markdown: &str) -> serde_json::Value {
+    let mut body = serde_json::json!({ "notebookId": notebook_id, "markdown": markdown, "sourcePath": absolute_source_path(path) });
+    if !markdown_has_h1(markdown) {
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("导入的文档");
+        body["title"] = serde_json::json!(stem);
+    }
+    body
+}
+
+/// 源文件的绝对路径：canonicalize 成功就用它（去掉 Windows 的 `\\?\` 前缀——内核比对与界面
+/// 展示都用普通写法）；失败时（极少，extract_file_args 已先确认文件存在）原样返回。
+fn absolute_source_path(path: &Path) -> String {
+    let plain = |value: &Path| {
+        let text = value.to_string_lossy().to_string();
+        text.strip_prefix("\\\\?\\").unwrap_or(&text).to_string()
+    };
+    std::fs::canonicalize(path).map(|full| plain(&full)).unwrap_or_else(|_| plain(path))
+}
+
+/// 「本地文件打开」标记的 sessionStorage 键。左栏「所在目录」面板（source-dir 插件）据它
+/// 自动展开；键名两端约定，与插件 index.js 同名。
+const SOURCE_OPEN_KEY: &str = "bn.source-open";
+
+/// 主窗跳转脚本：先落标记再跳转，写在同一条 eval 里。标记落 sessionStorage 而不是发事件——
+/// 冷启动时插件晚于跳转激活、收不到那次 doc:open，sessionStorage 它激活后补查得到。
+/// 标记写失败（页面还没落到 http 源等）不能挡跳转，故包 try。doc_id 过字符集闸才拼进脚本，
+/// 与深链同纪律。
+fn source_open_script(doc_id: &str) -> Option<String> {
+    if doc_id.is_empty() || !doc_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { return None; }
+    Some(format!(
+        "try{{sessionStorage.setItem('{SOURCE_OPEN_KEY}','{doc_id}')}}catch(e){{}}location.replace('#/d/{doc_id}')"
+    ))
+}
+
 /// 读一个外部 .md 并导入当前空间的第一个笔记本（与前端导入弹层的缺省选择一致）。
 /// 返回新文档 id。
 fn import_markdown_file(address: &str, path: &Path) -> Result<String, String> {
@@ -668,11 +705,7 @@ fn import_markdown_file(address: &str, path: &Path) -> Result<String, String> {
         .and_then(|items| items.first().cloned())
         .and_then(|nb| nb.get("id").and_then(|v| v.as_str()).map(str::to_string))
         .ok_or_else(|| "当前空间没有可用笔记本".to_string())?;
-    let mut body = serde_json::json!({ "notebookId": notebook_id, "markdown": markdown });
-    if !markdown_has_h1(&markdown) {
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("导入的文档");
-        body["title"] = serde_json::json!(stem);
-    }
+    let body = import_request_body(&notebook_id, path, &markdown);
     let doc = http::post_json(&format!("http://{address}"), "/api/docs-import", &body)
         .ok_or_else(|| "导入接口失败（内核忙或不可达）".to_string())?;
     doc.get("id")
@@ -696,9 +729,9 @@ fn open_markdown_files(app: &tauri::AppHandle, paths: &[PathBuf]) {
     }
     show_main(app);
     if let (Some(doc_id), Some(window)) = (first_doc, app.get_webview_window("main")) {
-        // 文档 id 由内核生成（字母数字），过一道字符集闸再进 eval，与深链同纪律
-        if doc_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-            let _ = window.eval(&format!("location.replace('#/d/{doc_id}')"));
+        // 文档 id 由内核生成（字母数字），过字符集闸再进 eval，与深链同纪律
+        if let Some(script) = source_open_script(&doc_id) {
+            let _ = window.eval(&script);
         }
     }
 }
@@ -1198,6 +1231,33 @@ mod tests {
         assert!(!markdown_has_h1("## 二级不算\n正文也是"));
         assert!(markdown_has_h1("#"), "裸 # 行是空一级标题，算有 H1");
         assert!(!markdown_has_h1("普通段落"));
+    }
+
+    #[test]
+    fn import_request_body_carries_absolute_source_path() {
+        let dir = temp_dir("import-body");
+        let md = dir.join("笔记.md");
+        std::fs::write(&md, "# 标题\n正文").unwrap();
+        let with_h1 = import_request_body("nb1", &md, "# 标题\n正文");
+        let source = with_h1["sourcePath"].as_str().expect("请求体应带 sourcePath");
+        assert!(Path::new(source).is_absolute() && !source.starts_with("\\\\?\\"), "绝对路径且不带 \\\\?\\ 前缀：{source}");
+        assert!(source.ends_with("笔记.md"), "指向被打开的文件：{source}");
+        assert!(with_h1.get("title").is_none(), "有 H1 让内核提取标题");
+        let no_h1 = import_request_body("nb1", &md, "只有正文");
+        assert_eq!(no_h1["title"], serde_json::json!("笔记"), "无 H1 用文件名兜底");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn source_open_script_marks_then_navigates_and_gates_ids() {
+        let script = source_open_script("20261226000000-abc1234").unwrap();
+        assert!(
+            script.starts_with("try{sessionStorage.setItem('bn.source-open','20261226000000-abc1234')}catch(e){}"),
+            "先落标记，标记写失败不挡跳转：{script}"
+        );
+        assert!(script.ends_with("location.replace('#/d/20261226000000-abc1234')"));
+        assert_eq!(source_open_script(""), None, "空 id 不进脚本");
+        assert_eq!(source_open_script("abc');alert(1)//"), None, "非法字符的 id 不进脚本");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 import { FileCode2, Files, History, LayoutGrid, Link2, ListTree } from "lucide-react";
 import { t, useI18n } from "../i18n.js";
-import { SlotIcon } from "../ui-icons.jsx";
+import { SlotIcon, paneIconSlot } from "../ui-icons.jsx";
 import { promptImport } from "../panels.jsx";
 import { panesRegistry } from "../plugins/registry.js";
 import { siyuanHost } from "../plugins/host.js";
@@ -97,6 +97,7 @@ export function MobileDocSheet({ open, onClose, app, pluginDocKinds, rightPaneTa
             </button>
             {paneEntries.map((entry) => {
               const paneTab = `pane:${entry.id}`;
+              const slot = paneIconSlot(entry);
               return (
                 <button
                   key={entry.id} id={`btn-right-pane-${entry.id}`} type="button"
@@ -104,7 +105,7 @@ export function MobileDocSheet({ open, onClose, app, pluginDocKinds, rightPaneTa
                   aria-pressed={paneActive(paneTab)} aria-controls="rightpane" aria-label={t(entry.title || entry.id)}
                   disabled={Boolean(entry.docScoped) && !docId}
                   onClick={() => openPane(paneTab)}
-                >{entry.icon}{t(entry.title || entry.id)}</button>
+                >{slot ? <SlotIcon slot={slot} /> : entry.icon}{t(entry.title || entry.id)}</button>
               );
             })}
           </div>

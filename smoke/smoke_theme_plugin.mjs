@@ -296,7 +296,7 @@ try {
 
   // ---------- R5 设置页主题选择器 ----------
   console.log("[R5] 设置页");
-  await cdp.eval(`document.getElementById("btn-settings").click()`);
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector("#settings-overlay .settings-nav-item") || document.querySelector(".settings-dialog .settings-nav-item"))`), 5000);
   await cdp.eval(`[...document.querySelectorAll(".settings-nav-item")].find((el) => el.textContent.includes("外观"))?.click()`);
   await waitFor(async () => await cdp.eval(`Boolean(document.querySelector('[data-theme-plugin-options="true"]'))`), 5000);

@@ -10,15 +10,15 @@ import { AppController } from "./controller.js";
 import { SiyuanDockLayer } from "./siyuan/SiyuanDockLayer.jsx";
 import { IconGlyph } from "./doc-icon.jsx";
 import { DocIconPicker } from "./icon-picker.jsx";
-import { SlotIcon, initUiIcons } from "./ui-icons.jsx";
+import { SlotIcon, initUiIcons, paneIconSlot } from "./ui-icons.jsx";
 import { FolderView } from "./FolderView.jsx";
 import { NewTabPage } from "./NewTabPage.jsx";
-import { Crumbs, CurrentNotebookLabel, DocListPane, NotebookPane, RightPane, SearchOverlay, TabsBar } from "./panels.jsx";
+import { Crumbs, CurrentNotebookLabel, DocListPane, LeftPane, NotebookPane, RightPane, SearchOverlay, TabsBar } from "./panels.jsx";
 import { SettingsDialog, SettingsSurface } from "./settings.jsx";
 import { SyncControls } from "./sync-ui.jsx";
 import { NewSpaceDialog, SpaceSwitcher } from "./spaces.jsx";
 import { SubDocPreview } from "./SubDocPreview.jsx";
-import { pluginRegistry, panesRegistry, paneUi, paneEntryFor } from "./plugins/registry.js";
+import { pluginRegistry, panesRegistry, paneUi, paneEntryFor, leftPanesRegistry, leftPaneUi } from "./plugins/registry.js";
 import { kindEntryFor, PluginDocKindView } from "./plugin-doc-kind.jsx";
 import { pluginHost, siyuanHost } from "./plugins/host.js";
 import { refreshPluginUpdates, usePluginUpdates } from "./plugin-updates.js";
@@ -29,6 +29,8 @@ import "./kernel-contribs.js"; // docKinds/commands 内置条目
 import "./agent/kernel-contribs.js"; // 聊天面板入口与上下文贡献（M5 §3.8）
 import { useI18n } from "./i18n.js";
 import { WindowControls, isTauriShell, useDesktopSettings, useShellDrag, useShellMaximized, useShellPageReady } from "./shell-window.jsx";
+import { AppWallpaper } from "./AppWallpaper.jsx";
+import { initWallpaper } from "./wallpaper.js";
 
 // 右面板状态持久化（bn.rightPane）：记住打开的页签、开合、固定与左右侧，刷新/重启后恢复。
 // 与 bn.docSort 同款独立键；恢复时校验页签形态，非法值回落大纲。
@@ -44,6 +46,18 @@ function readRightPanePref() {
       pinned: pref.pinned === true,
       side: pref.side === "left" ? "left" : "right",
     };
+  } catch { return null; }
+}
+
+// 左栏面板持久化（bn.leftPane）：记住开合与展示的条目 id，刷新/重启后恢复。
+// 条目由插件晚注册，这里只校验形态不校验是否已登记——缺失的条目在渲染门槛处自然不显示，
+// 等插件注册上即恢复。
+const LP_PREF_KEY = "bn.leftPane";
+function readLeftPanePref() {
+  try {
+    const pref = JSON.parse(localStorage.getItem(LP_PREF_KEY) || "null");
+    if (!pref || typeof pref !== "object") return null;
+    return { open: pref.open === true, id: typeof pref.id === "string" && pref.id.length > 0 && pref.id.length <= 128 ? pref.id : null };
   } catch { return null; }
 }
 
@@ -562,6 +576,7 @@ export function App() {
     const container = document.getElementById("editor-container");
     app.init({ container });
     initUiIcons(); // 界面图标库：拉取设置与包清单，解析槽位映射
+    initWallpaper(); // 动态背景：对账内核设置里的 background，并挂到空间切换信号
     // 插件管理入口的「可更新」角标：启动后读一次（等内核把目录合好），回到前台与每 30 分钟再读
     const refreshUpdates = () => { void refreshPluginUpdates(); };
     const first = setTimeout(refreshUpdates, 4000);
@@ -619,19 +634,66 @@ export function App() {
     } catch { /* 存储不可用时忽略 */ }
   }, [rightPaneOpen, rightPaneTab, rightPanePinned, rightPaneSide]);
   const rightPanePinnedRef = useRef(rightPanePinned);
+  // 左栏面板槽位（第十三张表）：条目增删驱动切换键与「卸载即回滚」；leftPaneUi 驱动 ctx.ui.openLeftPane
+  useSyncExternalStore(leftPanesRegistry.subscribe, () => leftPanesRegistry.version);
+  const [lpPref] = useState(readLeftPanePref); // 左栏面板持久化偏好：只在挂载时读一次
+  const [leftPaneOpen, setLeftPaneOpen] = useState(lpPref?.open === true && Boolean(lpPref?.id));
+  const [leftPaneId, setLeftPaneId] = useState(lpPref?.id || null);
+  useEffect(() => {
+    try {
+      localStorage.setItem(LP_PREF_KEY, JSON.stringify({ open: leftPaneOpen, id: leftPaneId }));
+    } catch { /* 存储不可用时忽略 */ }
+  }, [leftPaneOpen, leftPaneId]);
+  // ctx.ui.openLeftPane / closeLeftPane：App 壳响应开合请求（leftPaneUi 以 nonce 驱动重渲染）。
+  // nonce=0 是挂载首跑而非真实事件：恢复的开合状态不能在此被 closeLeftPane 关掉。
+  const leftPaneNonce = useSyncExternalStore(leftPaneUi.subscribe, leftPaneUi.getSnapshot);
+  useEffect(() => {
+    const id = leftPaneUi.current();
+    if (id && leftPanesRegistry.get(id)) { setLeftPaneId(id); setLeftPaneOpen(true); }
+    else if (leftPaneNonce && !id) setLeftPaneOpen(false);
+  }, [leftPaneNonce]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 卸载即回滚：正展示的条目被撤销（插件停用）时左栏自动关。刷新后插件晚于首帧注册，
+  // 条目「从无到有」不算撤销——只在「曾存在 → 消失」时关。
+  const leftPanesVersion = leftPanesRegistry.version;
+  const leftPaneKnownRef = useRef(false);
+  useEffect(() => {
+    const present = Boolean(leftPaneId) && Boolean(leftPanesRegistry.get(leftPaneId));
+    if (leftPaneKnownRef.current && !present) setLeftPaneOpen(false);
+    leftPaneKnownRef.current = present;
+  }, [leftPaneId, leftPanesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 左栏面板可见门槛：桌面端 + 已开 + 条目已登记 + docScoped 条目只在文档视图且有当前文档时显示。
+  // 它是常驻列，不随换文档收起（与右栏未固定态不同）；非文档视图下隐藏但保留开合状态。
+  const leftPaneEntry = leftPaneId ? leftPanesRegistry.get(leftPaneId) : null;
+  const leftPaneVisible = !isMobile && leftPaneOpen && Boolean(leftPaneEntry)
+    && (!leftPaneEntry.docScoped || (Boolean(currentDocId) && app.view === "doc"));
   const saveState = app.saver?.state || "clean";
   // 笔记列宽由控制器持久化；null 时不写内联变量，沿用 CSS 响应式默认值
   const dlWidthStyle = app.docListWidth == null ? undefined : { "--dl-pane-width": `${app.docListWidth}px` };
   const saveText = { clean: t("已保存"), dirty: t("待保存…"), saving: t("保存中…"), error: t("保存失败") }[saveState] || "";
 
+  // 大纲默认展示（2026-12-28 用户要求）：普通笔记标题 >1 时自动展开右栏大纲页签。
+  // 抑制口径：用户手动收起右栏（无论当时在大纲还是助手/反链页签——刚关一个面板又顶上另一个
+  // 会很难读）或插件经 ctx.ui.closePane 收起后，本会话不再自动补开；换文档的自动收起不算；
+  // 手动展开大纲即恢复默认。
+  const outlineAutoOffRef = useRef(false);
   const selectRightPane = (tab) => {
     if (rightPaneOpen && rightPaneTab === tab) {
+      outlineAutoOffRef.current = true;
       setRightPanePinned(false);
       setRightPaneOpen(false);
       return;
     }
+    if (tab === "outline") outlineAutoOffRef.current = false;
     setRightPaneTab(tab);
     setRightPaneOpen(true);
+  };
+
+  // 左栏面板切换键：同一个再点一次收起，另一个则切换条目
+  const selectLeftPane = (id) => {
+    if (!leftPanesRegistry.get(id)) return;
+    if (leftPaneOpen && leftPaneId === id) { setLeftPaneOpen(false); return; }
+    setLeftPaneId(id);
+    setLeftPaneOpen(true);
   };
 
   useEffect(() => { rightPanePinnedRef.current = rightPanePinned; }, [rightPanePinned]);
@@ -647,6 +709,20 @@ export function App() {
     if (entry && !entry.docScoped) return;
     setRightPaneOpen(false);
   }, [currentDocId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 大纲默认展示：文档就位（编辑器 file 与当前文档一致）且标题 >1 时补开收着的右栏到大纲页签。
+  // 只补「完全收起」的空档，不抢已开的页签；用户收过大纲（outlineAutoOffRef）本会话不再自动展开；
+  // 手机壳有自己的底部面板，不做；白板/数据库/插件文档的「元素/大纲」不走这套。
+  useEffect(() => {
+    if (isMobile || outlineAutoOffRef.current) return;
+    if (rightPaneOpen) return;
+    if (app.view !== "doc" || !currentDocId || app.currentDoc?.kind !== "doc") return;
+    if (app.editor?.file?.id !== currentDocId) return; // 编辑器还挂着上一篇时不抢跑
+    const outline = app.editor?.outline?.() || [];
+    if (outline.length > 1) {
+      setRightPaneTab("outline");
+      setRightPaneOpen(true);
+    }
+  }, [currentDocId, app.view, app.version, rightPaneOpen, rightPaneTab]); // eslint-disable-line react-hooks/exhaustive-deps
   // ctx.ui.openPane / closePane：App 壳响应打开与关闭请求（paneUi 以 nonce 驱动重渲染）
   // nonce=0 是挂载首跑而非真实事件：恢复的 pane: 页签不能在此被当作 closePane 关掉。
   useEffect(() => {
@@ -655,6 +731,7 @@ export function App() {
       setRightPaneTab(`pane:${id}`);
       setRightPaneOpen(true);
     } else if (paneNonce && rightPaneTab.startsWith("pane:")) {
+      outlineAutoOffRef.current = true; // 插件主动 closePane 也算「别再自动顶大纲」
       setRightPaneOpen(false);
     }
   }, [paneNonce]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -668,6 +745,14 @@ export function App() {
     const entry = paneEntryFor(rightPaneTab);
     if (entry?.docScoped && !currentDocId) setRightPaneOpen(false);
   }, [currentDocId, rightPaneTab, panesVersion]);
+  // 右面板渲染门槛：大纲/反链/历史（无 paneEntry）与声明 docScoped 的插件面板只随文档视图（view=doc）渲染，固定态也不例外——
+  // 设置页签/插件页签/新标签页/文件夹等非笔记页面一律不渲染上一份文档的残留内容
+  // （2026-12-26 用户反馈收紧：固定态此前按 cfb98d1 在设置视图随纸面顶缘落位，被否）；
+  // 面板状态保留，回到文档视图自动恢复；非 docScoped 插件面板（如助手）无文档也可用（§3.5），不随视图隐藏。
+  const rightPaneEntry = paneEntryFor(rightPaneTab);
+  const rightPaneFollowsDoc = !rightPaneEntry || rightPaneEntry.docScoped === true;
+  const rightPaneVisible = rightPaneOpen && (!rightPaneFollowsDoc
+    || (Boolean(currentDocId) && app.view === "doc"));
 
   // 换文档时给内容一次短过渡；编辑器仍是命令式内核，不改变挂载关系。
   useEffect(() => {
@@ -683,6 +768,8 @@ export function App() {
 
   return (
     <>
+      {/* 动态背景层：#root 首子、z-index:0，垫在顶栏与各栏之下；手机壳不做 */}
+      {!isMobile && <AppWallpaper />}
       {/* 桌面顶栏：手机壳下让位给 main 首子的 MobileTopBar */}
       {!isMobile && (
         <header
@@ -702,20 +789,23 @@ export function App() {
             {/* 面板顶栏切换键（panesRegistry 带 topbar 标记的条目，如内核助手）：
                 面板本体仍在右栏，这里只放开关——顶栏全视图常驻，设置/插件视图下也能开。
                 位置在同步控件左侧（用户指定），其后才是插件顶栏按钮 */}
-            {[...panesRegistry.all()].filter((entry) => entry.topbar).sort((a, b) => (a.order ?? 100) - (b.order ?? 100)).map((entry) => (
-              <button
-                key={entry.id}
-                type="button"
-                id={`btn-topbar-pane-${entry.id}`}
-                className={`tb-btn${rightPaneOpen && rightPaneTab === `pane:${entry.id}` ? " active" : ""}`}
-                title={t(entry.title || entry.id)}
-                aria-label={t(entry.title || entry.id)}
-                aria-pressed={rightPaneOpen && rightPaneTab === `pane:${entry.id}`}
-                aria-controls="rightpane"
-                disabled={Boolean(entry.docScoped) && !app.currentDocId}
-                onClick={() => selectRightPane(`pane:${entry.id}`)}
-              >{entry.icon}</button>
-            ))}
+            {[...panesRegistry.all()].filter((entry) => entry.topbar).sort((a, b) => (a.order ?? 100) - (b.order ?? 100)).map((entry) => {
+              const slot = paneIconSlot(entry);
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  id={`btn-topbar-pane-${entry.id}`}
+                  className={`tb-btn${rightPaneOpen && rightPaneTab === `pane:${entry.id}` ? " active" : ""}`}
+                  title={t(entry.title || entry.id)}
+                  aria-label={t(entry.title || entry.id)}
+                  aria-pressed={rightPaneOpen && rightPaneTab === `pane:${entry.id}`}
+                  aria-controls="rightpane"
+                  disabled={Boolean(entry.docScoped) && !app.currentDocId}
+                  onClick={() => selectRightPane(`pane:${entry.id}`)}
+                >{slot ? <SlotIcon slot={slot} /> : entry.icon}</button>
+              );
+            })}
             <SyncControls />
             {/* 插件顶栏按钮（ctx.ui.registerTopbar）：仅渲染带 onClick 的条目 */}
             {[...pluginRegistry.topbar.all()].filter((item) => typeof item.onClick === "function").map((item) => (
@@ -768,6 +858,11 @@ export function App() {
               <NotebookPane app={app} />
               <DocListPane app={app} />
               <DocListSplitter app={app} />
+              {/* 左栏面板槽位（第十三张表）：文档列表与正文之间的常驻列，left-drawer 是 display:contents，
+                  这里的片段子节点直接成为 app-body 的 flex 项（面板 + 右缘分隔条） */}
+              {leftPaneVisible && (
+                <LeftPane app={app} entry={leftPaneEntry} docId={currentDocId} onClose={() => setLeftPaneOpen(false)} />
+              )}
             </div>
           </>
         )}
@@ -794,12 +889,15 @@ export function App() {
               rightPaneTab={rightPaneTab}
               rightPaneOpen={rightPaneOpen}
               onSelectRightPane={selectRightPane}
+              leftPaneOpen={leftPaneOpen}
+              leftPaneId={leftPaneId}
+              onSelectLeftPane={selectLeftPane}
             />
           ))}
           <div
             className="workarea"
             data-view={app.view}
-            data-m-pane={isMobile && rightPaneOpen ? (rightPaneTab.startsWith("pane:") ? "page" : "sheet") : undefined}
+            data-m-pane={isMobile && rightPaneVisible ? (rightPaneTab.startsWith("pane:") ? "page" : "sheet") : undefined}
             onPointerDown={() => app.setActivePane("main")}
           >
            <SplitWorkspace app={app} enabled={app.splitView && app.currentDoc?.kind === "doc" && app.view === "doc" && !kindEntry?.editorHidden}>
@@ -853,7 +951,7 @@ export function App() {
               )}
             </div>
            </SplitWorkspace>
-            {rightPaneOpen && (currentDocId || (paneEntryFor(rightPaneTab) && !paneEntryFor(rightPaneTab).docScoped)) && (
+            {rightPaneVisible && (
               <RightPane
                 app={app}
                 tab={rightPaneTab}
@@ -861,7 +959,7 @@ export function App() {
                 side={rightPaneSide}
                 onTogglePin={() => setRightPanePinned((pinned) => !pinned)}
                 onSwitchSide={() => setRightPaneSide((side) => side === "right" ? "left" : "right")}
-                onClose={() => setRightPaneOpen(false)}
+                onClose={() => { outlineAutoOffRef.current = true; setRightPaneOpen(false); }}
               />
             )}
           </div>

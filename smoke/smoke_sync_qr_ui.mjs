@@ -252,7 +252,7 @@ check("载荷不带 S3 专属空字段", !("bucket" in payload) && !("secretKey"
   // 合并进载荷是页签专属路径，专项验证） ----
   await cdp.eval(`document.querySelector(".bn-modal-overlay")?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))`);
   check("同步弹窗关闭", await waitDom(`!document.querySelector("#sync-endpoint")`, 5000));
-  await click("#btn-settings");
+  await cdp.eval(`window.__bnApp.openSettingsDialog()`);
   check("设置对话框打开", await waitDom(`Boolean(document.querySelector(".settings-nav"))`, 8000));
   await click(`[data-tab-id="sync"]`);
   check("同步页签二维码入口在位", await waitDom(`Boolean(document.querySelector("#sync-qr-toggle"))`, 8000));

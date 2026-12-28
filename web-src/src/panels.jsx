@@ -17,12 +17,12 @@ import { t, useI18n } from "./i18n.js";
 import { outlineOf } from "../../core.mjs";
 import { IconGlyph } from "./doc-icon.jsx";
 import { EditorModeSwitch } from "./EditorModeSwitch.jsx";
-import { SlotIcon, useUiIcons, uiIconValue } from "./ui-icons.jsx";
+import { SlotIcon, paneIconSlot, useUiIcons, uiIconValue } from "./ui-icons.jsx";
 import {
   backdropVariants, dismissOverlay, mountOverlay, paneClipTransition, paneContentVariants,
   popoverVariants, surfaceVariants, usePresence,
 } from "./ui-motion.js";
-import { commandsRegistry, panesRegistry, paneEntryFor, searchProvidersRegistry } from "./plugins/registry.js";
+import { commandsRegistry, leftPanesRegistry, panesRegistry, paneEntryFor, searchProvidersRegistry } from "./plugins/registry.js";
 import { isMobileShell, useMobileShell } from "./mobile/shell.js";
 import { armBackButton, dismissBackButton } from "./mobile/back-button.js";
 
@@ -955,7 +955,7 @@ export function TabsBar({ app }) {
       <button className="tab-close" title={t("关闭")} onClick={(e) => { e.stopPropagation(); app.closePluginTab(tab.key); }}>✕</button>
     </div>
   );
-  // 设置页签（对话框「在页签中打开」）：与主区 view=settings 联动，会话内存在
+  // 设置页签（对话框「在页签中打开」）：与主区 view=settings 联动，开关持久化（刷新不关闭）
   const settingsTab = app.settingsTabOpen ? (
     <div
       className={`tab tab--settings${app.view === "settings" ? " active" : ""}`}
@@ -1013,7 +1013,38 @@ export function TabsBar({ app }) {
   );
 }
 
-function RightPaneToolbar({ app, tab, open, onSelect }) {
+// 左栏面板切换键（第十三张表）：排在右栏三键之前，与右栏切换键之间留一道细分隔。
+// docScoped 条目无文档时禁用；插件停用（条目撤销）后按钮随之消失。
+function LeftPaneToolbar({ app, open, currentId, onSelect }) {
+  const { t } = useI18n();
+  const entries = [...leftPanesRegistry.all()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  if (!entries.length) return null;
+  return (
+    <>
+      {entries.map((entry) => {
+        const active = open && currentId === entry.id;
+        const slot = paneIconSlot(entry);
+        return (
+          <button
+            key={entry.id}
+            type="button"
+            id={`btn-left-pane-${entry.id}`}
+            className={`tb-btn${active ? " active" : ""}`}
+            title={t(entry.title || entry.id)}
+            aria-label={t(entry.title || entry.id)}
+            aria-pressed={active}
+            aria-controls="leftpane"
+            disabled={Boolean(entry.docScoped) && !app.currentDocId}
+            onClick={() => onSelect(entry.id)}
+          >{slot ? <SlotIcon slot={slot} /> : entry.icon}</button>
+        );
+      })}
+      <span className="rp-toolbar-gap" aria-hidden="true" />
+    </>
+  );
+}
+
+function RightPaneToolbar({ app, tab, open, onSelect, leftPaneOpen, leftPaneId, onSelectLeftPane }) {
   const { t } = useI18n();
   const isNarrow = useNarrow();
   const outlineLabel = t(app.currentDoc?.kind === "whiteboard" ? "元素" : "大纲");
@@ -1055,6 +1086,7 @@ function RightPaneToolbar({ app, tab, open, onSelect }) {
           onClick={() => app.toggleSplitView()}
         ><Columns2 size={16} strokeWidth={1.8} aria-hidden="true" /></button>
       )}
+      <LeftPaneToolbar app={app} open={leftPaneOpen} currentId={leftPaneId} onSelect={onSelectLeftPane} />
       <button
         id="btn-right-outline"
         type="button"
@@ -1094,25 +1126,28 @@ function RightPaneToolbar({ app, tab, open, onSelect }) {
       ><History size={16} strokeWidth={1.8} aria-hidden="true" /></button>
       {/* 插件面板槽位（M4 §3.5）：三个内置页签之后按 order 渲染；docScoped 面板无文档时禁用。
           带 topbar 标记的面板（如内核助手）切换键在顶部工具栏，不入此处 */}
-      {[...panesRegistry.all()].filter((entry) => !entry.topbar).sort((a, b) => (a.order ?? 100) - (b.order ?? 100)).map((entry) => (
-        <button
-          key={entry.id}
-          type="button"
-          id={`btn-right-pane-${entry.id}`}
-          className={`tb-btn${open && tab === `pane:${entry.id}` ? " active" : ""}`}
-          title={t(entry.title || entry.id)}
-          aria-label={t(entry.title || entry.id)}
-          aria-pressed={open && tab === `pane:${entry.id}`}
-          aria-controls="rightpane"
-          disabled={Boolean(entry.docScoped) && !app.currentDocId}
-          onClick={() => onSelect(`pane:${entry.id}`)}
-        >{entry.icon}</button>
-      ))}
+      {[...panesRegistry.all()].filter((entry) => !entry.topbar).sort((a, b) => (a.order ?? 100) - (b.order ?? 100)).map((entry) => {
+        const slot = paneIconSlot(entry);
+        return (
+          <button
+            key={entry.id}
+            type="button"
+            id={`btn-right-pane-${entry.id}`}
+            className={`tb-btn${open && tab === `pane:${entry.id}` ? " active" : ""}`}
+            title={t(entry.title || entry.id)}
+            aria-label={t(entry.title || entry.id)}
+            aria-pressed={open && tab === `pane:${entry.id}`}
+            aria-controls="rightpane"
+            disabled={Boolean(entry.docScoped) && !app.currentDocId}
+            onClick={() => onSelect(`pane:${entry.id}`)}
+          >{slot ? <SlotIcon slot={slot} /> : entry.icon}</button>
+        );
+      })}
     </div>
   );
 }
 
-export function Crumbs({ app, rightPaneTab, rightPaneOpen, onSelectRightPane }) {
+export function Crumbs({ app, rightPaneTab, rightPaneOpen, onSelectRightPane, leftPaneOpen, leftPaneId, onSelectLeftPane }) {
   const { t } = useI18n();
   const current = app.currentDoc;
   const notebook = current && app.boot.notebooks.find((n) => n.id === current.notebookId);
@@ -1149,7 +1184,8 @@ export function Crumbs({ app, rightPaneTab, rightPaneOpen, onSelectRightPane }) 
         ))}
         <button className={`crumb-exit${focused ? "" : " hidden"}`} onClick={() => app.editor?.setFocus(null)}>⤴ {t("退出聚焦")}</button>
       </div>
-      <RightPaneToolbar app={app} tab={rightPaneTab} open={rightPaneOpen} onSelect={onSelectRightPane} />
+      <RightPaneToolbar app={app} tab={rightPaneTab} open={rightPaneOpen} onSelect={onSelectRightPane}
+        leftPaneOpen={leftPaneOpen} leftPaneId={leftPaneId} onSelectLeftPane={onSelectLeftPane} />
     </div>
   );
 }
@@ -1238,6 +1274,112 @@ function PaneSlot({ entry, app, docId }) {
   return <div ref={hostRef} className="rp-pane-slot" />;
 }
 
+// ---------- 左栏面板槽位（第十三张表）----------
+// 文档列表与正文之间的常驻列：头部（标题 + 关闭）+ 面板正文（PaneSlot，插件组件拿
+// { app, docId, paneId }）+ 右缘分隔条。宽度按条目 id 分键记忆，上下界钳进 200–480
+// （条目可声明 minWidth/maxWidth）；卡片视觉同笔记列（.dl-pane），不随换文档收起。
+const LP_WIDTH_KEY = "bn:leftpane:width";
+const LP_WIDTH_MIN = 200;
+const LP_WIDTH_MAX = 480;
+const LP_WIDTH_DEFAULT = 260;
+const lpBoundsFor = (entry) => {
+  const declared = (value) => Number.isFinite(value) ? Math.min(LP_WIDTH_MAX, Math.max(LP_WIDTH_MIN, Math.round(value))) : null;
+  const min = declared(entry?.minWidth) ?? LP_WIDTH_MIN;
+  const max = declared(entry?.maxWidth) ?? LP_WIDTH_MAX;
+  return { min: Math.min(min, max), max: Math.max(min, max) };
+};
+const lpWidthKeyFor = (entry) => `${LP_WIDTH_KEY}:${entry.id}`;
+const readLpWidthFor = (entry) => {
+  const { min, max } = lpBoundsFor(entry);
+  try {
+    const raw = localStorage.getItem(lpWidthKeyFor(entry));
+    const value = Number(raw);
+    return raw && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : Math.min(max, Math.max(min, LP_WIDTH_DEFAULT));
+  } catch { return Math.min(max, Math.max(min, LP_WIDTH_DEFAULT)); }
+};
+
+export function LeftPane({ app, entry, docId, onClose }) {
+  const { t } = useI18n();
+  const bounds = lpBoundsFor(entry);
+  const [width, setWidth] = useState(() => readLpWidthFor(entry));
+  const paneRef = useRef(null);
+  const dragRef = useRef(false);
+  useEffect(() => { setWidth(readLpWidthFor(entry)); }, [entry]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    try { localStorage.setItem(lpWidthKeyFor(entry), String(width)); } catch { /* 隐私模式下忽略持久化失败 */ }
+  }, [width, entry]);
+  // 分隔条：左缘在拖动中不动，指针 x 减左缘即列宽（同 DocListSplitter）
+  const onPointerDown = (e) => {
+    if (e.button !== 0) return;
+    dragRef.current = true;
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onPointerMove = (e) => {
+    if (!dragRef.current || e.buttons !== 1) return;
+    const rect = paneRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setWidth(Math.min(bounds.max, Math.max(bounds.min, e.clientX - rect.left)));
+  };
+  const onPointerUp = (e) => {
+    dragRef.current = false;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+  };
+  const onHandleKeyDown = (e) => {
+    if (e.key === "Home") { e.preventDefault(); setWidth(Math.min(bounds.max, Math.max(bounds.min, LP_WIDTH_DEFAULT))); return; }
+    if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+    e.preventDefault();
+    const step = e.shiftKey ? 40 : 20;
+    setWidth(Math.min(bounds.max, Math.max(bounds.min, width + (e.key === "ArrowLeft" ? -step : step))));
+  };
+  const title = t(entry.title || entry.id);
+  return (
+    <>
+      <aside
+        ref={paneRef}
+        id="leftpane"
+        className="lp-pane"
+        data-pane={entry.id}
+        style={{ "--lp-pane-width": `${width}px` }}
+        aria-label={title}
+      >
+        <div className="rp-head lp-head" role="toolbar" aria-label={t("面板工具")}>
+          <span className="rp-title">{title}</span>
+          <span className="rp-tool-spacer" aria-hidden="true" />
+          <button
+            id="lp-close"
+            type="button"
+            className="rp-tool"
+            title={t("关闭")}
+            aria-label={t("关闭")}
+            onClick={onClose}
+          ><X size={15} strokeWidth={1.8} aria-hidden="true" /></button>
+        </div>
+        <div className="lp-body">
+          <PaneSlot entry={entry} app={app} docId={docId} />
+        </div>
+      </aside>
+      <div
+        className="lp-splitter"
+        role="separator"
+        aria-label={t("调整左栏宽度")}
+        title={t("拖动调整宽度；方向键微调")}
+        aria-orientation="vertical"
+        aria-valuemin={bounds.min}
+        aria-valuemax={bounds.max}
+        aria-valuenow={Math.round(width)}
+        tabIndex={0}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onLostPointerCapture={() => { dragRef.current = false; }}
+        onKeyDown={onHandleKeyDown}
+        onDoubleClick={() => setWidth(Math.min(bounds.max, Math.max(bounds.min, LP_WIDTH_DEFAULT)))}
+      />
+    </>
+  );
+}
+
 export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, onClose }) {
   const { t } = useI18n();
   const paneRef = useRef(null);
@@ -1306,6 +1448,28 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
     window.addEventListener("resize", clamp);
     return () => window.removeEventListener("resize", clamp);
   }, [pinned]);
+  // 浮卡位置同理：拖动时钳在容器内，但记忆值恢复时不钳——窗口变小或左栏变宽后，恢复出来的浮卡
+  // 会落在工作区之外（面板开着却看不见，再点大纲图标只会把它关掉）。挂载与尺寸变化时钳回容器内。
+  const hasFloatPos = floatPos != null;
+  useEffect(() => {
+    if (pinned || !hasFloatPos) return;
+    const pane = paneRef.current;
+    if (!pane) return;
+    const clamp = () => {
+      const parent = pane.offsetParent;
+      if (!parent) return;
+      const maxTop = Math.max(4, parent.clientHeight - pane.offsetHeight - 4);
+      const maxLeft = Math.max(4, parent.clientWidth - pane.offsetWidth - 4);
+      setFloatPos((pos) => pos && (pos.top > maxTop || pos.left > maxLeft || pos.top < 4 || pos.left < 4)
+        ? { top: Math.min(maxTop, Math.max(4, pos.top)), left: Math.min(maxLeft, Math.max(4, pos.left)) }
+        : pos);
+    };
+    clamp();
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(clamp) : null;
+    observer?.observe(pane);
+    window.addEventListener("resize", clamp);
+    return () => { observer?.disconnect(); window.removeEventListener("resize", clamp); };
+  }, [pinned, hasFloatPos]);
 
   useEffect(() => {
     setOutlineLevelIndex(null);
@@ -1334,12 +1498,34 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
   const miniOutlineWidth = (level) => Math.max(28, 100 - (level - (outlineLevels[0] || 1)) * 14);
   useEffect(() => { if (!outline.length) setCollapsed(false); }, [outline.length]);
 
+  // 迷你大纲的悬浮标题：3px 的指示条上原生 title 又慢又难瞄，改为即时的自绘标签。
+  // 标签是面板的直接子节点（.rp-body 会裁剪），按条的实时位置贴靠；外侧空间不足时翻到另一侧。
+  const [miniTip, setMiniTip] = useState(null);
+  useEffect(() => { setMiniTip(null); }, [collapsed, tab, docId]); // 悬停中的条随列表卸载时不会触发 mouseleave
+  const showMiniTip = (e, heading) => {
+    const bar = e.currentTarget.getBoundingClientRect();
+    const pane = paneRef.current?.getBoundingClientRect();
+    if (!pane) return;
+    const gap = 8;
+    const need = 288; // 标签最大宽度 + 留白
+    const flip = side === "right" ? bar.left < need + gap : window.innerWidth - bar.right < need + gap;
+    setMiniTip({
+      text: heading.text,
+      style: {
+        top: `${bar.top + bar.height / 2 - pane.top}px`,
+        ...(flip ? { left: `${bar.right - pane.left + gap}px` } : { right: `${pane.right - bar.left + gap}px` }),
+      },
+    });
+  };
+
   // 未固定时，点击面板外部或按 Esc 收起；顶部工具栏的切换按钮由自身处理。
   // keepOpen 的面板（如助手）未固定时也不随点击外部收起——打开后保持显示，Esc 仍可关。
+  // 桌面端内置大纲同属 keepOpen：悬浮态点进正文编辑不自动隐藏，Esc/关闭键仍可收起（手机壳底部面板保持点外收起）。
   useEffect(() => {
     if (pinned) return;
+    const keepOpen = paneEntry?.keepOpen || (!paneEntry && !isMobileShell() && tab === "outline");
     const onPointerDown = (e) => {
-      if (paneEntry?.keepOpen) return;
+      if (keepOpen) return;
       if (paneRef.current && !paneRef.current.contains(e.target)
         && !e.target.closest(".rp-toolbar, [id^='btn-topbar-pane-']")) onClose();
     };
@@ -1355,7 +1541,7 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [onClose, pinned, paneEntry]);
+  }, [onClose, pinned, paneEntry, tab]);
 
   // 固定时推开正文与面包屑；未固定时保持悬浮。变量由面板写入工作区，避免把宽度状态抬到应用壳。
   // 面包屑是 .workarea 的兄弟节点、读不到 workarea 上的变量，故同时把同源变量写到 .main。
@@ -1741,6 +1927,10 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
           onKeyDown={onResizeKeyDown}
         />
       )}
+      {/* 迷你大纲悬浮标题：面板的直接子节点，不受 .rp-body 裁剪；不接鼠标事件，免得自己把自己挤走 */}
+      {miniTip && collapsed && tab === "outline" && (
+        <div className="rp-mini-tip" role="tooltip" style={miniTip.style}>{miniTip.text}</div>
+      )}
       {/* 浮卡整体缩放（助手等面板槽位）：右下角拖动改宽高，键盘方向键同样可用。 */}
       {paneEntry && !pinned && (
         <div
@@ -1792,9 +1982,12 @@ export function RightPane({ app, tab, pinned, side, onTogglePin, onSwitchSide, o
                   data-outline-id={h.id}
                   className={`rp-mini-item${isOutlineActive(h.id) ? " active" : ""}`}
                   style={{ width: `${miniOutlineWidth(h.level)}%` }}
-                  title={h.text}
                   aria-label={h.text}
                   aria-current={isOutlineActive(h.id) ? "location" : undefined}
+                  onMouseEnter={(e) => showMiniTip(e, h)}
+                  onMouseLeave={() => setMiniTip(null)}
+                  onFocus={(e) => showMiniTip(e, h)}
+                  onBlur={() => setMiniTip(null)}
                   onClick={() => {
                     setOutlineCurrent(h.id);
                     app.locateBlock(h.id);

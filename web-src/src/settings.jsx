@@ -21,7 +21,12 @@ import { SyncQrSection } from "./sync-qr.jsx";
 import { backdropVariants, surfaceVariants } from "./ui-motion.js";
 import { getLocale, LANGUAGES, t, useI18n } from "./i18n.js";
 import { isTauriShell } from "./shell-window.jsx";
-import { isMobileShell } from "./mobile/shell.js";
+import { isMobileShell, useMobileShell } from "./mobile/shell.js";
+import { usePluginUpdates } from "./plugin-updates.js";
+import {
+  applyWallpaper, clearWallpaper, refreshWallpaper, removeWallpaper, renameWallpaper, setWallpaperFromFile, setWallpaperPaused, setWallpaperSurface, setWallpaperText,
+  useWallpaper, WALLPAPER_SURFACE_MAX, WALLPAPER_SURFACE_MIN,
+} from "./wallpaper.js";
 import {
   Select,
   SelectContent,
@@ -31,17 +36,28 @@ import {
 } from "@/components/ui/select";
 
 // 左导航页签：slot 为界面图标库槽位名（随所选图标包解析），插件页可另带 icon（svg 引用或 Emoji）。
-// 「关于」不进 BASE_TABS：插件 dock 页签与插件设置页插在「同步」之后，「关于」恒居末位。
-const BASE_TABS = [
-  { id: "appearance", label: "外观", slot: "appearance" },
-  { id: "spaces", label: "空间", slot: "space" },
-  { id: "plugins", label: "插件管理", slot: "plugins" },
-  { id: "snapshots", label: "数据快照", slot: "snapshots" },
-  { id: "vault", label: "加密", slot: "vaultTab" },
-  { id: "sync", label: "同步", slot: "syncTab" },
-  { id: "desktop", label: "桌面", slot: "desktop" },
+// 导航按三组分区——分组本身就是信息：哪些是应用自带、哪些管数据、哪些来自插件（插件会越装越多，
+// 它们的设置页一律汇入「插件」组）。插件组首项是「插件管理」，其后依次插入插件 dock 配置页与
+// 原生插件的设置页。「关于」不进分组：桌面端是导航底部的落款印章，手机壳横排里是末位页签。
+const NAV_GROUPS = [
+  { id: "app", label: "应用", tabs: [
+    { id: "appearance", label: "外观", slot: "appearance" },
+    { id: "spaces", label: "空间", slot: "space" },
+    { id: "desktop", label: "桌面", slot: "desktop" },
+  ] },
+  { id: "data", label: "数据", tabs: [
+    { id: "snapshots", label: "数据快照", slot: "snapshots" },
+    { id: "vault", label: "加密", slot: "vaultTab" },
+    { id: "sync", label: "同步", slot: "syncTab" },
+  ] },
+  { id: "plugins", label: "插件", tabs: [
+    { id: "plugins", label: "插件管理", slot: "plugins" },
+  ] },
 ];
 const ABOUT_TAB = { id: "about", label: "关于", slot: "about" };
+const DEFAULT_TAB = NAV_GROUPS[0].tabs[0];
+// 左导航的方向键漫游（tablist 惯例：↑/↓ 换页签，Home/End 跳首尾；←/→ 一并认，手机壳横排时不用分方向）
+const NAV_KEY_STEPS = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1, Home: "home", End: "end" };
 
 const pluginTabId = (key) => `plugin:${key}`;
 const settingsPagePrefix = "plugin-page:";
@@ -106,12 +122,14 @@ function writeDialogGeometry(element, size, position) {
 // leading 插槽供对话框放入拖拽把手；页签形态不传，直接铺满主区。
 export function SettingsSurface({ app, leading = null }) {
   const { t } = useI18n();
+  const [query, setQuery] = useState("");
   useSyncExternalStore(siyuanHost.subscribe, siyuanHost.getSnapshot);
   useSyncExternalStore(pluginRegistry.settingsPages.subscribe, () => pluginRegistry.settingsPages.version);
   const uiSnap = useUiIcons();
+  const mobile = useMobileShell();
+  const pluginUpdates = usePluginUpdates(); // 「插件管理」页签的「可更新」角标数，与顶栏入口同一数据源
   const tab = app.settingsTab || "appearance";
-  const tabs = [
-    ...BASE_TABS,
+  const pluginTabs = [
     // 页签形态的插件 dock（思源方言的 addDock 面板、原生方言声明 open:"tab" 的）走主区
     // 插件页签（如「首页」），不在设置对话框出配置页
     ...siyuanHost.docks.filter((dock) => dock.open !== "tab").map((dock) => ({
@@ -126,9 +144,18 @@ export function SettingsSurface({ app, leading = null }) {
       slot: "plugins",
       icon: settingsPageIcon(page, uiSnap), // 插件自带图标优先；取自可借用槽位默认 Emoji 的随图标包
     })),
-    ABOUT_TAB, // 「关于」固定在最后一个（插件条目之后）
   ];
-  const activeTab = tabs.find((item) => item.id === tab) || BASE_TABS[0];
+  const groups = NAV_GROUPS.map((group) => (
+    group.id === "plugins" ? { ...group, tabs: [...group.tabs, ...pluginTabs] } : group
+  ));
+  const tabs = [...groups.flatMap((group) => group.tabs), ABOUT_TAB]; // 「关于」固定在最后一个（插件条目之后）
+  const q = query.trim().toLowerCase();
+  const matchTab = (item) => !q || t(item.label).toLowerCase().includes(q) || item.label.toLowerCase().includes(q);
+  const visibleGroups = groups
+    .map((group) => ({ ...group, tabs: group.tabs.filter(matchTab) }))
+    .filter((group) => group.tabs.length > 0);
+  const activeTab = tabs.find((item) => item.id === tab) || DEFAULT_TAB;
+  const aboutActive = tab === ABOUT_TAB.id;
   const pluginKey = tab.startsWith("plugin:") ? tab.slice("plugin:".length) : null;
   // 页签形态的 dock 归主区，设置里不接管它的面板（挂进来会把它从页签里搬走）
   const pluginDock = pluginKey
@@ -139,37 +166,132 @@ export function SettingsSurface({ app, leading = null }) {
   const selectTab = (id) => {
     if (app.settingsTab !== id) app.setSettingsTab(id);
   };
+  // 窗口矮时列表区会滚动：当前页签（含落款）换人后滚进可视区
+  const activeRef = useRef(null);
+  useEffect(() => { activeRef.current?.scrollIntoView({ block: "nearest" }); }, [tab]);
+  // 漫游 tabindex：只有当前页签在 Tab 序里，方向键在页签之间走并顺手选中
+  const onNavKeyDown = (e) => {
+    const step = NAV_KEY_STEPS[e.key];
+    const nodes = [...e.currentTarget.querySelectorAll('[role="tab"]')];
+    const index = nodes.indexOf(document.activeElement);
+    if (!step || index < 0) return;
+    e.preventDefault();
+    const last = nodes.length - 1;
+    const next = step === "home" ? 0 : step === "end" ? last : (index + step + nodes.length) % nodes.length;
+    nodes[next].focus();
+    selectTab(nodes[next].dataset.tabId);
+  };
+  const navItem = (item) => {
+    const active = tab === item.id;
+    return (
+      <button
+        key={item.id}
+        ref={active ? activeRef : undefined}
+        role="tab"
+        aria-selected={active}
+        data-tab-id={item.id}
+        tabIndex={active ? 0 : -1}
+        className={`settings-nav-item${active ? " active" : ""}`}
+        onClick={() => selectTab(item.id)}
+      >
+        <span className="ico">
+          {item.icon
+            ? <IconGlyph icon={item.icon} fallback={uiIconValue(uiSnap, item.slot)} />
+            : <SlotIcon slot={item.slot} />}
+        </span>
+        <span className="settings-nav-label">{t(item.label)}</span>
+        {item.id === "plugins" && pluginUpdates > 0 && (
+          <span
+            className="settings-nav-badge"
+            title={t("{count} 个插件可更新", { count: pluginUpdates })}
+          >{pluginUpdates > 99 ? "99+" : pluginUpdates}</span>
+        )}
+      </button>
+    );
+  };
 
   return (
     <div className="settings-surface">
-      <nav className="settings-nav" role="tablist">
-        {tabs.map((item) => (
+      <nav className="settings-nav" role="tablist" aria-label={t("设置")} onKeyDown={onNavKeyDown}>
+        <div className="settings-nav-scroll">
+          {visibleGroups.map((group) => (
+            <div className="settings-nav-group" key={group.id}>
+              <div className="settings-nav-group-title" role="presentation">{t(group.label)}</div>
+              {group.tabs.map(navItem)}
+            </div>
+          ))}
+          {/* 手机壳的横排导航没有落款的位置：「关于」作为末位页签 */}
+          {mobile && matchTab(ABOUT_TAB) && navItem(ABOUT_TAB)}
+        </div>
+        {!mobile && (
+          // 落款：印记的朱砂印章 + 版本号，点开就是「关于」；悬停/聚焦时版本号让位给「关于」二字
           <button
-            key={item.id}
+            ref={aboutActive ? activeRef : undefined}
+            className={`settings-nav-foot${aboutActive ? " active" : ""}`}
             role="tab"
-            aria-selected={tab === item.id}
-            data-tab-id={item.id}
-            className={`settings-nav-item${tab === item.id ? " active" : ""}`}
-            onClick={() => selectTab(item.id)}
+            aria-selected={aboutActive}
+            aria-label={t(ABOUT_TAB.label)}
+            data-tab-id={ABOUT_TAB.id}
+            tabIndex={aboutActive ? 0 : -1}
+            onClick={() => selectTab(ABOUT_TAB.id)}
           >
-            <span className="ico">
-              {item.icon
-                ? <IconGlyph icon={item.icon} fallback={uiIconValue(uiSnap, item.slot)} />
-                : <SlotIcon slot={item.slot} />}
+            <span className="settings-nav-seal" aria-hidden="true">印记</span>
+            <span className="settings-nav-foot-text" aria-hidden="true">
+              <span className="settings-nav-foot-version">v{app.health?.version || "?"}</span>
+              <span className="settings-nav-foot-about">{t(ABOUT_TAB.label)}</span>
             </span>
-            {t(item.label)}
           </button>
-        ))}
-        <div className="settings-nav-foot">印记 v{app.health?.version || "?"}</div>
+        )}
       </nav>
       <div className="settings-main">
         <div className="settings-head">
           <div className="settings-head-leading">
             {leading}
-            <span className="settings-head-title">{t(activeTab.label)}</span>
+            <span className="settings-crumb">
+              <SlotIcon slot="settings" />
+              <span>{t("印记")}</span>
+              <span className="settings-crumb-sep">/</span>
+              <span className="settings-crumb-current settings-head-title">{t(activeTab.label)}</span>
+            </span>
           </div>
+          {!leading && (
+            <div className="settings-head-tools">
+              <label className="settings-search">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                  <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.4" />
+                  <path d="M10.5 10.5L13.5 13.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                </svg>
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={t("搜索设置项")}
+                  aria-label={t("搜索设置项")}
+                />
+                <kbd>Ctrl K</kbd>
+              </label>
+              <button
+                type="button"
+                className="settings-head-btn"
+                title={t("在浮层中打开设置")}
+                onClick={() => app.openSettingsDialog(app.settingsTab)}
+              ><SlotIcon slot="restore" />{t("浮层")}</button>
+            </div>
+          )}
         </div>
         <div className="settings-content">
+          {!leading && tab === "appearance" && (
+          <div className="settings-page-head">
+            <div>
+              <div className="settings-page-title settings-head-title">{t(activeTab.label)}</div>
+              {tab === "appearance" && (
+                <div className="settings-page-sub">{t("调整主题、背景、字体与图标，让界面更贴合你的使用习惯")}</div>
+              )}
+            </div>
+            <div className="settings-page-actions">
+              <span className="settings-saved">{t("已保存")}</span>
+            </div>
+          </div>
+          )}
           {tab === "appearance" && <AppearanceTab app={app} />}
           {tab === "spaces" && <SpacesTab app={app} />}
           {tab === "plugins" && <PluginsTab app={app} />}
@@ -597,233 +719,579 @@ function AppearanceTab({ app }) {
   const effectiveThemePlugin = themeOptions.some((item) => item.name === app.themePlugin)
     ? app.themePlugin : "";
 
+  const accentName = ACCENT_PRESETS.find((p) => p.value.toLowerCase() === currentAccent.toLowerCase())?.name || t("自定义");
+
   return (
-    <>
-      <div className="cfg-panel">
-        <div className="cfg-item">
-          <div className="cfg-meta">
-            <div className="cfg-label">{t("界面语言")}</div>
-            <div className="cfg-desc">{t("界面语言说明")}</div>
-          </div>
-          <div className="cfg-ctrl">
-            <Select
-              value={language}
-              onValueChange={setLanguage}
-              items={Object.fromEntries(LANGUAGES.map((item) => [item.id, item.label]))}
-            >
-              <SelectTrigger id="ui-language" className="cfg-select" aria-label={t("界面语言")}>
-                <SelectValue placeholder={t("界面语言")} />
-              </SelectTrigger>
-              <SelectContent>
-                {LANGUAGES.map((item) => (
-                  <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-        <div className="cfg-item">
-          <div className="cfg-meta">
-            <div className="cfg-label">{t("主题模式")}</div>
-            <div className="cfg-desc">{t("亮色（整页藕粉→天青渐变）/ 深色，顶栏月亮/太阳按钮切换亮暗")}</div>
-          </div>
-          <div className="cfg-seg" role="radiogroup" aria-label={t("主题模式")}>
-            <button className={app.theme === "light" ? "active" : ""} onClick={() => setTheme("light")}><SlotIcon slot="sun" />{t("亮色")}</button>
-            <button className={app.theme === "dark" ? "active" : ""} onClick={() => setTheme("dark")}><SlotIcon slot="moon" />{t("深色")}</button>
-          </div>
-        </div>
-        {themeOptions.length > 0 && (
-          <div className="cfg-item" data-theme-plugin-options="true">
-            <div className="cfg-meta">
-              <div className="cfg-label">{t("主题插件")}</div>
-              <div className="cfg-desc">{t("以 CSS 变量覆盖内置配色的主题；不含当前亮暗模式的主题自动回落内置")}</div>
+    <div className="settings-appearance">
+      <div className="settings-grid">
+        <div className="settings-row">
+          {/* 主题模式 + 主题组件 */}
+          <section className="settings-card settings-card--wide">
+            <div className="settings-card-head">
+              <div className="settings-card-title">{t("主题模式")}</div>
+              <div className="settings-card-desc">{t("决定界面整体明暗风格，切换后立即生效")}</div>
             </div>
-            <div className="cfg-ctrl">
+            <div className="theme-tiles" role="radiogroup" aria-label={t("主题模式")}>
+              {[
+                { id: "light", label: t("亮色"), cls: "theme-tile--light", icon: "sun" },
+                { id: "dark", label: t("深色"), cls: "theme-tile--dark", icon: "moon" },
+              ].map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={app.theme === item.id}
+                  className={`theme-tile ${item.cls}${app.theme === item.id ? " active" : ""}`}
+                  onClick={() => setTheme(item.id)}
+                >
+                  <span className="theme-tile-preview" aria-hidden="true">
+                    <span className="theme-tile-side"><span className="theme-tile-side-bar" /></span>
+                    <span className="theme-tile-body">
+                      <span className="theme-tile-bar" />
+                      <span className="theme-tile-bar thin" />
+                      <span className="theme-tile-bar short" />
+                    </span>
+                  </span>
+                  <span className="theme-tile-label">
+                    <span className="theme-tile-dot" />
+                    <SlotIcon slot={item.icon} />
+                    <span>{item.label}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+            {themeOptions.length > 0 && (
+              <>
+                <div className="settings-card-divider" />
+                <div className="cfg-item settings-card-item" data-theme-plugin-options="true">
+                  <div className="cfg-meta">
+                    <div className="cfg-label">{t("主题插件")}</div>
+                    <div className="cfg-desc">{t("以 CSS 变量覆盖内置配色的主题；不含当前亮暗模式的主题自动回落内置")}</div>
+                  </div>
+                  <div className="cfg-ctrl">
+                    <Select
+                      value={effectiveThemePlugin}
+                      onValueChange={(value) => app.setThemePlugin(value)}
+                    >
+                      <SelectTrigger id="theme-plugin" className="cfg-select" aria-label={t("主题插件")}>
+                        <SelectValue placeholder={t("内置配色")} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="">{t("内置配色")}</SelectItem>
+                        {themeOptions.map((item) => (
+                          <SelectItem key={item.id} value={item.name}>{item.displayName}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* 主题色与页签顶线 */}
+          <section className="settings-card settings-card--side">
+            <div className="settings-card-head">
+              <div className="settings-card-title">{t("主题色与页签顶线")}</div>
+              <div className="settings-card-desc">{t("强调色与当前页签的细节表现")}</div>
+            </div>
+            <div className="settings-field">
+              <div className="settings-field-label">{t("主题色")}</div>
+              <div className="settings-field-desc">{t("用于链接、选中、按钮与强调色；「跟随主题」取默认色")}</div>
+              <div className="cfg-theme-color">
+                <div className="cfg-swatches" role="radiogroup" aria-label={t("主题色预设")}>
+                  {ACCENT_PRESETS.map((preset) => (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={currentAccent === preset.value}
+                      aria-label={t(preset.name)}
+                      title={t(preset.name)}
+                      data-accent={preset.value}
+                      className={`cfg-swatch${currentAccent === preset.value ? " active" : ""}`}
+                      style={{ "--swatch": preset.value }}
+                      onClick={() => app.setAccent(preset.value)}
+                    />
+                  ))}
+                </div>
+                <label className="cfg-color-custom" title={t("自定义主题色")}>
+                  <input
+                    id="theme-accent"
+                    type="color"
+                    aria-label={t("自定义主题色")}
+                    value={currentAccent}
+                    onChange={(e) => app.setAccent(e.target.value)}
+                  />
+                  <span>{t("自定义")}</span>
+                </label>
+                <button id="theme-accent-reset" className="bn-btn" disabled={!app.accent}
+                  onClick={() => app.setAccent(null)}>{t("跟随主题")}</button>
+              </div>
+              <div className="settings-current-accent">{t("当前选中：{name}", { name: accentName })}</div>
+            </div>
+            <div className="settings-card-divider" />
+            <div className="settings-field">
+              <div className="settings-field-top">
+                <div className="settings-field-label">{t("页签顶线")}</div>
+                <button
+                  id="tab-accent-line"
+                  type="button"
+                  className={`cfg-switch${app.tabAccentLine ? " on" : ""}`}
+                  role="switch"
+                  aria-checked={!!app.tabAccentLine}
+                  aria-label={t("页签顶线")}
+                  onClick={() => app.setTabAccentLine(!app.tabAccentLine)}
+                />
+              </div>
+              <div className="settings-field-desc">{t("在当前页签顶部画一条主题色短线；关闭后当前页签只靠纸色与加粗标题区分")}</div>
+            </div>
+          </section>
+        </div>
+
+        <div className="settings-row">
+          {/* 动态背景 */}
+          <section className="settings-card settings-card--wide">
+            <div className="settings-card-head">
+              <div className="settings-card-title">{t("动态背景")}</div>
+              <div className="settings-card-desc">{t("用自定义 HTML 渲染窗口背景，支持 CSS、Canvas、WebGL 与视频，可引用 https 页面资源")}</div>
+            </div>
+            <WallpaperRow />
+          </section>
+
+          {/* 界面字体、字号与图标库 */}
+          <section className="settings-card settings-card--side">
+            <div className="settings-card-head">
+              <div className="settings-card-title">{t("界面字体")}</div>
+              <div className="settings-card-desc">{t("应用于导航、面板、卡片与正文；代码和块 ID 仍使用等宽字体")}</div>
+            </div>
+            <div className="settings-field">
+              <div className="settings-field-label">{t("界面语言")}</div>
+              <div className="settings-field-desc">{t("界面语言说明")}</div>
               <Select
-                value={effectiveThemePlugin}
-                onValueChange={(value) => app.setThemePlugin(value)}
+                value={language}
+                onValueChange={setLanguage}
+                items={Object.fromEntries(LANGUAGES.map((item) => [item.id, item.label]))}
               >
-                <SelectTrigger id="theme-plugin" className="cfg-select" aria-label={t("主题插件")}>
-                  <SelectValue placeholder={t("内置配色")} />
+                <SelectTrigger id="ui-language" className="cfg-select" aria-label={t("界面语言")}>
+                  <SelectValue placeholder={t("界面语言")} />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="">{t("内置配色")}</SelectItem>
-                  {themeOptions.map((item) => (
-                    <SelectItem key={item.id} value={item.name}>{item.displayName}</SelectItem>
+                  {LANGUAGES.map((item) => (
+                    <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
+            <div className="settings-field">
+              <div className="settings-field-label">{t("界面字体")}</div>
+              <Select
+                value={app.uiFont || ""}
+                onValueChange={(value) => app.setUiFont(value)}
+                items={{
+                  "": t("跟随主题默认"),
+                  ...Object.fromEntries(UI_FONT_PRESETS.map((font) => [font.id, t(font.label)])),
+                }}
+              >
+                <SelectTrigger id="ui-font-family" className="cfg-select" aria-label={t("界面字体")}>
+                  <SelectValue placeholder={t("跟随主题默认")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="">{t("跟随主题默认")}</SelectItem>
+                  {UI_FONT_PRESETS.map((font) => (
+                    <SelectItem key={font.id} value={font.id}>{t(font.label)}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="settings-field">
+              <div className="settings-field-top">
+                <div className="settings-field-label">{t("界面字号")}</div>
+                <button
+                  id="ui-font-reset"
+                  className="bn-btn"
+                  disabled={!app.uiFont && !app.uiFontSize}
+                  onClick={() => app.resetUiFont()}>{t("恢复默认")}</button>
+              </div>
+              <div className="settings-field-desc">{t("默认 14 px；调整后立即生效，并随浏览器缩放保持可读")}</div>
+              <Select
+                value={String(app.uiFontSize || 14)}
+                onValueChange={(value) => app.setUiFontSize(Number(value))}
+                items={Object.fromEntries(UI_FONT_SIZES.map((size) => [
+                  String(size), `${size} px${size === 14 ? t("（默认）") : ""}`,
+                ]))}
+              >
+                <SelectTrigger id="ui-font-size" className="cfg-select" aria-label={t("界面字号")}>
+                  <SelectValue placeholder="14 px" />
+                </SelectTrigger>
+                <SelectContent>
+                  {UI_FONT_SIZES.map((size) => (
+                    <SelectItem key={size} value={String(size)}>{size} px{size === 14 ? t("（默认）") : ""}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="settings-field">
+              <div className="settings-field-label">{t("界面图标库")}</div>
+              <Select
+                value={uiSnap.uiIconPack || ""}
+                onValueChange={(value) => setUiIconPack(value).catch(() => toast(t("界面图标库保存失败"), "error"))}
+                items={{
+                  "": t("内置 Emoji"),
+                  ...Object.fromEntries(packs.map((p) => [p.id, p.name || p.id])),
+                }}
+              >
+                <SelectTrigger
+                  className="cfg-select"
+                  aria-label={t("界面图标库")}
+                  title={t("顶栏按钮、文档树与设置页导航图标所用图标库")}
+                >
+                  <SelectValue placeholder={t("内置 Emoji")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="">{t("内置 Emoji")}</SelectItem>
+                  {packs.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>{p.name || p.id}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <div className="settings-field-desc">{t("顶栏按钮、文档树与设置页导航图标按候选名自动匹配所选图标包；未覆盖的槽位保持内置 Emoji")}</div>
+            </div>
+          </section>
+        </div>
+
+        {/* 文档图标包 */}
+        <section className="settings-card">
+          <div className="settings-doc-layout">
+            <div className="settings-doc-left">
+              <div className="settings-card-head">
+                <div className="settings-card-title">{t("文档图标包")}</div>
+                <div className="settings-card-desc">{t("自动扫描现有插件的图标配置，补齐缺失的 icon 属性；只补全数据，不执行下载动作")}</div>
+              </div>
+              <div className="settings-field">
+                <div className="settings-field-top">
+                  <div className="settings-field-label">{t("自动发现")}</div>
+                  <button id="icon-packs-refresh" type="button" className="bn-btn" disabled={refreshing} onClick={refreshIconPacks}>
+                    {refreshing ? t("刷新中…") : t("刷新图标包")}
+                  </button>
+                </div>
+                <div className="settings-field-desc">{t("扫描当前空间 siyuan-plugins/ 中的图标插件，并合并手工 icons/ 图标包；只读取资源，不执行插件代码。")}</div>
+              </div>
+            </div>
+            <div className="settings-doc-divider" />
+            <div className="settings-doc-right">
+              <div className="settings-pack-head">
+                <span>{t("已启用的图标包")}</span>
+                <span>{t("{count} 项", { count: packs.length - disabled.size })}</span>
+              </div>
+              <div className="settings-pack-list">
+                {packs.length === 0 ? (
+                  <div className="cfg-empty">{t("暂未发现图标包。把 SVG 拷进 icons/&lt;包名&gt;/，或将图标插件放入当前空间的 siyuan-plugins/ 后点击“刷新图标包”。")}</div>
+                ) : packs.map((p) => (
+                  <div key={p.id} className="cfg-item cfg-item-pack">
+                    <label className="cfg-pack-row">
+                      <input
+                        type="checkbox"
+                        checked={!disabled.has(p.id)}
+                        onChange={() => togglePack(p.id)}
+                      />
+                      <IconGlyph icon={`svg:${p.id}/${p.icons[0]}`} />
+                      <span className="cfg-pack-name">{p.name || p.id}</span>
+                      <span className="cfg-pack-count">{t("{count} 个图标", { count: p.icons.length })} · {t(p.source === "siyuan" ? "思源插件" : "手工目录")}</span>
+                    </label>
+                    <div className="cfg-desc">{t("取消勾选后图标选择器中停用该包")}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+// ---------- 外观：动态背景（HTML 动画壁纸） ----------
+// 背景数据在内核（随空间走），不透明度与播放是本机偏好；这一行只是 wallpaper.js 的薄壳。
+// 整行是拖放目标：拖入 .html/.htm 即换背景。
+// 导入过的背景留在「已保存的背景」清单里（内核 settings.backgrounds）：点「使用」切回；
+// 「清除背景」只停用、清单不动；从清单删掉启用中的那份则连带停用。删除走两步确认——
+// 粘贴进来的背景删了就没有再找回来的入口（资产文件还在，界面上够不着）。
+function WallpaperRow() {
+  const { t } = useI18n();
+  const snap = useWallpaper();
+  const [busy, setBusy] = useState(false);
+  const [html, setHtml] = useState("");
+  const [name, setName] = useState("");
+  const [confirmId, setConfirmId] = useState(null);
+  const [rename, setRename] = useState(null); // 正在改名的条目 { assetId, name }
+  const [dragover, setDragover] = useState(false);
+  const fileRef = useRef(null);
+
+  // 打开外观页时对账一次：同步拉下来的远端设置不经前端，这里补上
+  useEffect(() => { void refreshWallpaper(); }, []);
+
+  const run = async (job) => {
+    setBusy(true);
+    try {
+      await job();
+    } catch (e) {
+      toast(e.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyFile = (file) => run(() => setWallpaperFromFile(file));
+  const clear = () => run(() => clearWallpaper());
+  const use = (item) => run(() => applyWallpaper(item));
+  const remove = (item) => run(async () => { setConfirmId(null); await removeWallpaper(item.assetId); });
+  // 改名：行内输入，回车 / 「保存」提交，Esc / 「取消」放弃
+  // Esc 要在 window 捕获阶段先截下：设置窗口在 document 捕获阶段监听 Esc 并关窗（见上），
+  // 不截的话「放弃改名」会把整个设置窗口关掉
+  useEffect(() => {
+    if (!rename) return;
+    const onKeyDown = (e) => {
+      if (e.key !== "Escape" || !e.target?.closest?.('[data-wp-action="rename-input"]')) return;
+      e.stopPropagation();
+      setRename(null);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [Boolean(rename)]);
+  const submitRename = (id) => run(async () => {
+    const current = rename;
+    setRename(null);
+    if (current && current.assetId === id && current.name.trim() !== current.original) await renameWallpaper(id, current.name);
+  });
+
+  const onDragOver = (e) => {
+    if (!Array.from(e.dataTransfer?.types || []).includes("Files")) return;
+    e.preventDefault();
+    setDragover(true);
+  };
+  const onDragLeave = (e) => {
+    if (!e.currentTarget.contains(e.relatedTarget)) setDragover(false);
+  };
+  const onDrop = (e) => {
+    e.preventDefault();
+    setDragover(false);
+    const file = Array.from(e.dataTransfer?.files || []).find((item) => /\.html?$/i.test(item.name));
+    if (file) applyFile(file);
+    else toast(t("请拖入 .html 或 .htm 文件"), "error");
+  };
+
+  let statusText = t("未设置背景");
+  if (snap.status === "loading") statusText = t("载入中…");
+  else if (snap.status === "missing") statusText = t("背景「{name}」在本空间中找不到（可能尚未同步），请重新选择", { name: snap.background?.name || t("未命名") });
+  else if (snap.status === "ready") statusText = t("当前背景：{name}", { name: snap.background?.name || t("未命名") });
+  const ready = snap.status === "ready";
+
+  return (
+    <div
+      className={`cfg-item cfg-item-col wp-drop${dragover ? " is-dragover" : ""}`}
+      data-wallpaper-row="true"
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
+      <div className="cfg-meta">
+        <div className="cfg-label">{t("动态背景")}</div>
+        <div className="cfg-desc">{t("用一份自带动画的 HTML 页面铺满整个窗口，面板浮在它上面；CSS 动画、canvas、WebGL、视频均可。须是自包含的单文件，可引用 https 上的库与资源。背景随当前空间保存与同步。")}<br />{t("导入过的背景会留在清单里，可随时切回。")}</div>
+      </div>
+      <div className="wp-controls">
+        <div className="wp-status-row">
+          <span className="wp-upload-icon" aria-hidden="true">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M10 13V3.5M6.5 7L10 3.5 13.5 7" />
+              <path d="M3.5 12.5v2.5a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5v-2.5" />
+            </svg>
+          </span>
+          <div className="wp-status" id="wp-status" data-status={snap.status}>{statusText}</div>
+          <div className="wp-actions">
+            <button id="wp-pick" type="button" className="bn-btn primary" disabled={busy} onClick={() => fileRef.current?.click()}>{t("选择 HTML 文件…")}</button>
+            <input
+              ref={fileRef}
+              id="wp-file"
+              type="file"
+              accept=".html,.htm,text/html"
+              hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) applyFile(file);
+              }}
+            />
+            <button id="wp-clear" type="button" className="bn-btn" disabled={busy || !snap.background} onClick={clear}>{t("清除背景")}</button>
+          </div>
+        </div>
+        {/* 实时预览：全强度显示所选背景——主窗口里隔着面板只能看到一部分，这里能直接确认它在动。
+            与壁纸同款沙箱 iframe；暂停时一并卸掉（不在后台多跑一份动画） */}
+        {ready && !snap.paused && (
+          <div className="wp-preview">
+            <iframe
+              className="wp-preview-frame"
+              title={t("背景预览")}
+              sandbox="allow-scripts"
+              srcDoc={snap.doc}
+              tabIndex={-1}
+              referrerPolicy="no-referrer"
+            />
           </div>
         )}
-        <div className="cfg-item">
-          <div className="cfg-meta">
-            <div className="cfg-label">{t("主题色")}</div>
-            <div className="cfg-desc">{t("用于链接、选中态、按钮与焦点描边；选择「跟随主题」恢复各主题默认色")}</div>
-          </div>
-          <div className="cfg-theme-color">
-            <div className="cfg-swatches" role="radiogroup" aria-label={t("主题色预设")}>
-              {ACCENT_PRESETS.map((preset) => (
-                <button
-                  key={preset.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={currentAccent === preset.value}
-                  aria-label={t(preset.name)}
-                  title={t(preset.name)}
-                  data-accent={preset.value}
-                  className={`cfg-swatch${currentAccent === preset.value ? " active" : ""}`}
-                  style={{ "--swatch": preset.value }}
-                  onClick={() => app.setAccent(preset.value)}
-                />
-              ))}
+        {/* 已保存的背景：导入过的都在这里（内核清单，随空间同步）。启用中的标「使用中」，
+            其余可一键切回；删除走两步确认 */}
+        {snap.saved.length > 0 && (
+          <div className="wp-saved" id="wp-saved">
+            <div className="wp-saved-head">
+              <span>{t("已保存的背景")}</span>
+              <span className="wp-saved-count">{t("{count} 项", { count: snap.saved.length })}</span>
             </div>
-            <label className="cfg-color-custom" title={t("自定义主题色")}>
+            <div className="wp-saved-list" role="list" aria-label={t("已保存的背景")}>
+              {snap.saved.map((item) => {
+                const active = item.assetId === snap.background?.assetId;
+                const confirming = confirmId === item.assetId;
+                const renaming = rename?.assetId === item.assetId;
+                return (
+                  <div
+                    key={item.assetId}
+                    role="listitem"
+                    className={`wp-saved-item${active ? " is-active" : ""}${renaming ? " is-renaming" : ""}`}
+                    data-wallpaper-id={item.assetId}
+                    data-active={active ? "true" : "false"}
+                  >
+                    {renaming ? (
+                      <>
+                        <input
+                          className="cfg-input wp-rename-input"
+                          data-wp-action="rename-input"
+                          aria-label={t("背景名称")}
+                          value={rename.name}
+                          maxLength={200}
+                          autoFocus
+                          spellCheck={false}
+                          onChange={(e) => setRename({ ...rename, name: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") { e.preventDefault(); submitRename(item.assetId); }
+                          }}
+                        />
+                        <span className="wp-saved-actions">
+                          <button type="button" className="bn-btn primary" data-wp-action="rename-save" disabled={busy || !rename.name.trim()}
+                            onClick={() => submitRename(item.assetId)}>{t("保存")}</button>
+                          <button type="button" className="bn-btn" data-wp-action="rename-cancel" disabled={busy} onClick={() => setRename(null)}>{t("取消")}</button>
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="wp-saved-name" title={item.name || t("未命名")}>{item.name || t("未命名")}</span>
+                        {active && <span className="cfg-badge ok">{t("使用中")}</span>}
+                        <span className="wp-saved-actions">
+                          {confirming ? (
+                            <>
+                              <button
+                                type="button"
+                                className="bn-btn danger"
+                                data-wp-action="confirm-remove"
+                                disabled={busy}
+                                onClick={() => remove(item)}
+                              >{t("确认删除")}</button>
+                              <button type="button" className="bn-btn" data-wp-action="cancel-remove" disabled={busy} onClick={() => setConfirmId(null)}>{t("取消")}</button>
+                            </>
+                          ) : (
+                            <>
+                              {!active && (
+                                <button
+                                  type="button"
+                                  className="bn-btn"
+                                  data-wp-action="use"
+                                  disabled={busy}
+                                  onClick={() => use(item)}
+                                >{t("使用")}</button>
+                              )}
+                              <button
+                                type="button"
+                                className="bn-btn"
+                                data-wp-action="rename"
+                                disabled={busy}
+                                aria-label={`${t("重命名")} ${item.name || t("未命名")}`}
+                                onClick={() => { setConfirmId(null); setRename({ assetId: item.assetId, name: item.name || "", original: item.name || "" }); }}
+                              >{t("重命名")}</button>
+                              <button type="button" className="bn-btn" data-wp-action="remove" disabled={busy} onClick={() => setConfirmId(item.assetId)}>{t("删除")}</button>
+                            </>
+                          )}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        <details className="wp-paste">
+          <summary>{t("或粘贴 HTML 代码")}</summary>
+          <div className="wp-paste-body">
+            <textarea
+              id="wp-html"
+              rows={6}
+              value={html}
+              spellCheck={false}
+              placeholder={t("粘贴完整的 HTML 页面…")}
+              onChange={(e) => setHtml(e.target.value)}
+            />
+            {/* 名称进「已保存的背景」清单：不填就叫 background.html，粘贴几份就分不开了 */}
+            <div className="wp-paste-foot">
               <input
-                id="theme-accent"
-                type="color"
-                aria-label={t("自定义主题色")}
-                value={currentAccent}
-                onChange={(e) => app.setAccent(e.target.value)}
+                id="wp-name"
+                className="cfg-input wp-name-input"
+                type="text"
+                value={name}
+                maxLength={200}
+                spellCheck={false}
+                aria-label={t("背景名称")}
+                placeholder={t("名称（可选），默认 background.html")}
+                onChange={(e) => setName(e.target.value)}
               />
-              <span>{t("自定义")}</span>
-            </label>
-            <button id="theme-accent-reset" className="bn-btn" disabled={!app.accent}
-              onClick={() => app.setAccent(null)}>{t("跟随主题")}</button>
+              <button
+                id="wp-apply"
+                type="button"
+                className="bn-btn primary"
+                disabled={busy || !html.trim()}
+                onClick={() => run(async () => { await setWallpaperText(html, name.trim() || undefined); setHtml(""); setName(""); })}
+              >{t("使用这段代码")}</button>
+            </div>
           </div>
-        </div>
-        <div className="cfg-item">
-          <div className="cfg-meta">
-            <div className="cfg-label">{t("页签顶线")}</div>
-            <div className="cfg-desc">{t("在当前页签顶部画一条主题色短线；关闭后当前页签只靠纸色与加粗标题区分")}</div>
-          </div>
+        </details>
+        <div className="wp-prefs">
+          <label>
+            <span>{t("面板不透明度")}</span>
+            <input
+              id="wp-surface"
+              className="cfg-range"
+              type="range"
+              min={WALLPAPER_SURFACE_MIN}
+              max={WALLPAPER_SURFACE_MAX}
+              step="1"
+              value={snap.surface}
+              disabled={!ready}
+              onChange={(e) => setWallpaperSurface(Number(e.target.value))}
+            />
+            <output htmlFor="wp-surface">{snap.surface}%</output>
+          </label>
           <button
-            id="tab-accent-line"
+            id="wp-play"
             type="button"
-            className={`cfg-switch${app.tabAccentLine ? " on" : ""}`}
+            className={`cfg-switch${snap.paused ? "" : " on"}`}
             role="switch"
-            aria-checked={!!app.tabAccentLine}
-            aria-label={t("页签顶线")}
-            onClick={() => app.setTabAccentLine(!app.tabAccentLine)}
+            aria-checked={!snap.paused}
+            aria-label={t("播放动态背景")}
+            disabled={!ready}
+            onClick={() => setWallpaperPaused(!snap.paused)}
           />
         </div>
-        <div className="cfg-item">
-          <div className="cfg-meta">
-            <div className="cfg-label">{t("界面字体")}</div>
-            <div className="cfg-desc">{t("应用于导航、按钮、菜单与正文；代码和块 ID 仍使用等宽字体")}</div>
-          </div>
-          <div className="cfg-ctrl">
-            <Select
-              value={app.uiFont || ""}
-              onValueChange={(value) => app.setUiFont(value)}
-              items={{
-                "": t("跟随主题默认"),
-                ...Object.fromEntries(UI_FONT_PRESETS.map((font) => [font.id, t(font.label)])),
-              }}
-            >
-              <SelectTrigger id="ui-font-family" className="cfg-select" aria-label={t("界面字体")}>
-                <SelectValue placeholder={t("跟随主题默认")} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="">{t("跟随主题默认")}</SelectItem>
-                {UI_FONT_PRESETS.map((font) => (
-                  <SelectItem key={font.id} value={font.id}>{t(font.label)}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-        <div className="cfg-item">
-          <div className="cfg-meta">
-            <div className="cfg-label">{t("界面字号")}</div>
-            <div className="cfg-desc">{t("默认 14 px；调整后立即生效，并随浏览器缩放保持可读")}</div>
-          </div>
-          <div className="cfg-ctrl">
-            <Select
-              value={String(app.uiFontSize || 14)}
-              onValueChange={(value) => app.setUiFontSize(Number(value))}
-              items={Object.fromEntries(UI_FONT_SIZES.map((size) => [
-                String(size), `${size} px${size === 14 ? t("（默认）") : ""}`,
-              ]))}
-            >
-              <SelectTrigger id="ui-font-size" className="cfg-select" aria-label={t("界面字号")}>
-                <SelectValue placeholder="14 px" />
-              </SelectTrigger>
-              <SelectContent>
-                {UI_FONT_SIZES.map((size) => (
-                  <SelectItem key={size} value={String(size)}>{size} px{size === 14 ? t("（默认）") : ""}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <button
-              id="ui-font-reset"
-              className="bn-btn"
-              disabled={!app.uiFont && !app.uiFontSize}
-              onClick={() => app.resetUiFont()}>{t("恢复默认")}</button>
-          </div>
-        </div>
-        <div className="cfg-item">
-          <div className="cfg-meta">
-            <div className="cfg-label">{t("界面图标库")}</div>
-            <div className="cfg-desc">{t("顶栏按钮、文档树与设置页导航图标按候选名自动匹配所选图标包；未覆盖的槽位保持内置 Emoji")}</div>
-          </div>
-          <Select
-            value={uiSnap.uiIconPack || ""}
-            onValueChange={(value) => setUiIconPack(value).catch(() => toast(t("界面图标库保存失败"), "error"))}
-            items={{
-              "": t("内置 Emoji"),
-              ...Object.fromEntries(packs.map((p) => [p.id, p.name || p.id])),
-            }}
-          >
-            <SelectTrigger
-              className="cfg-select"
-              aria-label={t("界面图标库")}
-              title={t("顶栏按钮、文档树与设置页导航图标所用图标库")}
-            >
-              <SelectValue placeholder={t("内置 Emoji")} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="">{t("内置 Emoji")}</SelectItem>
-              {packs.map((p) => (
-                <SelectItem key={p.id} value={p.id}>{p.name || p.id}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
+        <div className="cfg-desc">{t("背景页面在隔离的沙箱中运行：读不到笔记与本机内核，只能访问外网 https 资源；其中的动画始终播放，不遵循系统「减少动态效果」设置。动画会持续占用一些显卡性能，不需要时可暂停或清除。")}</div>
       </div>
-
-      <div className="cfg-panel">
-        <div className="cfg-panel-title">{t("文档图标包")}</div>
-        <div className="cfg-item">
-          <div className="cfg-meta">
-            <div className="cfg-label">{t("自动发现")}</div>
-            <div className="cfg-desc">{t("扫描当前空间 siyuan-plugins/ 中的图标插件，并合并手工 icons/ 图标包；只读取资源，不执行插件代码。")}</div>
-          </div>
-          <div className="cfg-ctrl">
-            <button id="icon-packs-refresh" type="button" className="bn-btn" disabled={refreshing} onClick={refreshIconPacks}>
-              {refreshing ? t("刷新中…") : t("刷新图标包")}
-            </button>
-          </div>
-        </div>
-        {packs.length === 0 ? (
-          <div className="cfg-empty">{t("暂未发现图标包。把 SVG 拷进 icons/&lt;包名&gt;/，或将图标插件放入当前空间的 siyuan-plugins/ 后点击“刷新图标包”。")}</div>
-        ) : packs.map((p) => (
-          <div key={p.id} className="cfg-item cfg-item-pack">
-            <label className="cfg-pack-row">
-              <input
-                type="checkbox"
-                checked={!disabled.has(p.id)}
-                onChange={() => togglePack(p.id)}
-              />
-              <IconGlyph icon={`svg:${p.id}/${p.icons[0]}`} />
-              <span className="cfg-pack-name">{p.name || p.id}</span>
-              <span className="cfg-pack-count">{t("{count} 个图标", { count: p.icons.length })} · {t(p.source === "siyuan" ? "思源插件" : "手工目录")}</span>
-            </label>
-            <div className="cfg-desc">{t("取消勾选后图标选择器中停用该包")}</div>
-          </div>
-        ))}
-      </div>
-    </>
+    </div>
   );
 }
 

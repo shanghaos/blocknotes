@@ -281,6 +281,8 @@
 :root[data-shell="mobile"] .m-chip.active { color: var(--accent); border-color: var(--accent-ring); background: var(--accent-soft); }
 :root[data-shell="mobile"] .m-chip.is-preview { font-style: italic; }
 :root[data-shell="mobile"] .m-chip:disabled { opacity: 0.45; }
+/* 面板 chips 的图标包字形与内置三键的 lucide SVG（size 17）同高 */
+:root[data-shell="mobile"] .m-chip .icon-svg { width: 17px; height: 17px; flex: none; }
 
 /* ---------- 底部面板（「更多」文档面板 / 命令式菜单共用） ---------- */
 :root[data-shell="mobile"] .m-sheet-overlay {
@@ -546,14 +548,22 @@
 :root[data-shell="mobile"] .settings-drag-handle,
 :root[data-shell="mobile"] .settings-maximize { display: none; }
 :root[data-shell="mobile"] .settings-nav {
-  width: 100%; flex: none; flex-direction: row; align-items: center;
-  overflow-x: auto; scrollbar-width: none;
+  width: 100%; flex: none; flex-direction: row; align-items: center; gap: 2px;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
   /* 右侧留出关闭键的宽度：末尾页签滚到头时不被右上角的 ✕ 压住 */
   padding: 8px 56px 8px 10px; border-right: 0; border-bottom: 1px solid var(--border);
+  border-radius: 0; overflow: hidden auto; /* 通栏顶条不收圆角 */
 }
+/* 横排没有分区与落款：分组容器摊平，页签直接排在导航条里（「关于」由 SettingsSurface 渲染成末位页签） */
+:root[data-shell="mobile"] .settings-nav-scroll,
+:root[data-shell="mobile"] .settings-nav-group { display: contents; }
+:root[data-shell="mobile"] .settings-nav-group-title { display: none; }
 :root[data-shell="mobile"] .settings-main { width: 100%; min-height: 0; }
 :root[data-shell="mobile"] .settings-content { min-height: 0; }
-:root[data-shell="mobile"] .settings-nav-item { flex: none; white-space: nowrap; min-height: 40px; }
+:root[data-shell="mobile"] .settings-nav-item {
+  flex: none; width: auto; margin-top: 0; padding: 0 12px; white-space: nowrap; min-height: 40px;
+}
+:root[data-shell="mobile"] .settings-nav-label { overflow: visible; }
 /* 关闭键悬在横排导航的右上角：垫一块与导航同色的底，页签从它下面滚过，不被 ✕ 压字 */
 :root[data-shell="mobile"] .settings-dialog::before {
   content: ""; position: absolute; z-index: 1;
@@ -564,7 +574,13 @@
 :root[data-shell="mobile"] .settings-nav-foot { display: none; }
 :root[data-shell="mobile"] .settings-head { padding: 10px 14px; }
 :root[data-shell="mobile"] .settings-head-actions { top: calc(8px + env(safe-area-inset-top, 0px)); right: 10px; } /* 与导航条的留白对齐 */
+:root[data-shell="mobile"] .settings-crumb { display: none; }
 :root[data-shell="mobile"] .settings-content { padding: 12px 14px 20px; }
+:root[data-shell="mobile"] .settings-page-head { margin-bottom: 14px; }
+:root[data-shell="mobile"] .settings-page-title { font-size: 20px; }
+:root[data-shell="mobile"] .settings-card { padding: 16px; }
+:root[data-shell="mobile"] .settings-card .cfg-select { min-width: 0; max-width: 100%; }
+:root[data-shell="mobile"] .settings-card .wp-actions { margin-left: 0; }
 
 :root[data-shell="mobile"] .toast { bottom: calc(14px + env(safe-area-inset-bottom, 0px)); max-width: calc(100vw - 24px); }
 :root[data-shell="mobile"] .bn-float-menu { width: min(320px, calc(100vw - 16px)); max-width: none; }

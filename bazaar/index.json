@@ -14,7 +14,7 @@
         "default": "把思源笔记的笔记本与文档树（含附件图片）迁移进印记：手动触发、增量跟随思源——已有文档原位更新、新增导入、可选同步删除。左侧 dock 栏进入",
         "en_US": "Migrate SiYuan notebooks and document trees (with asset files) into buddy blocknotes: manual trigger, incremental — changed documents are updated in place, new ones imported, optional deletion of removed docs. Opened from the left dock."
       },
-      "version": "0.2.1",
+      "version": "0.3.0",
       "author": "buddy",
       "category": "官方",
       "keywords": [
@@ -43,7 +43,7 @@
         "default": "印记首页仪表盘：今日每日笔记、最近文档、书签标签与全文快捷搜索、新建入口，左侧 dock 栏进入",
         "en_US": "Homepage dashboard: today's daily note, recent documents, bookmarks and tags, quick search and new-entry shortcuts, opened from the left dock."
       },
-      "version": "0.2.0",
+      "version": "0.3.0",
       "author": "buddy",
       "category": "官方",
       "keywords": [
@@ -170,7 +170,7 @@
         "zh_CN": "接收飞书应用机器人消息，解析微信公众号文章并保存到当前笔记空间。以伴生服务运行，需要本机安装 Node.js（>= 22）。",
         "en_US": "Receive Feishu bot messages, parse WeChat Official Account articles, and save them into the current space. Runs as a companion service (Node.js >= 22 required)."
       },
-      "version": "0.2.0",
+      "version": "0.3.0",
       "author": "blocknotes",
       "category": "官方",
       "keywords": [
@@ -205,7 +205,7 @@
         "default": "Model provider management UI (pure frontend): provider cards, connectivity test, model discovery, API keys via the kernel secret dialog, chat/embed defaults.",
         "zh_CN": "模型提供方管理界面（纯前端）：端点卡片、连通性测试、模型发现、经内核密钥弹窗录入 API Key、对话与嵌入默认模型。"
       },
-      "version": "0.4.0",
+      "version": "0.5.0",
       "author": "blocknotes",
       "category": "官方",
       "keywords": [
@@ -290,7 +290,7 @@
         "default": "See how your notes connect. A whole-space graph as a main tab: block references and embeds become edges, drill down into block-level links, encrypted docs shown truthfully. Link facts come from the kernel's /api/graph endpoint.",
         "zh_CN": "以图谱浏览笔记之间的连接：主区页签看全库结构，块级引用与嵌入成边，选中文档可下钻到块级，加密文档如实标注。链接事实来自内核 /api/graph，停用即回滚、不留内核状态。"
       },
-      "version": "1.0.1",
+      "version": "1.1.0",
       "author": "blocknotes",
       "category": "官方",
       "keywords": [
@@ -348,7 +348,7 @@
         "zh_CN": "把小红书收藏同步成可检索的笔记：每条收藏一篇文档（全文 + 图片本地资产），外加一张多维表格索引。经 CDP 驱动独立配置目录的本机 Edge，扫码登录一次。以伴生服务运行，需要本机安装 Node.js（≥ 22）。",
         "en_US": "Sync your Xiaohongshu (RED) favorites into searchable notes: one doc per favorite with full text and locally saved images, plus a database index. Drives a dedicated Edge profile via CDP — sign in once with a QR code. Runs as a companion service (Node.js ≥ 22 required)."
       },
-      "version": "0.1.0",
+      "version": "0.3.0",
       "author": "blocknotes",
       "category": "官方",
       "keywords": [
@@ -377,7 +377,7 @@
         "zh_CN": "订阅 RSS/Atom 源并在独立页签里阅读：订阅源管理、定时自动刷新（失败退避）、OPML 导入导出、未读/星标、readability 式正文提取的面板内阅读、一键把文章存为笔记。抓取在伴生服务里进行，需要本机安装 Node.js（≥ 22）。",
         "en_US": "Subscribe to RSS/Atom feeds and read them in a dedicated tab: feed management, scheduled auto-refresh with backoff, OPML import/export, unread/starred state, in-app reading with readability-style article extraction, and one-click save of an article as a note. Fetching runs in a companion service (Node.js ≥ 22 required)."
       },
-      "version": "0.2.0",
+      "version": "0.3.0",
       "author": "blocknotes",
       "category": "官方",
       "keywords": [
@@ -406,7 +406,7 @@
         "zh_CN": "主区页签里的 GTD 风格待办清单：带农历节气的日历、按日期分组的任务，已过期/今日/明天/最近 7 天快速筛选（过期任务标红，可一键全部顺延到今天），任意未完成任务可拖到日历或日期分组改期，点击任务打开右侧详情面板（子任务与带进度条的检查项），勾选完成碎解成粒子消散，支持关联笔记并一键跳转、到点系统提醒；数据存插件私有存储，随空间同步。",
         "en_US": "A GTD-style todo list in a main tab: a lunar calendar and tasks grouped by date, with quick filters for overdue, today, tomorrow and the next 7 days; overdue tasks are marked in red and can be postponed to today in one go. Drag any open task onto the calendar or a date group to reschedule. Clicking a task opens a detail panel with subtasks and a checklist with a progress bar. Completing a task dissolves it into particles. Link notes to tasks and jump to them in one click. Set due-time reminders delivered as system notifications. Data lives in the plugin's private storage and follows the space."
       },
-      "version": "1.9.0",
+      "version": "1.10.0",
       "author": "blocknotes",
       "category": "官方",
       "keywords": [
@@ -420,6 +420,35 @@
       "package": {
         "type": "local",
         "path": "plugin/bundled-plugins/todo"
+      }
+    },
+    {
+      "name": "source-dir",
+      "kind": "plugin",
+      "displayName": {
+        "default": "Source Folder",
+        "zh_CN": "所在目录",
+        "en_US": "Source Folder"
+      },
+      "description": {
+        "default": "A column next to the note list that lists the files in the folder of a Markdown file opened from the desktop (file association): click a note to open it, with already-imported notes marked and reopening jumping back to the existing note; notes whose source file changed since import are flagged for re-import. Data comes from kernel endpoints anchored on the document's recorded source path; the plugin never touches the file system and needs no companion service.",
+        "zh_CN": "打开本地 Markdown 文件（桌面壳文件关联）后，在左侧文档列表旁列出一栏，显示该文件所在目录下的文件：点一下即可打开同目录的另一篇，已导入的会标出、再点回到原文档，源文件在导入后改过的标「已修改」并可重新导入。数据来自内核以文档来源路径为锚的端点，插件不碰文件系统，无需伴生服务。",
+        "en_US": "A column next to the note list that lists the files in the folder of a Markdown file opened from the desktop (file association): click a note to open it, with already-imported notes marked and reopening jumping back to the existing note; notes whose source file changed since import are flagged for re-import. Data comes from kernel endpoints anchored on the document's recorded source path; the plugin never touches the file system and needs no companion service."
+      },
+      "version": "0.1.1",
+      "author": "blocknotes",
+      "category": "官方",
+      "keywords": [
+        "本地文件",
+        "所在目录",
+        "文件关联",
+        "source",
+        "folder"
+      ],
+      "compat": "verified",
+      "package": {
+        "type": "local",
+        "path": "plugin/bundled-plugins/source-dir"
       }
     }
   ]

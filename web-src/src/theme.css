@@ -13,7 +13,10 @@
  * 分层与层叠顺序（顺序即优先级，不要打乱）：
  *   §0 别名：主题无关的等价关系，最先声明——主题块都写在它后面，天然覆盖它；
  *   §1 默认主题「亮色」（light）：全量直值；
- *   §2 「墨夜」（dark）：只写与默认不同的值，关系型别名自动跟随。
+ *   §2 「墨夜」（dark）：只写与默认不同的值，关系型别名自动跟随；
+ *   §3 设置页表面令牌：暖中性层级 + 跟随用户自定义 --accent；
+ *   §4 表面令牌：宿主与插件共用的表面层（paper/rail/chrome/raised/sunken/overlay），
+ *      壁纸开启时自动半透明。
  * 主题态由 index.html 首帧脚本写到 :root[data-theme="light|dark"]，不是 .dark 类。
  * 新增主题相关的颜色：先在对应主题块加令牌，再在规则里引用。 */
 
@@ -70,6 +73,29 @@
   --bg-soft: var(--panel);
   --bg-elev: var(--card);
   --line: var(--border);
+
+  /* 第三方方言桥（插件复用宿主主题 §4，2026-12-27）：模型中心一系自造名与思源 b3 名。
+     映射的是「等价关系」，宿主规则不必知道它们存在；指向表面令牌的条目在壁纸开启时
+     跟随宿主一起变半透明。 */
+  --text-1: var(--foreground);
+  --text-2: var(--muted-foreground);
+  --text-3: var(--fg-faint);
+  --border-1: var(--border);
+  --bg-1: var(--card);            /* 输入底（宿主 .cfg-input 同款） */
+  --bg-2: var(--surface-raised);  /* 卡片底 */
+  --bg-3: var(--surface-sunken);  /* 次级底 / 悬停底 */
+  --b3-theme-background: var(--panel);
+  --b3-theme-surface: var(--card);
+  --b3-theme-primary: var(--primary);
+  --b3-theme-primary-light: var(--accent-soft);
+  --b3-theme-error: var(--destructive);
+  --b3-theme-success: var(--ok);
+  --b3-theme-on-background: var(--foreground);
+  --b3-theme-on-surface: var(--foreground);
+  --b3-theme-on-surface-light: var(--muted-foreground);
+  --b3-card-warning-background: var(--warn-soft);
+  --b3-card-warning-color: var(--warn);
+  --b3-border-color: var(--border);
 }
 
 /* ---------- §1 默认主题「亮色」：冷灰蓝纸面 + 粉彩渐变画布 ---------- */
@@ -163,4 +189,91 @@
 
   --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
   --shadow-soft: 0 3px 16px rgba(0, 0, 0, 0.24);
+}
+
+/* ---------- §3 设置页表面令牌：暖中性画布 / 抽屉 / 卡片三级层次，强调色跟随 --accent ---------- */
+:root {
+  /* 当底的五个各留一份实色（-solid）：壁纸开启时设置页签把常用名混成半透明（本节末），
+     开关钮、色板描边这类小件仍取 -solid，免得跟着变透。壁纸关时常用名就等于实色。 */
+  --settings-canvas-solid: #f6f5f2;
+  --settings-nav-bg-solid: #fbfbf9;
+  --settings-card-solid: #ffffff;
+  --settings-canvas: var(--settings-canvas-solid);
+  --settings-nav-bg: var(--settings-nav-bg-solid);
+  --settings-card: var(--settings-card-solid);
+  --settings-border: #eae7e1;
+  --settings-border-strong: #ded9d0;
+  --settings-ink: #1c1b19;
+  --settings-muted: #6e6b65;
+  --settings-faint: #9a968e;
+  --settings-hover-solid: #f3f1ec;
+  --settings-track-solid: #f1efea;
+  --settings-hover: var(--settings-hover-solid);
+  --settings-track: var(--settings-track-solid);
+  --settings-bar: #dad6ce;
+  --settings-ok: #3f8a66;
+  --settings-ok-soft: #eef6f0;
+  --settings-accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
+  --settings-accent-ring: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+:root[data-theme="dark"] {
+  --settings-canvas-solid: #171715;
+  --settings-nav-bg-solid: #1c1c19;
+  --settings-card-solid: #22221f;
+  --settings-border: #2f2f2b;
+  --settings-border-strong: #3a3a35;
+  --settings-ink: #eae7e1;
+  --settings-muted: #a8a49c;
+  --settings-faint: #7b776f;
+  --settings-hover-solid: #292925;
+  --settings-track-solid: #2d2d28;
+  --settings-bar: #45443f;
+  --settings-ok: #7fae9c;
+  --settings-ok-soft: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+/* 壁纸开启时的设置页签（桌面壳）：与宿主面板同一套背景语义——抽屉与画布按面板不透明度
+ * （--wp-surface，§4）透出壁纸；卡片、输入底这类次级层更实一档（--settings-layer：
+ * 不透明度 70 → 62.5%，拉满 100 即回实色），文字落的地方不至于太花。只降不透明度、不改色相。
+ * 只在页签容器内改写：浮层形态是压在遮罩上的对话框，按「对话框恒实色」不动。
+ * 各层由抽屉 / 主区各涂一遍、不叠层（见 style.css 壁纸段）。 */
+:root[data-shell="desktop"][data-wallpaper="on"] .doc-area.is-settings-view {
+  --settings-layer: max(0%, calc((var(--wp-surface, 70) - 20) * 1.25%));
+  --settings-canvas: color-mix(in srgb, var(--settings-canvas-solid) calc(var(--wp-surface, 70) * 1%), transparent);
+  --settings-nav-bg: color-mix(in srgb, var(--settings-nav-bg-solid) calc(var(--wp-surface, 70) * 1%), transparent);
+  --settings-card: color-mix(in srgb, var(--settings-card-solid) var(--settings-layer), transparent);
+  --settings-hover: color-mix(in srgb, var(--settings-hover-solid) var(--settings-layer), transparent);
+  --settings-track: color-mix(in srgb, var(--settings-track-solid) var(--settings-layer), transparent);
+}
+
+/* ---------- §4 表面令牌：宿主与插件共用的表面层（「插件复用宿主主题和背景」2026-12-27） ----------
+ * 宿主 wallpaper 段的规则与插件样式都从这组取值：壁纸关时与原实色逐像素一致；壁纸开时按
+ * --wp-surface（面板不透明度，40–100，wallpaper.js 内联在 <html> 上）与透明色混，插件面板
+ * 与宿主一起透出背景。层次：paper=正文纸面；rail=左栏三列；chrome=顶栏与 dock 轨；
+ * raised/sunken=纸面上的卡片/输入框；overlay=对话框、菜单、下拉——恒实色，透出底下的
+ * 文字会读串行。壁纸下 raised/sunken 取薄纱（前景色 4%）而不是再叠同色：卡片默认与纸
+ * 同色，叠同色只会把壁纸压暗，薄纱既能区分又透得均匀。 */
+:root {
+  --surface-paper: var(--card);
+  --surface-rail: var(--card);    /* 亮色：三栏与笔记纸同色（原亮色覆盖规则） */
+  --surface-chrome: transparent;  /* 亮色顶栏/轨透明，渐变直接透出 */
+  --surface-raised: var(--card);
+  --surface-sunken: var(--panel);
+  --surface-overlay: var(--popover);
+}
+:root[data-theme="dark"] {
+  --surface-rail: var(--panel);
+  --surface-chrome: var(--panel);
+}
+/* 壁纸开启（桌面壳才有壁纸；数据属性由 wallpaper.js 写）。回退 70 = 默认不透明度 */
+:root[data-shell="desktop"][data-wallpaper="on"] {
+  --surface-paper: color-mix(in srgb, var(--card) calc(var(--wp-surface, 70) * 1%), transparent);
+  --surface-chrome: color-mix(in srgb, var(--panel) calc(var(--wp-surface, 70) * 1%), transparent);
+  --surface-raised: color-mix(in srgb, var(--foreground) 4%, transparent);
+  --surface-sunken: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+:root[data-shell="desktop"][data-theme="light"][data-wallpaper="on"] {
+  --surface-rail: color-mix(in srgb, var(--card) calc(var(--wp-surface, 70) * 1%), transparent);
+}
+:root[data-shell="desktop"][data-theme="dark"][data-wallpaper="on"] {
+  --surface-rail: color-mix(in srgb, var(--panel) calc(var(--wp-surface, 70) * 1%), transparent);
 }

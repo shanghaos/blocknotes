@@ -33,8 +33,27 @@ function emptyOutDirKeepM() {
 // Vite 库模式构建并把 react、react-dom、blocknotes 设为 external，运行时由
 // index.html 的 import map 解析到同一份模块实例（React 全局只有一份）。
 // chunkFileNames 去 hash：固定文件名是 import map 的前提（产物本就 no-store）。
+// dev 页插件依赖对齐（设计 §3.4 的 dev 侧缺口）：index.html 的 import map 把
+// react 系与 blocknotes 映射到 /assets/sdk.js（内核伺服的构建产物）——构建版
+// 页面上宿主与插件因此共享同一份 React；但 vite dev 页的宿主走 .vite/deps
+// 预打包，插件拿到的是构建产物的另一份 React，跨实例调 hook 直接崩
+// （Cannot read properties of null (reading 'useState')，React 18 无错误
+// 边界时整树卸载成空白页——首个把 component 交给宿主渲染的插件 source-dir
+// 在 dev 页即如此）。dev 期把五个说明符改指 /src/plugins/sdk.js：vite 按需
+// 伺服该源码模块，其内部 react 导入被重写成与宿主相同的优化依赖 URL，
+// 宿主与插件回到同一份 React 实例；构建（apply: 'build'）不受影响。
+function devPluginImportMap() {
+  return {
+    name: "dev-plugin-importmap",
+    apply: "serve",
+    transformIndexHtml(html) {
+      return html.replaceAll('"/assets/sdk.js"', '"/src/plugins/sdk.js"');
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), emptyOutDirKeepM()],
+  plugins: [react(), tailwindcss(), emptyOutDirKeepM(), devPluginImportMap()],
   base: "/",
   resolve: {
     // shadcn 组件约定 @/ 别名（components.json aliases 同源）；

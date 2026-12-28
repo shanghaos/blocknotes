@@ -46,5 +46,8 @@ scratch/edge-prof*/
 scratch/edge-headless-profile/
 scratch/mobile-repro/
 
+# Vite 预构建缓存（web-mobile），运行时再生
+.vite/
+
 # 内核二进制的陈旧备份
 bin/*.stale*

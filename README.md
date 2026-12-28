@@ -34,7 +34,7 @@ Rust HTTP 服务（单文件二进制 `bin/blocknotes.exe`，无运行时依赖�
 - **周边**：大纲面板、全库全文检索（Ctrl+K，标题加权 + 片段高亮，空查询回退最近文档）、文档历史快照（自动 10 分钟一档 + 手动 + 回滚前备份，每文档保留 30 份）、**空间级数据快照**（内容寻址去重、完整校验、备注/标签、搜索、版本对比、恢复前自动备份与删除）、Markdown / Kramdown 导入导出（`{: id="..."}` IAL 保留）、亮色（整页藕粉→天青渐变）/ 墨夜两套主题、预设/自定义主题色、人机协作上下文桥（UI 上报当前文档/聚焦块/选区，Agent 经工具读取对齐意图）。
 - **手机适配**（专用手机壳，`web-src/src/mobile/`）：视口 ≤767px，或触屏且矮窗（横屏手机）时走手机壳，平板与宽屏仍是桌面布局；`?view=mobile|desktop` 可强制切换（记在 sessionStorage，≤640px 的窗口忽略 `desktop`）。手机上一屏一纸、只留单行顶栏（返回 / 标题 / 搜索 / 「批」印助手入口 / 更多）；返回键让文档页右滑，露出**导航页**——当前笔记本的笔记是双列纸卡（图标 + 标题 + 更新时间，置顶压一道朱线；上方一排「打开的」文档），再返回是笔记本——带书脊的册页卡（当前笔记本压一枚「印记」角印），其下是标签与书签；点文件夹卡（或卡角的子级签）钻进去，返回键逐级退出；页头右侧是排序与「＋」（新建文档 / 白板 / 多维表格 / 文件夹 / 每日笔记的底部面板），底部一横条书脊放插件入口。桌面顶栏、页签条与面包屑行的动作收进「更多」底部面板（文档面板 / 视图 / 新建 / 位置 / 页签 / 通用）；大纲、反链、历史是整宽底部面板（顶栏标题位换成页签），助手等面板槽位是顶栏之下的整高一页。底部面板（大纲 / 反链 / 历史）、助手页、搜索与锚点菜单（块菜单、笔记行菜单、排序等）打开期间，系统返回 / 边缘返回先关浮层再动路由；浮层开着时直接导航了（如点反链条目），留在历史中段的哨兵会在下次返回时被静默跳过，不留「按了没反应」的条目；触屏下悬停专属控件常显，块标是聚焦块右上角的胶囊（软键盘弹出时收成一颗 ⋯），拖拽柄隐藏；搜索铺满整屏并带「取消」，设置全屏化且导航横排；输入 16px 防 iOS 聚焦缩放，`interactive-widget` / safe-area / `100dvh` / 可视视口适配软键盘。桌面布局不受影响（手机壳的样式全部限定在 `:root[data-shell="mobile"]` 下）。冒烟：`node smoke/smoke_mobile_ui.mjs`。
 - **设置**：顶栏 ⚙ 打开思源风设置对话框（左导航 + 右配置面板）：外观（界面语言
-  简体中文 / English、主题模式、主题色、页签顶线开关、界面字体与字号、界面图标库、图标包启停）、
+  简体中文 / English、主题模式、主题色、页签顶线开关、动态背景（HTML 动画壁纸）、界面字体与字号、界面图标库、图标包启停）、
   空间（切换 / 新建 / 重命名 / 打开所在位置 / 数据迁移 / 删除）、数据快照（创建 /
   完整校验 / 备注 / 标签 / 搜索 / 对比 / 恢复 / 删除）、同步（S3 配置 /
   状态徽标 / 立即同步 / 测试连接 / 日志）、关于（版本 / 引擎与存储模式 / 服务地址）；
@@ -42,6 +42,21 @@ Rust HTTP 服务（单文件二进制 `bin/blocknotes.exe`，无运行时依赖�
   宿主 `buddy.lang` 偏好及跨窗口同步。
   桌面端默认 `880 × 800`，可拖拽标题栏左侧手柄移动位置、右下角手柄调整宽高（均支持方向键微调）；窄屏保持全屏。
   数据落 `<dataDir>/settings.json`（`GET/PUT /api/settings`）。
+- **动态背景（HTML 动画壁纸）**：设置 → 外观里选择或拖入本地 `.html` 文件（或直接粘贴 HTML 代码），
+  铺满整个窗口最底层，各面板浮在它上面；CSS 动画、canvas、WebGL、视频均可。须是自包含的单文件，
+  可引用 https 上的库与资源。面板不透明度 40–100 可调（默认 70%），可暂停；设置行里有实时预览，
+  背景里的动画始终播放、不遵循系统「减少动态效果」设置。背景存进当前空间的 `assets/`、
+  开关记在 `settings.json` 的 `background`，随空间同步；不透明度与播放是本机偏好。背景页面在
+  `sandbox="allow-scripts"` 的不透明源 iframe 里运行并注入 CSP（只放行 https），读不到笔记、
+  localStorage 与本机内核。仅桌面布局，手机壳不做；设置页签同样透出背景（浮层形态的设置窗口保持实色）。设计与验收见
+  `docs/2026-12-26-blocknotes-html-wallpaper.zh-CN.md`。
+- **插件复用宿主主题与背景**：宿主与插件共用一组表面令牌（theme.css §4：`--surface-paper`/
+  `--surface-rail`/`--surface-chrome`/`--surface-raised`/`--surface-sunken`/`--surface-overlay`）——
+  壁纸关时与原实色逐像素一致，壁纸开着时自动半透明，插件页签与宿主一起透出背景。思源方言
+  变量（`--b3-theme-*`）与常见自造名（`--text-1/2/3`、`--bg-1/2/3`、`--border-1`）在 theme.css §0
+  桥接；SDK 补 `useTheme()` / `themeVar()`，变化派发 window 的 `theme:changed`。约定成文于扩展
+  目录 `studio.uiStyles`（界面样式约定）与模板起步样式，详见
+  `docs/2026-12-27-blocknotes-plugin-theme-surface-tokens.zh-CN.md`。
 - **文档图标**：标题前图标选择器（分类 Emoji + 中/英/拼音检索 + 自定义 + 随机），
   外加 **SVG 图标包**：文档 icon 值支持 `svg:<包>/<名>` 引用，图标落
   `<dataDir>/icons/<包>/*.svg`（`pack.json` 可定显示名），伺服于 `/icons/`；
@@ -360,9 +375,10 @@ ES module 入口 + `definePlugin`；八张贡献点注册表、docKinds、信封
   `material-file-icons`、`siyuan-notehelper`、`feishu-collector`、`mermaid` 均为免下载的本地包，安装不依赖网络。
   其中 `homepage` 源码在 `plugin/siyuan-homepage/`，其余插件包在 `plugin/bundled-plugins/`；
   两个图标包以 `kind: "icons"` 登记，安装后由图标包扫描器识别。
-  **默认安装**：空间首次挂载（含首次启动、新建或切换到空间）会自动安装十二个插件
+  **默认安装**：空间首次挂载（含首次启动、新建或切换到空间）会自动安装十三个插件
   （`homepage`、`Lucide-icon`、`material-file-icons`、`siyuan-notehelper`、`feishu-collector`、
-  `model-center`、`agent`、`knowledge-graph`、`theme-sepia`、`xhs-favorites`、`rss-reader`、`todo`；
+  `model-center`、`agent`、`knowledge-graph`、`theme-sepia`、`xhs-favorites`、`rss-reader`、`todo`、
+  `source-dir`；
   mermaid 与 search-vector 仅入目录、不默认安装）；已有同名插件不覆盖，老空间下次启动按清单补装新增项。
   `siyuan-plugins/.blocknotes-default-plugins.json` 记录初始化完成，之后手动卸载不会在下次启动时自动补装。
   远程目录的基址由编译期常量 `DEFAULT_BASE_URL`（`rust/src/bazaar.rs`）给出，指向集市仓库
@@ -711,7 +727,26 @@ WorkBuddy / ZCode / buddy 之间换 Agent 后可继续实施：状态真身是�
 - `POST /api/docs/:id/whiteboard/align`：批量对齐/分布元素。
 - `POST /api/docs/:id/whiteboard/pages`、`PATCH / DELETE /api/docs/:id/whiteboard/pages/:pageId`：多页面管理。
 - `POST /api/whiteboard/assets`、`POST /api/whiteboard/assets/remote`、`POST /api/whiteboard/links/metadata`：画布图片/音视频/附件上传（SHA-256 去重）、远程图片安全缓存与网页标题解析。
-- 画布结构：`moki-native` 快照（`{ engine: "moki-native", document: { store, schema }, session: { currentPageId, camera } }`），覆盖 `note` / `text` / `geo` / `arrow` / `draw` / `bezier` / `image` / `media` / `resource` / `link` / `group-folder` 与思维导图。
+  - 画布结构：`moki-native` 快照（`{ engine: "moki-native", document: { store, schema }, session: { currentPageId, camera } }`），覆盖 `note` / `text` / `geo` / `arrow` / `draw` / `bezier` / `image` / `media` / `resource` / `link` / `group-folder` 与思维导图。
+
+## 本地来源 API（所在目录）
+
+桌面壳的系统级 Markdown 关联把外部 .md「导入后跳转」。导入请求 `POST /api/docs-import`
+可选带 `sourcePath`（源文件绝对路径）：内核把它与当时的 mtime/size 记进文档 `attrs`
+（`custom-source-path` / `-mtime` / `-size`，随 frontmatter 落盘与同步），并按路径幂等——
+同一文件再开一次回到已导入的那篇（`reimport: true` 才新建，旧文档摘掉来源标记）。
+不带 `sourcePath` 的导入（网页导入弹层、Ctrl+O、思源迁移）行为不变。
+下列端点全部以文档为锚：内核只认这篇文档记下的源路径所在目录，不收任意路径。
+
+- `GET /api/docs/:id/source-dir`：`{ source, path, file, exists, truncated, files }`。只列所在目录的文件
+  （跳过子目录），Markdown 在前、组内按名，上限 2000；每项 `{ name, size, mtime, markdown, docId?, changed? }`
+  （`docId` = 已导入的文档，`changed` = 源文件在导入后变过）。文档没记来源 → `source: null`；目录不存在 → `exists: false`。
+- `POST /api/docs/:id/source-open { name, reimport? }`：打开同目录的 Markdown，落进锚文档同笔记本同父级，
+  无 H1 用文件名做标题，UTF-8 优先 GBK 回退 → `{ doc, existing }`（新建 201 / 已有 200）。`name` 只许单段文件名、须为 .md/.markdown。
+- `POST /api/docs/:id/source-reveal`：在系统文件管理器中打开所在目录。
+
+界面侧由内置插件 `source-dir` 消费（左栏面板槽位，文档列表旁的「所在目录」栏）：
+`docs/2026-12-26-blocknotes-source-dir-pane.zh-CN.md`。
 
 ## 已知边界
 
@@ -784,9 +819,10 @@ node smoke/smoke_dock_tab.mjs      # 49 项：dock 面板形态——思源方�
                                     #         页签方法不连带写工作区、停用/切到没装它的空间收页签、
                                     #         原生缺省仍是设置形态（无头 Edge）
 node smoke/smoke_siyuan_migrate.mjs # 25 项：「思源迁移」原生插件冒烟：mock 思源内核、迁移落库与二轮原位更新（无头 Edge）
-node smoke/smoke_native_plugin.mjs  # 51 项：原生插件端到端——加载与 React 岛、私有存储、命令面板与热键、设置页、
+node smoke/smoke_native_plugin.mjs  # 63 项：原生插件端到端——加载与 React 岛、私有存储、命令面板与热键、设置页、
                                     #         端类型声明 platforms（双端透出、仅手机端跳过、管理页徽标）、
-                                    #         右栏面板槽位（docScoped、停用自动关闭）、启停、空间切换重载、engines 门槛、
+                                    #         右栏面板槽位（docScoped、停用自动关闭）、左栏面板槽位（切换键排序、位置、
+                                    #         换文档不收起、开合三路、刷新恢复、停用回滚）、启停、空间切换重载、engines 门槛、
                                     #         静态伺服、replaceDocBlocks（无头 Edge）
 node smoke/smoke_plugin_block.mjs   # 27 项：信封块端到端——两份解析器往返、渲染写回、斜杠插入、降级占位、
                                     #         启动竞态（插件晚于文档就绪时占位自动恢复）、MCP 读写（无头 Edge）
@@ -827,8 +863,18 @@ node smoke/smoke_agent.mjs          # 101 项：Agent 插件协议——脚本�
 node smoke/smoke_extension_catalog.mjs # 26 项：扩展自省目录——REST/markdown/MCP 三形态 + 无头 Edge 运行时对照
                                        #        （注册表名/事件名/ctx 命名空间与目录逐一相等，防漂移验收；技能按 id 取正文、
                                        #        内嵌正文与磁盘 SKILL.md 同一份）
+node smoke/smoke_source_dir.mjs      # 58 项：所在目录——内核本地来源记账与幂等、同目录清单（跳过子目录、已导入/已修改标记）、
+                                    #         打开同目录 GBK 无 H1 文件、越界与非 Markdown 拒绝、重新导入；页面：打开本地文件时
+                                    #         左栏自动展开、位置（笔记列与正文之间、与卡片对齐）、行状态与点击、刷新/关闭、
+                                    #         空态与目录丢失态、刷新恢复、全程零页面异常（无头 Edge）
 node smoke/smoke_handoff.mjs        # 19 项：跨 Agent 记忆库与工作接力——profile 裁剪/双端检查点/私有域隔离与提升/
                                     #        VERSION_CONFLICT 重开续写/任务关闭/--space 固定不串台
+node smoke/smoke_wallpaper_ui.mjs   # 134 项：动态背景——内核 background 键校验、设置页粘贴/选文件/拒收网址、
+                                    #        已保存清单与改名、设置页签跟随壁纸（浮层仍实色）、
+                                    #        沙箱 iframe + CSP（回环金丝雀零命中，对照组无 CSP 即命中）、
+                                    #        各表面不透明度（计算样式 + 截图取样像素）、动画、壁纸不遵循「减少动态效果」
+                                    #        （浏览器以 --force-prefers-reduced-motion 启动）、实时预览、滑杆、暂停、亮暗、
+                                    #        刷新恢复、资产缺失回落、手机壳不做、清除回基线、旧内核降级提示（可选）
 node smoke/smoke_search_seam.mjs    # 19 项：检索缝——夹具嵌入上游 + 真实 search-vector 全链路（索引/语义近邻/
                                     #        RRF 标注/lexical 旁路/嵌入未配置降级/停用回落/MCP 吃缝）
 node smoke/smoke_plugin_studio.mjs  # 29 项：插件工坊——草稿校验/预览伺服/无头 Edge（批准后信封块出现/语法错误回显/
@@ -871,8 +917,9 @@ bin/blocknotes.exe serve --port 4391 --data D:/notes --open   # 固定端口 + �
 带托盘（关闭进托盘）、单实例（二次启动聚焦既有窗口，`--quit` 让已运行实例
 优雅退出）、外链开系统浏览器、文档导出落「下载」目录、系统级 Markdown 关联
 （安装版把 `.md`/`.markdown` 注册到印记：资源管理器双击 → 导入当前空间第一个
-笔记本并跳转新文档，UTF-8/GBK 自动识别、无 H1 用文件名做标题；开发态用
-`blocknotes-desktop.exe 路径.md` 直接测）。
+笔记本并跳转新文档，UTF-8/GBK 自动识别、无 H1 用文件名做标题；带 `sourcePath`
+按路径幂等，同一文件再开一次回到已导入的那篇；跳转的同时落「本地文件打开」标记，
+左栏「所在目录」插件据此自动展开；开发态用 `blocknotes-desktop.exe 路径.md` 直接测）。
 
 壳的形态偏好（融入式标题栏、关闭进托盘、退出停内核、系统通知、开机自启、
 自动检查更新）存内核 `GET/PUT /api/desktop/settings`（设置页「桌面」分组），壳

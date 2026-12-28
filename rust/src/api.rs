@@ -2006,6 +2006,15 @@ async fn dispatch_api(state: &mut AppState, method: &Method, uri: &Uri, path: &s
                 ("decrypt", &Method::POST) => return Ok(json_response(StatusCode::OK, state.store.decrypt_doc(id)?)),
                 ("move", &Method::POST) => return Ok(json_response(StatusCode::OK, state.store.move_doc(id, &json_body(bytes)?)?)),
                 ("refs", &Method::GET) => return Ok(json_response(StatusCode::OK, state.store.forward_refs_of(id)?)),
+                // 本地源文件的同目录浏览（source.rs；桌面壳文档 §8.7 的演进项）：全部以文档为锚——
+                // 内核只认这篇文档记下的源路径所在目录，不收任意路径
+                ("source-dir", &Method::GET) if parts.len() == 4 => return Ok(json_response(StatusCode::OK, crate::source::list_siblings(&state.store, id)?)),
+                ("source-open", &Method::POST) if parts.len() == 4 => {
+                    let body = json_body(bytes)?;
+                    let opened = crate::source::open_sibling(&state.store, id, body.get("name").and_then(Value::as_str).unwrap_or(""), body.get("reimport").and_then(Value::as_bool).unwrap_or(false))?;
+                    return Ok(json_response(if opened["existing"] == true { StatusCode::OK } else { StatusCode::CREATED }, opened));
+                }
+                ("source-reveal", &Method::POST) if parts.len() == 4 => return Ok(json_response(StatusCode::OK, crate::source::reveal(&state.store, id)?)),
                 ("context", &Method::GET) => return Ok(json_response(StatusCode::OK, json!({ "context": state.store.get_context(id)? }))),
                 ("context", &Method::PUT) => return Ok(json_response(StatusCode::OK, json!({ "context": state.store.put_context(id, &json_body(bytes)?)? }))),
                 ("", &Method::GET) => return Ok(json_response(StatusCode::OK, state.store.get_doc(id)?)),

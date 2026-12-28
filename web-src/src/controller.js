@@ -79,12 +79,15 @@ export class AppController {
     this.pluginTabs = []; // [{key, title, icon, plugin}]，见 restorePluginTabs
     this.pluginTabKey = null;
     this.savedPluginTabActive = null; // 刷新前停在插件页签时记住激活 key（init 末尾翻回插件视图）
-    this.restorePluginTabs();
-    // 设置页签：设置对话框「在页签中打开」后复用同一面板铺进主区，会话内存在不持久化。
+    // 设置页签：设置对话框「在页签中打开」后复用同一面板铺进主区。页签开着与否应用级
+    // 持久化（随插件页签同一个 key，刷新不关闭）；面板本体每次启动重新挂载
     this.settingsTabOpen = false;
+    this.savedSettingsTabActive = null; // 刷新前停在设置页签时置真（init 末尾翻回设置视图）
     // 新标签页（页签栏「+」）：主区换成「新建 / 打开文件」入口的占位页签，全局至多一个，
     // 会话内存在不持久化；同设置页签只换视图、不动 currentDoc（见 openNewTab）
     this.newTabOpen = false;
+    // 字段齐了再读回：restorePluginTabs 会顺手恢复设置页签的开关，早于上面的初值就被清掉
+    this.restorePluginTabs();
     this.view = "doc"; // "doc" | "folder" | "plugin" | "settings" | "newtab"（folder=文件夹内容页签，newtab=新标签页）
     this.docEpoch = 0;
     this.currentWhiteboard = null;
@@ -203,6 +206,8 @@ export class AppController {
         tabs: this.pluginTabs,
         activeKey: this.pluginTabKey,
         active: this.view === "plugin" ? this.pluginTabKey : null,
+        settingsTabOpen: this.settingsTabOpen,
+        settingsTabActive: this.settingsTabOpen && this.view === "settings",
       }));
     } catch { /* 存储不可用时不应阻塞编辑 */ }
   }
@@ -225,6 +230,8 @@ export class AppController {
     this.pluginTabs = tabs;
     this.pluginTabKey = this.pluginTabs.some((tab) => tab.key === data?.activeKey) ? data.activeKey : null;
     this.savedPluginTabActive = this.pluginTabKey && this.pluginTabKey === data?.active ? this.pluginTabKey : null;
+    this.settingsTabOpen = data?.settingsTabOpen === true;
+    this.savedSettingsTabActive = this.settingsTabOpen && data?.settingsTabActive === true;
   }
 
   loadSpaceWorkspace(spaceId = "default") {
@@ -1061,6 +1068,14 @@ export class AppController {
       this.savePluginTabs(); // 上面的 openDoc 刚把 active 写成 null，翻回后写回
     }
     this.savedPluginTabActive = null;
+    // 刷新前停在设置页签时翻回设置视图（口径同插件页签：hash 指向别的文档时文档优先）；
+    // 排在插件页签之后——两者都开着时以刷新瞬间停着的那面为准
+    if (this.savedSettingsTabActive && this.settingsTabOpen
+      && (!hashDocId || hashDocId === this.savedCurrentDocId)) {
+      this.view = "settings";
+      this.savePluginTabs();
+    }
+    this.savedSettingsTabActive = null;
     this.emit();
     this.emitEvent("app:ready");
   }
@@ -1810,7 +1825,24 @@ export class AppController {
     this.emit();
   }
 
+  // 桌面端设置默认以主区页签打开（不再弹浮层）；手机壳没有页签栏，仍走全屏设置浮层。
+  // 原生 settings 形态插件的配置页（plugin:<key>）与侧栏 dock 高亮绑定在设置浮层上，继续走浮层。
   openSettings(tab = "appearance") {
+    this.settingsTab = tab;
+    if (isMobileShell() || String(tab).startsWith("plugin:")) {
+      this.settingsOpen = true;
+      this.emit();
+      return;
+    }
+    this.settingsOpen = false;
+    this.settingsTabOpen = true;
+    this.view = "settings";
+    this.savePluginTabs();
+    this.emit();
+  }
+
+  // 显式以浮层打开设置（SettingsSurface 的「在浮层中打开」入口与兼容调用）
+  openSettingsDialog(tab = "appearance") {
     this.settingsOpen = true;
     this.settingsTab = tab;
     this.emit();

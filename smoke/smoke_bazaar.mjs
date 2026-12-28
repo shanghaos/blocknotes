@@ -124,12 +124,12 @@ async function bazaarSmoke(port, dataDir, fixture, packs) {
   const catalog = await waitForCatalog(port, (value) => value.entries?.some((item) => item.name === "fixture-pack"));
   const byName = new Map((catalog.entries || []).map((item) => [item.name, item]));
   check("目录可读", catalog.status !== 404 && Array.isArray(catalog.entries));
-  check("内置条目 homepage 随插件自带", byName.get("homepage")?.builtin === true && byName.get("homepage")?.version === "0.2.0");
+  check("内置条目 homepage 随插件自带", byName.get("homepage")?.builtin === true && byName.get("homepage")?.version === "0.3.0");
   const bundledNames = ["homepage", "Lucide-icon", "material-file-icons", "siyuan-notehelper"];
   check("四个指定插件均为内置本地条目", bundledNames.every((name) => byName.get(name)?.builtin === true && byName.get(name)?.bundled === true));
   check("图标包条目使用 icons 类型", byName.get("Lucide-icon")?.kind === "icons" && byName.get("material-file-icons")?.kind === "icons");
   check("远程条目进入目录", byName.has("fixture-pack") && byName.has("slow-pack"));
-  check("与内置撞名且版本更低的远程条目被压掉", byName.get("homepage")?.builtin === true && byName.get("homepage")?.bundled === true && byName.get("homepage")?.version === "0.2.0");
+  check("与内置撞名且版本更低的远程条目被压掉", byName.get("homepage")?.builtin === true && byName.get("homepage")?.bundled === true && byName.get("homepage")?.version === "0.3.0");
   check("缺哈希的条目被丢弃并计数", !byName.has("no-hash") && catalog.source?.remote?.invalid === 1);
   check("远程目录状态 ok", catalog.source?.remote?.state === "ok" && catalog.source?.remote?.count === 7);
   check("未安装条目 state=none", byName.get("fixture-pack")?.state === "none");
@@ -139,10 +139,10 @@ async function bazaarSmoke(port, dataDir, fixture, packs) {
   check("登记任务回 202 与任务号", started.status === 202 && Boolean(started.job?.id), JSON.stringify(started));
   let job = await waitJob(port, started.job.id);
   check("内置条目安装成功", job.phase === "done", JSON.stringify(job.error));
-  check("结果带名称与版本", job.result?.name === "homepage" && job.result?.version === "0.2.0" && job.result?.via === "builtin");
+  check("结果带名称与版本", job.result?.name === "homepage" && job.result?.version === "0.3.0" && job.result?.via === "builtin");
   check("插件文件到位", fs.existsSync(path.join(pluginDir("homepage"), "plugin.json")) && fs.existsSync(path.join(pluginDir("homepage"), "i18n")));
   const homepageMarker = JSON.parse(fs.readFileSync(path.join(pluginDir("homepage"), "blocknotes-market.json"), "utf8"));
-  check("来源标记记录为内置目录", homepageMarker.source === "catalog" && homepageMarker.catalog === "builtin" && homepageMarker.pluginVersion === "0.2.0");
+  check("来源标记记录为内置目录", homepageMarker.source === "catalog" && homepageMarker.catalog === "builtin" && homepageMarker.pluginVersion === "0.3.0");
   let list = await installedList(port);
   check("已装列表可见且标记为集市管理", list.some((item) => item.name === "homepage" && item.managed === true && item.origin?.catalog === "builtin"));
   // homepage 已迁为原生方言：经 /api/plugins 交出入口与依赖声明，不再内联 js

@@ -17,7 +17,7 @@
      笔记本栏收起时与笔记列工具栏连成一行。改 .dl-pane 边距或 .dl-head 内边距时同步；
      ≤980px 工具按钮缩到 26px，见下方媒体查询。 */
   padding: 14px 0 8px;
-  background: var(--panel);
+  background: var(--surface-chrome);
   flex: none;
   overflow: visible;
 }

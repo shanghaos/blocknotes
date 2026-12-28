@@ -70,14 +70,10 @@
 :root[data-theme="light"] #root {
   background: var(--canvas-gradient);
 }
-:root[data-theme="light"] .topbar,
-:root[data-theme="light"] .sy-dock-rail {
-  background: transparent;
-}
 /* 笔记本栏/笔记列栏与笔记（白纸）同底色：三栏读作同一种白色卡片浮在渐变上；
-   .dl-head 吸顶自带面板底色，需随栏同步，否则滚动时顶出一截色差 */
-:root[data-theme="light"] .nb-pane,
-:root[data-theme="light"] .dl-pane,
+   .dl-head 吸顶自带面板底色，需随栏同步，否则滚动时顶出一截色差。
+   （.nb-pane/.dl-pane/.lp-pane 的亮色取值已收进 theme.css §4 的 --surface-rail，
+   顶栏与 dock 轨同理走 --surface-chrome——壁纸开着时这些令牌自动半透明。） */
 :root[data-theme="light"] .dl-head {
   background: var(--card);
 }
@@ -131,9 +127,40 @@ html { font-size: calc(var(--font-ui-size, 14px) / 14 * 16); }
   position: absolute;
   left: 39px; top: 0;
   width: 17px; height: 16px;
-  background: radial-gradient(circle 16px at 100% 100%, transparent 16px, var(--panel) 16px);
+  background: radial-gradient(circle 16px at 100% 100%, transparent 16px, var(--surface-chrome) 16px);
   pointer-events: none;
 }
+/* ---------- 动态背景（HTML 动画壁纸，wallpaper.js / AppWallpaper.jsx） ----------
+   只在桌面壳且设了背景时生效：<html data-shell="desktop" data-wallpaper="on">。
+   未设背景时本节一条规则都不命中，界面与原先逐像素一致。
+   背景层是 #root 的首子，铺满外框内区（被 #root 的 overflow:hidden 连 1px 外框线裁在
+   外面）；z-index:0，顶栏（z-50）与 .app-body 按树序画在它上面。pointer-events:none——
+   面板缝隙里的点击不落进 iframe。
+   表面只降不透明度、不改色相：各表面的取值收在 theme.css §4 表面令牌（--surface-*），
+   壁纸开着时令牌自动按 --wp-surface（面板不透明度，40–100）变半透明；插件样式引用同一
+   组令牌，与宿主一起透出背景（约定见扩展目录「界面样式约定」）。
+   .dl-head 这类吸顶头保持实色：它叠在本就半透明的栏上，再降透明度只会让下面的列表
+   文字透上来（亮色 --card、暗色 --panel，与栏同色系）。
+   不做 backdrop-filter 模糊：它会把这些表面变成层叠上下文与 fixed 子元素的包含块，
+   压住面板内浮层、困住白板全屏帧（同上面 .main rise 动画注释里的教训）。
+   .main 的缝色不是表面：白纸圆角缺口与四周缝隙要露出背景，壁纸开着时让成透明。 */
+:root[data-shell="desktop"][data-wallpaper="on"] .main { background: transparent; }
+/* 设置页签：令牌在 theme.css §3 末尾按壁纸改写，这里只管「谁来涂」——纸面与设置面让空，
+   由抽屉 / 主区各涂一遍，免得同色叠成两层把壁纸压暗（与左栏三列、纸面同一口径） */
+:root[data-shell="desktop"][data-wallpaper="on"] .doc-area.is-settings-view,
+:root[data-shell="desktop"][data-wallpaper="on"] .doc-area.is-settings-view .settings-surface { background-color: transparent; }
+:root[data-shell="desktop"][data-wallpaper="on"] .doc-area.is-settings-view .settings-main { background-color: var(--settings-canvas); }
+.app-wallpaper {
+  position: absolute; inset: 0; z-index: 0; overflow: hidden;
+  pointer-events: none;
+}
+.app-wallpaper-frame {
+  display: block; width: 100%; height: 100%; border: 0;
+  /* 背景文档异步加载，框架先空白后出画：淡入免得突兀地「跳」出来 */
+  animation: wp-fade-in var(--motion-moderate) var(--ease-standard);
+}
+@keyframes wp-fade-in { from { opacity: 0; } to { opacity: 1; } }
+
 button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; }
 input, select, textarea { font: inherit; color: inherit; }
 .hidden { display: none !important; }
@@ -145,6 +172,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .settings-close:not(:disabled),
 .settings-maximize:not(:disabled),
 .settings-nav-item:not(:disabled),
+.settings-nav-foot:not(:disabled),
 .crumb:not(:disabled),
 .rp-btn:not(:disabled),
 .dl-filter-clear:not(:disabled),
@@ -162,6 +190,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .settings-close:not(:disabled):active,
 .settings-maximize:not(:disabled):active,
 .settings-nav-item:not(:disabled):active,
+.settings-nav-foot:not(:disabled):active,
 .crumb:not(:disabled):active,
 .rp-btn:not(:disabled):active,
 .dl-filter-clear:not(:disabled):active,
@@ -183,7 +212,7 @@ textarea:focus-visible, [tabindex]:focus-visible {
 .nb-pane,
 .dl-pane {
   flex-shrink: 0;
-  background: var(--panel);
+  background: var(--surface-rail);
   border: 0;
   border-radius: var(--radius);
   margin: 4px;
@@ -373,6 +402,12 @@ textarea:focus-visible, [tabindex]:focus-visible {
   from { transform: scaleY(0); }
   to { transform: scaleY(1); }
 }
+/* 落款印章盖下：略大落下、轻轻压过、回弹定住（缩放类，减少动态下即时完成） */
+@keyframes seal-stamp {
+  from { transform: scale(1.24); opacity: 0.25; }
+  62% { transform: scale(0.96); opacity: 1; }
+  to { transform: scale(1); opacity: 1; }
+}
 .workarea { flex: 1; min-width: 0; min-height: 0; display: flex; position: relative; --rp-reserve: 0px; }
 
 /* ---------- 同文档双窗对照 ---------- */
@@ -438,6 +473,37 @@ textarea:focus-visible, [tabindex]:focus-visible {
 .dl-splitter:hover::after, .dl-splitter:focus-visible::after { background: var(--accent); }
 .dl-splitter:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
+/* ---------- 左栏面板槽位（第十三张表）：文档列表与正文之间的常驻列 ----------
+   卡片视觉同笔记列（.nb-pane / .dl-pane）：面板色圆角卡，上下各留 4px 缝；左缝 4px 由本卡的
+   margin-left 提供，右缝让给 .lp-splitter（与 .dl-pane | .dl-splitter 的缝法一致，免得叠成 8px 双缝）。
+   宽度由组件内联 --lp-pane-width 给出（按条目记忆），正文区自适应吃掉剩余宽度。 */
+.lp-pane {
+  flex: none; width: var(--lp-pane-width, 260px);
+  margin: 4px 0 4px 4px;
+  display: flex; flex-direction: column; min-height: 0;
+  background: var(--surface-rail); border-radius: var(--radius); overflow: hidden;
+}
+/* 头部复用右栏的 .rp-head 视觉，但不要它的轨道底色与圆角（卡片自己有圆角）：
+   头部不在滚动容器内，透明即可透出卡片底色，与笔记列头部「同栏同色」的观感一致。
+   .rp-head 定义在文件更后面、同优先级会反盖，故用两级选择器压过它 */
+.lp-pane .lp-head { background: transparent; border-radius: 0; }
+.lp-body {
+  flex: 1; min-height: 0; overflow-y: auto;
+  scrollbar-width: thin; scrollbar-color: var(--border) transparent;
+}
+/* 右缘分隔条：与 .dl-splitter 同构（命中区 4px、视觉线 hover/聚焦才显） */
+.lp-splitter {
+  flex: none; width: 4px; cursor: col-resize; touch-action: none;
+  position: relative; z-index: 3; background: transparent;
+}
+.lp-splitter::after {
+  content: ""; position: absolute; top: 8px; bottom: 8px; left: 50%; width: 2px;
+  background: transparent; transform: translateX(-50%);
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+.lp-splitter:hover::after, .lp-splitter:focus-visible::after { background: var(--accent); }
+.lp-splitter:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
 /* ---------- 右侧第二编辑区（app-body 独立列，与 .dl-pane 同构） ---------- */
 .side-splitter {
   flex: none; width: 4px; cursor: col-resize; touch-action: none;
@@ -482,7 +548,7 @@ textarea:focus-visible, [tabindex]:focus-visible {
      避免「分隔条 4px + 左边距 4px」叠成 8px 双缝 */
   margin: 4px 4px 4px 0; min-height: 0; display: flex; flex-direction: column;
   /* 与主编辑区白纸同底色：两栏读作并排的两张同色卡片 */
-  background: var(--card); border: 0; border-radius: var(--radius);
+  background: var(--surface-paper); border: 0; border-radius: var(--radius);
   overflow: hidden;
 }
 /* 收展动画期间（data-freeze 由 App.jsx 写入）：内容保持落位宽度、被边缘裁掉而
@@ -546,7 +612,7 @@ textarea:focus-visible, [tabindex]:focus-visible {
   flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-y: auto;
   margin-bottom: 4px;
   border-bottom-left-radius: var(--radius); border-bottom-right-radius: var(--radius);
-  background-color: var(--card);
+  background-color: var(--surface-paper);
   transition: margin var(--motion-normal) var(--ease-standard);
 }
 .workarea[data-rp-side="right"] .doc-area { margin-right: var(--rp-reserve); }
@@ -735,7 +801,7 @@ textarea:focus-visible, [tabindex]:focus-visible {
 .rightpane[data-side="left"] { left: 16px; right: auto; animation-name: rp-in-left; }
 /* 固定态：从浮卡变为贴边全高的停靠侧栏（未固定仍是内容高度的浮卡）。
    全高由父级 .main 撑满：top/bottom 同时钉住，去掉圆角与外框，读作侧栏而非卡片。 */
-.rightpane.rp-pinned { box-shadow: none; background: var(--card); }
+.rightpane.rp-pinned { box-shadow: none; background: var(--surface-paper); }
 /* 用 .rp-open.rp-pinned 提高特异性，压过文件后段 .rightpane.rp-open 的 bottom:auto/圆角。 */
 /* 固定态与左侧栏齐平：左侧栏占据 .main 上下各 4px 内缩（y=43..803），
    而面板挂在 .workarea（y=88 起）内，故顶面上移一个面包屑高度（45px）对齐侧栏顶，
@@ -894,6 +960,14 @@ textarea:focus-visible, [tabindex]:focus-visible {
 }
 .rp-mini-item:hover { opacity: 0.9; background: var(--fg-mute); }
 .rp-mini-item.active { height: 4px; opacity: 1; background: var(--accent); }
+/* 迷你大纲悬浮标题：贴靠指示条、纵向居中；横向落点（面板左外侧或翻转）由内联样式给出 */
+.rp-mini-tip {
+  position: absolute; z-index: 4; transform: translateY(-50%);
+  max-width: 280px; padding: 4px 8px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--panel); box-shadow: var(--shadow-soft);
+  color: var(--fg); font-size: 12px; line-height: 1.5; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; pointer-events: none;
+}
 /* ---------- 通栏顶部工具栏 / 页签 ---------- */
 .topbar {
   --topbar-dock-width: 0px;
@@ -905,7 +979,7 @@ textarea:focus-visible, [tabindex]:focus-visible {
   /* 笔记本列轨道读 --nb-open-now、笔记列轨道读 --dl-open-factor（均 motion 逐帧改写，
      与下方两栏同一条时间线），不再对 grid-template-columns 做 CSS 过渡 */
   grid-template-columns: var(--topbar-dock-width) var(--nb-open-now) calc(var(--topbar-doclist-width) * var(--dl-open-factor)) minmax(120px, 1fr) auto;
-  height: 38px; padding: 0 10px 0 0; background: var(--panel);
+  height: 38px; padding: 0 10px 0 0; background: var(--surface-chrome);
 }
 .topbar.has-dock { --topbar-dock-width: 40px; }
 .topbar.notebook-collapsed { --topbar-notebook-width: 0px; }
@@ -1097,8 +1171,15 @@ textarea:focus-visible, [tabindex]:focus-visible {
     top: calc(50% - var(--tab-bridge));
   }
 }
-.topbar-right { grid-column: 5; display: flex; align-items: center; gap: 4px; }
+/* min-width:0：auto 轨道的下限取自本项的最小宽，不让位则第 5 列压不到内容宽以下、整组溢出窗口右缘 */
+.topbar-right { grid-column: 5; display: flex; align-items: center; gap: 4px; min-width: 0; }
 .topbar-right .tb-btn { flex: none; }
+/* 右侧组塞不下时只让状态文字让位：单行、可缩到 0、省略号截断（按钮 flex:none 不可缩），整组高度恒为一行。
+   此前窄窗（约 861–930px）下「已保存 / 已同步」被挤成一字一行的竖排，把整组撑到 82–143px 高、
+   溢出 38px 的顶栏压在面包屑行上，透明盒子吃掉大纲/反链/历史按钮的点击（2026-12-27「大纲不显示了」）。 */
+.topbar-right .save-state {
+  flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
@@ -1265,7 +1346,7 @@ textarea:focus-visible, [tabindex]:focus-visible {
   display: flex; align-items: center; gap: 2px; flex-wrap: wrap;
   margin: 4px 0 0; padding: 12px 8px 5px 18px; font-size: 12px; color: var(--fg-mute);
   border: none; border-radius: var(--radius) var(--radius) 0 0;
-  min-height: 38px; background: var(--card);
+  min-height: 38px; background: var(--surface-paper);
   transition: margin var(--motion-normal) var(--ease-standard);
 }
 /* 固定侧栏推开正文时，面包屑（白纸顶缘）同步收窄，右端工具栏不被侧栏盖住。
@@ -1285,6 +1366,8 @@ textarea:focus-visible, [tabindex]:focus-visible {
 }
 .rp-toolbar .tb-btn { width: 28px; min-width: 28px; height: 28px; padding: 0; }
 .rp-toolbar .tb-btn.active { color: var(--accent); background: var(--accent-soft); }
+/* 面板切换键组分隔：左栏切换键与右栏三键之间一道细线（有左栏面板条目时才渲染） */
+.rp-toolbar-gap { width: 1px; height: 16px; margin: 0 3px; background: var(--border); }
 
 /* ---------- 文档标题与图标选择器 ---------- */
 .doc-title-row {
@@ -1909,7 +1992,12 @@ sup, sub { font-size: 0.72em; }
 .rp-outline.rp-ol-4,
 .rp-outline.rp-ol-5,
 .rp-outline.rp-ol-6 { padding-left: 47px; }
-.rp-outline.active { box-shadow: inset 1px 0 0 0 var(--accent); font-weight: 600; }
+.rp-outline.active { font-weight: 600; }
+/* 活动标题左侧一竖高亮：独立直条，不随行圆角弯成弧形 */
+.rp-outline.active::before {
+  content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 2px;
+  border-radius: 1px; background: var(--accent);
+}
 /* 标题等级徽标（思源式 H1–H6） */
 .rp-ol-badge {
   margin-left: auto; flex-shrink: 0;
@@ -2001,6 +2089,8 @@ sup, sub { font-size: 0.72em; }
   color: var(--fg-mute); font-size: 13px;
   transition: color 0.15s, border-color 0.15s;
 }
+/* 带图标的按钮：改 inline-flex 对齐——行内布局下 svg 与文字各按基线排，视觉上不在同一中线 */
+.bn-btn.with-icon { display: inline-flex; align-items: center; gap: 5px; }
 .bn-btn:hover { color: var(--fg); }
 .bn-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--primary-foreground); }
 .bn-btn.primary:hover { background: var(--accent-deep); color: var(--primary-foreground); }
@@ -2126,29 +2216,84 @@ sup, sub { font-size: 0.72em; }
 .search-overlay.is-closing *,
 .bn-modal-overlay.is-closing * { pointer-events: none !important; }
 
+/* 左导航：三组分区（应用 / 数据 / 插件）+ 底部落款。列表区自己滚动（插件设置页多了不挤，落款恒在底部）。
+   背景右侧两角收圆（16px）：导航是一块贴着对话框左缘的抽屉面，右侧圆角让它与内容区之间有「盖上去」的层次；
+   overflow:hidden 让落款的悬停底色在圆角处也被裁齐。手机壳横排是通栏顶条，mobile.css 里把圆角归零。
+   三道竖向层次：朱笔标记（x=10）｜图标栏（22–40）｜文字栏（x=49 起）——组标题与页签文字同起一栏，
+   图标栏留作天头。行高定死 32px：Emoji / 字形自带的行盒高度不会再把某一行撑高。
+   文字栏净宽 136px：英文里最长的内置页签「Plugin Management」加粗态（实测 133px）单行放得下。 */
 .settings-nav {
-  width: 168px; flex-shrink: 0; display: flex; flex-direction: column; gap: 2px;
-  padding: 14px 10px 10px; background: var(--bg); border-right: 1px solid var(--border);
+  width: 204px; flex-shrink: 0; min-height: 0;
+  display: flex; flex-direction: column;
+  padding: 10px 0;
+  background: var(--bg); border-right: 1px solid var(--border);
+  border-radius: 0 16px 16px 0; overflow: hidden;
+}
+.settings-nav-scroll {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  padding: 6px 10px 8px;
+}
+.settings-nav-group + .settings-nav-group { margin-top: 14px; }
+.settings-nav-group-title {
+  padding: 0 10px 0 39px; margin-bottom: 4px;
+  font-size: 11px; line-height: 18px; font-weight: 400; letter-spacing: 0.04em; color: var(--fg-mute);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .settings-nav-item {
   position: relative;
-  display: flex; align-items: center; gap: 9px; text-align: left;
-  padding: 7px 12px; border-radius: 8px; font-size: 13px; color: var(--fg-mute);
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  min-height: 32px; padding: 0 8px 0 12px; border-radius: 8px;
+  font-size: 13px; line-height: 18px; text-align: left; color: var(--fg-mute);
   transition: background-color 0.15s, color 0.15s;
 }
+.settings-nav-item + .settings-nav-item { margin-top: 1px; }
 .settings-nav-item:hover { background: var(--accent-soft); color: var(--fg); }
 .settings-nav-item.active { background: var(--sel); color: var(--fg); font-weight: 600; }
+.settings-nav-item.active .ico { color: var(--accent); }
 .settings-nav-item.active::before {
-  content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 2px;
+  content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 2px;
   border-radius: 1px; background: var(--accent);
   transform-origin: top center;
   animation: ink-line-y var(--motion-normal) var(--ease-enter) both;
 }
 .settings-nav-item .ico {
-  width: 1.4em; text-align: center; font-size: 14px; flex-shrink: 0;
+  width: 18px; height: 18px; text-align: center; font-size: 14px; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center;
 }
-.settings-nav-foot { margin-top: auto; padding: 8px 12px 2px; font-size: 11px; color: var(--fg-faint); }
+.settings-nav-label { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 「插件管理」的可更新角标：与顶栏插件入口的 tb-badge 同义同形（实心朱砂 + 反白数字） */
+.settings-nav-badge {
+  flex: none; min-width: 16px; height: 16px; padding: 0 5px; box-sizing: border-box;
+  border-radius: 999px; background: var(--accent); color: var(--primary-foreground);
+  font-family: var(--font-mono); font-size: 10px; line-height: 16px; font-weight: 600; text-align: center;
+}
+/* 落款：印记的朱砂印章（朱文：朱色边框与字）+ 版本号，整行是「关于」页签；悬停/聚焦时版本号让位给「关于」。
+   选中时印章盖实（白文：朱底反白字）并落一章。印章压在标记栏与图标栏之间，文字与页签文字同栏。 */
+.settings-nav-foot {
+  display: flex; align-items: center; gap: 9px; margin-top: auto;
+  padding: 10px 10px 6px 12px; border-top: 1px solid var(--border-faint);
+  text-align: left;
+}
+.settings-nav-foot:hover,
+.settings-nav-foot:focus-visible { background: var(--accent-soft); }
+.settings-nav-seal {
+  flex: none; display: grid; place-items: center; width: 28px; height: 28px; box-sizing: border-box;
+  border: 1.5px solid var(--accent); border-radius: 3px;
+  color: var(--accent); font-size: 12px; line-height: 1; font-weight: 700;
+}
+.settings-nav-foot-text { display: grid; font-size: 11px; line-height: 16px; color: var(--fg-faint); }
+.settings-nav-foot-text > span { grid-area: 1 / 1; white-space: nowrap; transition: opacity var(--motion-fast) var(--ease-standard); }
+.settings-nav-foot-about { color: var(--fg); font-weight: 600; opacity: 0; }
+.settings-nav-foot:hover .settings-nav-foot-version,
+.settings-nav-foot:focus-visible .settings-nav-foot-version,
+.settings-nav-foot.active .settings-nav-foot-version { opacity: 0; }
+.settings-nav-foot:hover .settings-nav-foot-about,
+.settings-nav-foot:focus-visible .settings-nav-foot-about,
+.settings-nav-foot.active .settings-nav-foot-about { opacity: 1; }
+.settings-nav-foot.active .settings-nav-seal {
+  background: var(--accent); color: var(--primary-foreground);
+  animation: seal-stamp var(--motion-normal) var(--ease-enter) both;
+}
 .settings-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .settings-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -2260,6 +2405,52 @@ sup, sub { font-size: 0.72em; }
 }
 .cfg-switch.on { background: var(--accent); }
 .cfg-switch.on::after { transform: translateX(18px); }
+/* 原生滑杆（外观页「面板不透明度」）：跟随主题色 */
+.cfg-range { width: 160px; accent-color: var(--accent); cursor: pointer; }
+/* 动态背景行（外观页，cfg-item-col 纵排）：状态行 + 操作钮 + 粘贴折叠区 + 两个设备级偏好 */
+.wp-controls { display: flex; flex-direction: column; gap: 8px; }
+.wp-status { font-size: 12px; color: var(--fg-mute); min-height: 19px; overflow-wrap: anywhere; }
+.wp-status[data-status="missing"] { color: var(--warn); }
+.wp-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* 整行是拖放目标：拖入 .html 时描一圈虚线框 */
+.cfg-item.wp-drop.is-dragover {
+  outline: 2px dashed var(--accent-ring); outline-offset: -4px; border-radius: 8px;
+}
+.wp-paste > summary { font-size: 12px; color: var(--fg-mute); cursor: pointer; }
+.wp-paste > summary:hover { color: var(--fg); }
+.wp-paste-body { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.wp-paste textarea {
+  width: 100%; min-height: 96px; resize: vertical; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--card); color: var(--fg); font: 12px / 1.6 var(--font-mono);
+  outline: none;
+}
+.wp-paste textarea:focus { border-color: var(--accent-ring); }
+.wp-paste textarea::placeholder { color: var(--fg-faint); }
+.wp-prefs { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--fg-mute); }
+.wp-prefs label { display: inline-flex; align-items: center; gap: 8px; }
+.wp-prefs output { min-width: 3.5em; color: var(--fg); font-variant-numeric: tabular-nums; }
+/* 背景预览：全强度显示所选背景（主窗口里隔着面板只透出一部分），与壁纸同款沙箱 iframe */
+.wp-preview {
+  height: 148px; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--canvas);
+}
+.wp-preview-frame { display: block; width: 100%; height: 100%; border: 0; }
+/* 已保存的背景清单：导入过的都在这里，启用中的那一行描强调色边并标「使用中」 */
+.wp-saved { display: flex; flex-direction: column; gap: 6px; }
+.wp-saved-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--fg-mute); }
+.wp-saved-count { color: var(--fg-faint); font-variant-numeric: tabular-nums; }
+.wp-saved-list { display: flex; flex-direction: column; gap: 4px; max-height: 188px; overflow-y: auto; }
+.wp-saved-item {
+  display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 6px 4px 12px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--card);
+}
+.wp-saved-item.is-active { border-color: var(--accent-ring); background: var(--accent-soft); }
+.wp-saved-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--fg); }
+.wp-saved-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+/* 粘贴区脚行：名称（进已保存清单）+ 使用按钮 */
+.wp-paste-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cfg-badge {
   font-size: 11px; padding: 2px 10px; border-radius: 999px;
   border: 1px solid var(--border); color: var(--fg-mute); font-family: var(--font-mono);
@@ -2643,6 +2834,9 @@ sup, sub { font-size: 0.72em; }
    画布（引擎自带点阵界格）直接从标题行下方铺满 doc-area，「画布续纸」。
    暗色下整块 doc-area 用引擎同款深蓝底（whiteboard.css .native-whiteboard），标题行随之入纸。 */
 .doc-area.is-whiteboard { overflow: hidden; }
+/* 白板不吃壁纸：正文纸面令牌（--surface-paper）在壁纸开着时半透明，白板要实色底
+   （引擎把画布直接铺在 doc-area 上，暗色另有 --wb-canvas-dark 覆盖） */
+.doc-area.is-whiteboard { background-color: var(--card); }
 html[data-color-scheme="dark"] .doc-area.is-whiteboard { background-color: var(--wb-canvas-dark); }
 .doc-area.is-whiteboard > .doc-title-row {
   width: 100%; max-width: none; margin: 0; padding: 13px 18px 11px;
@@ -2939,4 +3133,271 @@ html[data-color-scheme="dark"] .doc-area.is-whiteboard { background-color: var(-
   margin-top: 8px; padding: 10px; text-align: left;
   font-size: 12px; border-radius: 8px; background: rgba(127,127,127,0.08);
   white-space: pre-wrap; word-break: break-all; max-width: 560px; max-height: 280px; overflow: auto;
+}
+
+/* ---------- 设置页重设计：暖中性抽屉 + 白卡片 + 单一强调色（桌面端；手机壳仍由 mobile.css 接管） ----------
+   色值统一来自 theme.css §3，强调色跟随用户自定义 --accent；容器查询让同一套
+   SettingsSurface 在窄浮层（880×800）自动堆叠、在主区页签（宽屏）展开双栏卡片。 */
+:root:not([data-shell="mobile"]) .settings-surface {
+  container-type: inline-size;
+  container-name: settings-surface;
+  background: var(--settings-canvas);
+  color: var(--settings-ink);
+  --bg: var(--settings-canvas);
+  --card: var(--settings-card);
+  --fg: var(--settings-ink);
+  --fg-mute: var(--settings-muted);
+  --fg-faint: var(--settings-faint);
+  --border: var(--settings-border);
+  --border-faint: var(--settings-border);
+  --accent-soft: var(--settings-accent-soft);
+  --sel: var(--settings-accent-soft);
+}
+:root:not([data-shell="mobile"]) .settings-dialog {
+  background: var(--settings-canvas);
+}
+:root:not([data-shell="mobile"]) .settings-nav {
+  width: 224px; padding: 16px 12px;
+  background: var(--settings-nav-bg);
+  border-right: 0;
+  border-radius: 0;
+}
+:root:not([data-shell="mobile"]) .settings-nav-scroll { padding: 0; }
+:root:not([data-shell="mobile"]) .settings-nav-group + .settings-nav-group { margin-top: 16px; }
+:root:not([data-shell="mobile"]) .settings-nav-group-title {
+  padding: 0 10px 6px; margin-bottom: 4px;
+  font-size: 11px; font-weight: 500; color: var(--settings-faint);
+}
+:root:not([data-shell="mobile"]) .settings-nav-item {
+  min-height: 36px; padding: 0 10px; gap: 10px;
+  font-size: 13px; color: var(--settings-muted);
+}
+:root:not([data-shell="mobile"]) .settings-nav-item:hover {
+  background: var(--settings-hover); color: var(--settings-ink);
+}
+:root:not([data-shell="mobile"]) .settings-nav-item.active {
+  background: var(--settings-accent-soft); color: var(--accent); font-weight: 600;
+}
+:root:not([data-shell="mobile"]) .settings-nav-item.active::before { display: none; }
+:root:not([data-shell="mobile"]) .settings-nav-foot {
+  padding: 12px 10px 4px; border-top: 1px solid var(--settings-border);
+}
+:root:not([data-shell="mobile"]) .settings-head {
+  min-height: 64px; padding: 10px 20px;
+  background: var(--settings-card); border-bottom: 0;
+}
+.settings-crumb { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--settings-muted); }
+.settings-crumb-sep { color: var(--settings-faint); }
+.settings-crumb-current { color: var(--settings-ink); font-weight: 600; }
+.settings-head-tools { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.settings-search {
+  display: flex; align-items: center; gap: 8px;
+  width: 232px; height: 34px; padding: 0 10px;
+  border: 1px solid var(--settings-border); border-radius: 8px;
+  background: var(--settings-track); color: var(--settings-faint);
+}
+.settings-search input {
+  flex: 1; min-width: 0; border: 0; background: transparent; outline: none;
+  color: var(--settings-ink); font: inherit; font-size: 12px;
+}
+.settings-search input::placeholder { color: var(--settings-faint); }
+.settings-search kbd {
+  padding: 2px 5px; border: 1px solid var(--settings-border); border-radius: 4px;
+  background: var(--settings-card-solid); color: var(--settings-faint);
+  font: 10px/1.4 var(--font-mono);
+}
+.settings-head-btn {
+  height: 30px; padding: 0 10px; border: 1px solid var(--settings-border);
+  border-radius: 8px; background: var(--settings-card);
+  color: var(--settings-muted); font-size: 12px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.settings-head-btn:hover { border-color: var(--settings-border-strong); color: var(--settings-ink); }
+.settings-head-btn .icon-svg { width: 14px; height: 14px; }
+:root:not([data-shell="mobile"]) .settings-content {
+  padding: 28px 32px 40px;
+  container-type: inline-size;
+}
+@container settings-surface (min-width: 1000px) {
+  .settings-nav { width: 240px; }
+  .settings-head { padding: 10px 40px; }
+  .settings-content { padding: 32px 40px 40px; }
+}
+/* 浮层尺寸紧凑（880×800），插件管理/模型中心等密集表单按原有几何排布，避免工具条换行和目录溢出；
+   暖中性配色、白卡片与新导航样式照常生效，宽裕间距只留给主区设置页签。 */
+:root:not([data-shell="mobile"]) .settings-dialog .settings-nav { width: 204px; }
+:root:not([data-shell="mobile"]) .settings-dialog .settings-head { min-height: 0; padding: 12px 20px; }
+:root:not([data-shell="mobile"]) .settings-dialog .settings-content { padding: 16px 20px 24px; }
+.settings-page-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+  margin-bottom: 24px;
+}
+.settings-page-title { font-size: 28px; line-height: 1.3; font-weight: 600; letter-spacing: -0.01em; }
+.settings-page-sub { margin-top: 6px; font-size: 13px; color: var(--settings-muted); }
+.settings-page-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.settings-saved {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px;
+  border-radius: 999px; background: var(--settings-ok-soft); color: var(--settings-ok);
+  font-size: 12px; font-weight: 500;
+}
+.settings-saved::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.settings-grid { display: flex; flex-direction: column; gap: 20px; }
+.settings-row { display: flex; flex-direction: column; gap: 20px; }
+.settings-card {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px;
+  padding: 24px; background: var(--settings-card);
+  border: 1px solid var(--settings-border); border-radius: 12px;
+}
+@container (min-width: 660px) {
+  .settings-row { flex-direction: row; align-items: stretch; }
+  .settings-card--wide { flex: 1.8 1 0; }
+  .settings-card--side { flex: 1 1 0; }
+}
+.settings-card-head { display: flex; flex-direction: column; gap: 4px; }
+.settings-card-title { font-size: 15px; font-weight: 600; color: var(--settings-ink); }
+.settings-card-desc { font-size: 12px; line-height: 1.6; color: var(--settings-faint); }
+.settings-card-divider { height: 1px; background: var(--settings-border); }
+.settings-field { display: flex; flex-direction: column; gap: 8px; }
+.settings-field-label { font-size: 13px; font-weight: 500; color: var(--settings-ink); }
+.settings-field-desc { font-size: 11px; line-height: 1.65; color: var(--settings-faint); }
+.settings-field-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.settings-field-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.settings-card .cfg-item.settings-card-item { padding: 0; border: 0; gap: 10px; align-items: center; }
+.settings-card .cfg-select, .settings-card .cfg-input {
+  background: var(--settings-track); border-color: var(--settings-border);
+  border-radius: 8px; height: 36px; padding: 0 12px; min-width: 0;
+}
+.settings-card .cfg-select { min-width: 180px; }
+.settings-card .cfg-seg { border-radius: 8px; background: var(--settings-track); border-color: var(--settings-border); padding: 3px; gap: 2px; }
+.settings-card .cfg-seg button { border-radius: 6px; padding: 5px 12px; }
+.settings-card .cfg-seg button.active { background: var(--settings-card-solid); box-shadow: 0 0 0 1px var(--settings-border); }
+.settings-card .cfg-switch { width: 38px; height: 22px; background: var(--settings-border-strong); }
+.settings-card .cfg-switch::after { background: var(--settings-card-solid); }
+.settings-card .cfg-switch.on::after { transform: translateX(16px); }
+/* 主题模式可视化卡片 */
+.theme-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.theme-tile {
+  display: flex; flex-direction: column; gap: 10px; padding: 8px;
+  border: 1px solid var(--settings-border); border-radius: 10px;
+  background: transparent; text-align: left; cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+.theme-tile:hover { border-color: var(--settings-border-strong); }
+.theme-tile.active { border-color: var(--accent); background: var(--settings-accent-soft); }
+.theme-tile-preview {
+  height: 72px; display: flex; border-radius: 6px; overflow: hidden;
+  background: #f6f5f2;
+}
+.theme-tile-side {
+  width: 46px; flex: none; padding: 10px 8px;
+  background: #fbfbf9; display: flex;
+}
+.theme-tile-side-bar { width: 30px; height: 6px; border-radius: 3px; background: #dad6ce; }
+.theme-tile.active .theme-tile-side-bar { background: var(--accent); }
+.theme-tile-body { flex: 1; min-width: 0; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.theme-tile-bar { height: 7px; border-radius: 3px; background: #dad6ce; }
+.theme-tile-bar.thin { height: 4px; opacity: 0.7; }
+.theme-tile-bar.short { width: 60%; height: 4px; opacity: 0.7; }
+.theme-tile--dark .theme-tile-preview,
+.theme-tile--dark .theme-tile-body { background: #262523; }
+.theme-tile--dark .theme-tile-side { background: #1e1d1c; }
+.theme-tile--dark .theme-tile-bar { background: #45433f; }
+.theme-tile--system .theme-tile-side { background: #fbfbf9; }
+.theme-tile--system .theme-tile-body { background: #262523; }
+.theme-tile--system .theme-tile-bar { background: #45433f; }
+.theme-tile-label {
+  display: flex; align-items: center; gap: 8px; padding-left: 4px;
+  font-size: 13px; color: var(--settings-muted);
+}
+.theme-tile.active .theme-tile-label { color: var(--accent); font-weight: 600; }
+.theme-tile-dot {
+  width: 14px; height: 14px; border-radius: 50%; flex: none;
+  border: 1.5px solid var(--settings-border-strong);
+  display: grid; place-items: center;
+}
+.theme-tile.active .theme-tile-dot { border-color: var(--accent); background: var(--accent); }
+.theme-tile.active .theme-tile-dot::after {
+  content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--settings-card-solid);
+}
+/* 主题色色板与分段控件 */
+.settings-card .cfg-theme-color { justify-content: flex-start; gap: 10px; }
+.settings-card .cfg-swatches { gap: 12px; }
+.settings-card .cfg-swatch {
+  width: 26px; height: 26px; border: 2px solid var(--settings-card-solid);
+  box-shadow: 0 0 0 1px var(--settings-border);
+}
+.settings-card .cfg-swatch.active { box-shadow: 0 0 0 2px var(--settings-card-solid), 0 0 0 4px var(--swatch); }
+.settings-swatch-follow {
+  background: linear-gradient(135deg, var(--cinnabar) 0%, #3575f0 100%) !important;
+}
+.settings-current-accent { font-size: 11px; color: var(--accent); font-weight: 500; }
+.settings-seg {
+  display: flex; gap: 2px; padding: 3px; border-radius: 8px;
+  background: var(--settings-track);
+}
+.settings-seg button {
+  flex: 1; min-height: 28px; padding: 0 10px;
+  border: 0; border-radius: 6px; background: transparent;
+  color: var(--settings-muted); font-size: 12px; cursor: pointer;
+}
+.settings-seg button.active {
+  background: var(--settings-card-solid); color: var(--accent); font-weight: 600;
+  box-shadow: 0 0 0 1px var(--settings-border);
+}
+/* 动态背景上传区 */
+.settings-card .wp-drop {
+  padding: 14px 16px; border: 1px dashed var(--settings-border-strong);
+  border-radius: 10px; background: var(--settings-track);
+  gap: 10px;
+}
+.settings-card .wp-drop .cfg-meta { display: none; }
+.settings-card .wp-controls { gap: 10px; width: 100%; }
+.settings-card .wp-status-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.settings-card .wp-upload-icon { width: 20px; height: 20px; color: var(--accent); flex: none; }
+.settings-card .wp-upload-icon .icon-svg { width: 20px; height: 20px; }
+.settings-card .wp-status { color: var(--settings-ink); font-size: 12px; }
+.settings-card .wp-actions { margin-left: auto; }
+.settings-card .wp-actions .bn-btn, .settings-card .wp-paste-foot .bn-btn { height: 32px; padding: 0 14px; border-radius: 7px; font-size: 12px; }
+.settings-card .wp-actions .bn-btn.primary, .settings-card .wp-paste-foot .bn-btn.primary {
+  background: var(--accent); border-color: var(--accent); color: var(--primary-foreground);
+}
+.settings-card .wp-prefs { gap: 12px; }
+.settings-card .cfg-range { width: 150px; }
+.settings-card .wp-prefs output {
+  min-width: 40px; padding: 2px 8px; border-radius: 6px;
+  background: var(--settings-accent-soft); color: var(--accent);
+  font-size: 11px; text-align: center;
+}
+/* 已保存的背景清单与粘贴区的名称框 */
+.settings-card .wp-saved-head { color: var(--settings-muted); }
+.settings-card .wp-saved-count { color: var(--settings-faint); }
+.settings-card .wp-saved-item { border-color: var(--settings-border); background: var(--settings-card); }
+.settings-card .wp-saved-item.is-active { border-color: var(--settings-accent-ring); background: var(--settings-accent-soft); }
+.settings-card .wp-saved-name { color: var(--settings-ink); }
+.settings-card .wp-saved-actions .bn-btn { height: 26px; padding: 0 10px; border-radius: 6px; font-size: 12px; }
+.settings-card .wp-name-input { flex: 1 1 180px; width: auto; max-width: 360px; height: 32px; }
+/* 清单行内改名：输入框占满名称的位置，高度贴行 */
+.settings-card .wp-rename-input { flex: 1; width: auto; height: 28px; min-width: 0; }
+.settings-card .wp-saved-actions .bn-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--primary-foreground); }
+/* 文档图标包双栏 */
+.settings-doc-layout { display: flex; flex-direction: column; gap: 24px; }
+.settings-doc-left { display: flex; flex-direction: column; gap: 14px; }
+.settings-doc-right { display: flex; flex-direction: column; gap: 8px; }
+.settings-pack-list { display: flex; flex-direction: column; gap: 8px; }
+.settings-pack-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--settings-faint); }
+.settings-card .cfg-item-pack {
+  padding: 0 12px; min-height: 38px; border-radius: 8px;
+  background: var(--settings-track); border-bottom: 0;
+}
+.settings-card .cfg-item-pack .cfg-desc { display: none; }
+.settings-card .cfg-item-pack input[type="checkbox"] { width: 15px; height: 15px; margin: 0; }
+.settings-card .cfg-pack-name { font-size: 12px; font-weight: 500; }
+@container (min-width: 660px) {
+  .settings-doc-layout { flex-direction: row; align-items: stretch; }
+  .settings-doc-left { width: 38%; flex: none; }
+  .settings-doc-divider { width: 1px; align-self: stretch; background: var(--settings-border); }
+  .settings-doc-right { flex: 1; min-width: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-nav-item.active::before { animation: none !important; }
 }

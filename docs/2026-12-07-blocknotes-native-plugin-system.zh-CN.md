@@ -99,6 +99,14 @@
 > - **偏差**：`convertBlock()` 没有改为读注册表，容器类型清单仍是字面量。目前没有插件需要贡献「转换」项，留待有需求时做。
 > - 加载顺序（与 §5.1 的缺陷有关）：`loadAll()` 先同步执行全部思源方言插件，再拉原生清单并**逐个 `await`** 加载（`host.js:138` 起）。
 
+> **补充（2026-12-26，第十三张表 `leftPanes`）**：左栏面板槽位——文档列表与正文之间的常驻列。
+> `ctx.ui.registerLeftPane({ id, title, icon, order, docScoped, minWidth?, maxWidth?, component | mount/unmount })`，
+> 开合经 `ctx.ui.openLeftPane(id) / ctx.ui.closeLeftPane()`。条目字段同右栏面板（M4 §3.5），差别在壳层语义：
+> 换文档不自动收起、开合随 `bn.leftPane` 恢复、切换键排在面包屑行右栏三键之前。`CATALOG_VERSION` 8→9，
+> 同步链同搜索贡献点（extcatalog / contextShape / pluginRegistry / 模板 README / 冒烟版本断言）。
+> 首个使用者是内置插件 `source-dir`（打开本地文件时列出所在目录）。设计与落地记录：
+> `docs/2026-12-26-blocknotes-source-dir-pane.zh-CN.md`。
+
 ### 3.3 SDK
 
 入口默认导出一个插件对象，`activate` 收到 `ctx`，可返回清理函数：
@@ -153,6 +161,10 @@ M1 的接口面收窄到两个自家插件实际用得到的能力，按命名�
 > - 这个偏差带来一条新约束：`sdk.js` 对 React 的导出面是手工维护的白名单，见 §5.2-2。
 > - 静态伺服如设计（`rust/src/api.rs:801` `serve_plugin_static`）：扩展名白名单为 `js`、`mjs`、`css`、`json`、`svg`、`png`、`jpg`、`jpeg`、`webp`、`woff2`。开发服务器把 `/plugins` 一并代理到后端。
 > - 插件模板在 `templates/plugin/`（Vite 库模式，react 系与 `blocknotes` 设为 external），开发说明是 `templates/plugin/README.md`。
+
+> **落地记录（2026-12-26）：vite dev 页的 React 单实例缺口**
+> - 「React 全局只有一份」此前只在构建版页面成立：dev 页（5183）宿主走 `.vite/deps` 预打包，插件经 import map 拿到的是内核伺服的 `/assets/sdk.js` 构建产物——两份 React 实例。插件自建 React 岛（`mount` + 自己 `createRoot`，react 与 react-dom 同源成对）不崩，所以一直没暴露；首个把 `component` 交给宿主渲染的插件（source-dir 的左栏面板）在 dev 页跨实例调 hook，`Cannot read properties of null (reading 'useState')`，React 18 无错误边界整树卸载成空白页。
+> - 修复在 `web-src/vite.config.js` 的 `devPluginImportMap`（`apply: 'serve'`）：dev 期把 import map 五个说明符从 `/assets/sdk.js` 改写为 `/src/plugins/sdk.js`——vite 按需伺服该源码模块，其内部 react 导入被重写成与宿主相同的优化依赖 URL，宿主与插件回到同一份实例；构建产物不受影响。
 
 ### 3.5 文档类型注册表（M2）
 
