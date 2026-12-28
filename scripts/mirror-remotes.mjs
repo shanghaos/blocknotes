@@ -30,8 +30,11 @@ const DRY_RUN = process.argv.includes("--dry-run");
 const TARGETS = [
   {
     name: "GitHub", tokenEnv: "GITHUB_PUBLIC_TOKEN", user: "x-access-user", host: "github.com",
-    owner: process.env.BLOCKNOTES_GITHUB_OWNER || "kelvins-shen",
+    owner: process.env.BLOCKNOTES_GITHUB_OWNER || "shanghaos",
     repo: process.env.BLOCKNOTES_GITHUB_REPO || "blocknotes",
+    // 仓库建时 GitHub 默认给了 main（含 init 提交）——对齐一份 master 到 main，
+    // 落地页才有完整内容；免去把默认分支改成 master 的 Administration 权限
+    extraSpecs: ["refs/heads/master:refs/heads/main"],
   },
   {
     name: "Gitee", tokenEnv: "GITEE_TOKEN",
@@ -87,6 +90,7 @@ for (const target of TARGETS) {
   const remoteUrl = `https://${host}/${owner}/${repo}.git`;
   const specs = ["refs/heads/master:refs/heads/master"];
   if (isTag) { specs.push(`refs/tags/${REF}:refs/tags/${REF}`); }
+  if (target.extraSpecs) { specs.push(...target.extraSpecs); }
   if (DRY_RUN) {
     log(`[dry-run] ${target.name} → ${owner}/${repo}@${host}（自 ${REPO_DIR}）：push --force --atomic ${specs.join(" ")}`);
     continue;

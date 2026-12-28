@@ -143,7 +143,7 @@ log(`安装包已上传 → ${installerAsset.browser_download_url}`);
 // 镜像 urls = [GitHub, 内网 Gitea]。只配了其中一部分时按实际拿到的直链组清单。
 
 const PUBLIC_REPOS = {
-  github: { owner: process.env.BLOCKNOTES_GITHUB_OWNER || "kelvins-shen", repo: process.env.BLOCKNOTES_GITHUB_REPO || "blocknotes" },
+  github: { owner: process.env.BLOCKNOTES_GITHUB_OWNER || "shanghaos", repo: process.env.BLOCKNOTES_GITHUB_REPO || "blocknotes" },
   gitee: { owner: process.env.BLOCKNOTES_GITEE_OWNER || "shanghaos", repo: process.env.BLOCKNOTES_GITEE_REPO || "blocknotes" },
 };
 const GITHUB_PUBLIC_TOKEN = (process.env.GITHUB_PUBLIC_TOKEN || "").trim();
