@@ -144,7 +144,7 @@ log(`安装包已上传 → ${installerAsset.browser_download_url}`);
 
 const PUBLIC_REPOS = {
   github: { owner: process.env.BLOCKNOTES_GITHUB_OWNER || "kelvins-shen", repo: process.env.BLOCKNOTES_GITHUB_REPO || "blocknotes" },
-  gitee: { owner: process.env.BLOCKNOTES_GITEE_OWNER || "shanghao11", repo: process.env.BLOCKNOTES_GITEE_REPO || "blocknotes" },
+  gitee: { owner: process.env.BLOCKNOTES_GITEE_OWNER || "shanghaos", repo: process.env.BLOCKNOTES_GITEE_REPO || "blocknotes" },
 };
 const GITHUB_PUBLIC_TOKEN = (process.env.GITHUB_PUBLIC_TOKEN || "").trim();
 const GITEE_TOKEN = (process.env.GITEE_TOKEN || "").trim();

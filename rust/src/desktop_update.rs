@@ -42,7 +42,7 @@ pub struct UpdateSource {
 }
 
 pub const SOURCES: &[UpdateSource] = &[
-    UpdateSource { id: "gitee", label: "Gitee", manifest_url: "https://gitee.com/shanghao11/blocknotes/raw/master/desktop-release/latest.json" },
+    UpdateSource { id: "gitee", label: "Gitee", manifest_url: "https://gitee.com/shanghaos/blocknotes/raw/master/desktop-release/latest.json" },
     UpdateSource { id: "github", label: "GitHub", manifest_url: "https://raw.githubusercontent.com/kelvins-shen/blocknotes/master/desktop-release/latest.json" },
     UpdateSource { id: "lan", label: "内网 Gitea", manifest_url: LAN_UPDATE_MANIFEST_URL },
 ];

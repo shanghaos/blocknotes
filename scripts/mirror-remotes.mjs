@@ -37,8 +37,8 @@ const TARGETS = [
     name: "Gitee", tokenEnv: "GITEE_TOKEN",
     // Gitee HTTPS 推送的用户名是**Gitee 用户名**（密码=私人令牌），不是 oauth2——
     // oauth2 会被服务端以 "Incorrect username or password (access token)" 拒掉
-    user: process.env.BLOCKNOTES_GITEE_USER || "shanghao11", host: "gitee.com",
-    owner: process.env.BLOCKNOTES_GITEE_OWNER || "shanghao11",
+    user: process.env.BLOCKNOTES_GITEE_USER || "shanghaos", host: "gitee.com",
+    owner: process.env.BLOCKNOTES_GITEE_OWNER || "shanghaos",
     repo: process.env.BLOCKNOTES_GITEE_REPO || "blocknotes",
   },
 ];
