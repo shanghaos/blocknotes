@@ -1,9 +1,12 @@
 {
   "version": "0.10.0",
-  "url": "https://git.kelvins.top/attachments/7d96c5bf-368c-493e-8c38-2cf4a79ba48b",
-  "sha256": "8650c4aeec28d006e5e2ff63117f3cdbd1ac2b8c73016eca7a6defe36675979c",
-  "size": 10129053,
+  "url": "https://gitee.com/shanghaos/blocknotes/releases/download/v0.10.0/BlockNotes_0.10.0_x64-setup.exe",
+  "sha256": "457dfa7e2133d5900bfb2a14533ce7d260cbeb50510edb447ca5774b307910ca",
+  "size": 10129144,
+  "urls": [
+    "https://git.kelvins.top/attachments/abcbf4cd-08f2-4d59-a41d-f9f6f3d1a6fa"
+  ],
   "notes": {
-    "zh-CN": "chore(release): 版本号提升 0.10.0——多平台发布与可选更新源；四个版本落点一次提齐"
+    "zh-CN": "fix(release): 公网扇出三处实证修复——Gitee 按 tag 查 release 的空响应体（200+null）当不存在走建版、建版响应不可用时回查 id；github/gitee API 传输层失败退避重试（国内到 api.github.com 间歇可达，首跑 fetch failed 而 git push 却通）；checkout 加 fetch-tags（注解 tag 对象缺失时 %(contents) 回落成提交信息，v0.10.0 的 release 正文/notes 因此错成 bump 信息）"
   }
 }
