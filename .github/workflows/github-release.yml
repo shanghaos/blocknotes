@@ -65,6 +65,7 @@ jobs:
           if [ -z "$OK" ]; then echo "::error::所有源的下载均未通过 SHA-256 校验"; exit 1; fi
           NOTES=$(node -e "const m=JSON.parse(require('fs').readFileSync('/tmp/manifest.json','utf8'));const n=m.notes||{};console.log(n['zh-CN']||n.default||'BlockNotes '+m.version)")
           printf '%s\n' "$NOTES" > /tmp/notes.txt
-          gh release create "$TAG" "$NAME" --title "$TAG" --notes-file /tmp/notes.txt \
-            || gh release upload "$TAG" "$NAME" --clobber
+          # 本 workflow 不 checkout（无 git 上下文），gh 必须显式 --repo
+          gh release create "$TAG" "$NAME" --repo shanghaos/blocknotes --title "$TAG" --notes-file /tmp/notes.txt \
+            || gh release upload "$TAG" "$NAME" --repo shanghaos/blocknotes --clobber
           echo "GitHub release 就绪 ✓"

@@ -1,9 +1,13 @@
 {
-  "version": "0.9.0",
-  "url": "http://192.168.3.66:3000/attachments/cf512a4c-66f1-467c-9e67-54ad1d8e121c",
-  "sha256": "524fec52d04bb9cd0a3743a38aca92fab553cf9e9d7f1ccbc531229ca11d6f3c",
-  "size": 9957094,
+  "version": "0.10.0",
+  "url": "https://gitee.com/shanghaos/blocknotes/releases/download/v0.10.0/BlockNotes_0.10.0_x64-setup.exe",
+  "sha256": "993fdde065cf63a0bf0087881b75da9a11458e5eeacfcb4fc44730af9c5c691c",
+  "size": 10129526,
+  "urls": [
+    "https://github.com/shanghaos/blocknotes/releases/download/v0.10.0/BlockNotes_0.10.0_x64-setup.exe",
+    "https://git.kelvins.top/attachments/ac7b9250-6c69-41af-a7ad-df5f58c6a9a4"
+  ],
   "notes": {
-    "zh-CN": "fix(release): publish-release 清单推 master 的 git add 加 -f——.gitignore 的 desktop-release/（为藏 signing-key.hex）会拒收清单，v0.9.0 首跑（run 11）失败于此"
+    "zh-CN": "feat(release): GitHub release 创建移交 GitHub 侧工作流——本网络对 api.github.com 间歇阻断（v0.10.0 两次 fetch failed，git push 稳定通），LAN 侧只写确定性附件直链（releases/download/{tag}/{文件名}），release 实体由镜像送达 tag 触发的 ubuntu runner 工作流创建：等清单就绪→下载→SHA-256 校验→gh release create/upload 覆盖，零 secret。另修 Gitee 拒收浅克隆推送：清单落位改全量克隆"
   }
 }
