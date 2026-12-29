@@ -27,14 +27,15 @@ use crate::bazaar::{self, Fetch, Progress};
 use crate::error::AppError;
 use crate::util::{atomic_write, now_iso, read_json};
 
-/// 内网清单地址：本仓库在 LAN Gitea 的 raw 路径（desktop-release/latest.json）。
+/// 自托管 Gitea 的清单地址：公网域名（git.kelvins.top 反代到内网 Gitea，内外网均可达；
+/// 2026-12-29 前是内网 IP，公网域名就绪后切换——外网用户也能把这条源当第三备份用）。
 /// 多平台发布后它只是三个源之一（见 SOURCES），不再是被写死的唯一来源。
-pub const LAN_UPDATE_MANIFEST_URL: &str = "http://192.168.3.66:3000/kelvins/blocknotes/raw/branch/master/desktop-release/latest.json";
+pub const SELFHOST_UPDATE_MANIFEST_URL: &str = "https://git.kelvins.top/kelvins/blocknotes/raw/branch/master/desktop-release/latest.json";
 const ENV_UPDATE_MANIFEST_URL: &str = "BLOCKNOTES_UPDATE_MANIFEST_URL";
 /// 更新源：id 进偏好 updateSource 的候选集，label 供界面展示，manifest_url 是清单 raw 路径
 ///（签名固定拼 `{manifest_url}.sig`，三个平台对缺失文件都回标准 404 → unsigned 放行）。
-/// 表序即 auto 的回退顺序：Gitee 国内直连最快排首，GitHub 国内不稳只作兜底，内网垫底
-///（非内网用户连接被拒即秒切，不会被拖住）。
+/// 表序即 auto 的回退顺序：Gitee 国内直连最快排首，GitHub 国内不稳只作兜底，自托管
+/// Gitea 垫底（内网用户有更快的直连，外网用户连接失败即秒切，不会被拖住）。
 pub struct UpdateSource {
     pub id: &'static str,
     pub label: &'static str,
@@ -44,7 +45,7 @@ pub struct UpdateSource {
 pub const SOURCES: &[UpdateSource] = &[
     UpdateSource { id: "gitee", label: "Gitee", manifest_url: "https://gitee.com/shanghaos/blocknotes/raw/master/desktop-release/latest.json" },
     UpdateSource { id: "github", label: "GitHub", manifest_url: "https://raw.githubusercontent.com/shanghaos/blocknotes/master/desktop-release/latest.json" },
-    UpdateSource { id: "lan", label: "内网 Gitea", manifest_url: LAN_UPDATE_MANIFEST_URL },
+    UpdateSource { id: "lan", label: "自托管 Gitea", manifest_url: SELFHOST_UPDATE_MANIFEST_URL },
 ];
 pub const SOURCE_AUTO: &str = "auto";
 /// 偏好 updateSource 的候选集（含 auto）。desktop.rs 的偏好白名单从这里取，单一出处。

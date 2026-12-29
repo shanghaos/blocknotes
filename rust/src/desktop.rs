@@ -48,7 +48,7 @@ pub const SETTING_DEFAULTS: &[(&str, SettingKind)] = &[
     // 自动检查更新（三期 §6.6）：desktop_update 的周期 ticker 每拍先读该键，关则整拍
     // 跳过（下载与安装不受影响，走「关于」页手动触发）。
     ("autoUpdateCheck", SettingKind::Bool(true)),
-    // 更新源（多平台发布）：auto = 按内置顺序逐个回退（Gitee → GitHub → 内网），
+    // 更新源（多平台发布）：auto = 按内置顺序逐个回退（Gitee → GitHub → 自托管 Gitea），
     // 其余为锁定单一源。候选集与顺序的权威定义在 desktop_update::SOURCES。
     ("updateSource", SettingKind::Enum(crate::desktop_update::SOURCE_IDS, "auto")),
 ];

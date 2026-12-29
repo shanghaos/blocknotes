@@ -132,11 +132,11 @@ const EN_MESSAGES = {
   "定期检查新版本并在发现时弹系统通知；下载与安装可在「关于」页手动进行": "Check for new versions periodically and notify via system toast when found; download and install manually from the About tab",
   // 更新源（多平台发布）：桌面页下拉 + 关于页实际生效源
   "更新源": "Update source",
-  "检查与下载更新包使用的渠道；自动模式按 Gitee → GitHub → 内网依次回退": "Where updates are checked and downloaded from; Auto falls back through Gitee → GitHub → intranet in order",
+  "检查与下载更新包使用的渠道；自动模式按 Gitee → GitHub → 自托管 Gitea 依次回退": "Where updates are checked and downloaded from; Auto falls back through Gitee → GitHub → self-hosted Gitea in order",
   "自动（依次回退）": "Auto (fallback in order)",
   "仅 Gitee": "Gitee only",
   "仅 GitHub": "GitHub only",
-  "内网 Gitea": "Intranet Gitea",
+  "自托管 Gitea": "Self-hosted Gitea",
   "上次检查经": "Last check via",
   "检查更新": "Check for updates",
   "下载更新": "Download update",

@@ -1925,7 +1925,7 @@ export function DesktopTab() {
           <div className="cfg-item">
             <div className="cfg-meta">
               <div className="cfg-label">{t("更新源")}</div>
-              <div className="cfg-desc">{t("检查与下载更新包使用的渠道；自动模式按 Gitee → GitHub → 内网依次回退")}</div>
+              <div className="cfg-desc">{t("检查与下载更新包使用的渠道；自动模式按 Gitee → GitHub → 自托管 Gitea 依次回退")}</div>
             </div>
             <Select
               value={settings.updateSource}
@@ -1934,7 +1934,7 @@ export function DesktopTab() {
                 auto: t("自动（依次回退）"),
                 gitee: t("仅 Gitee"),
                 github: t("仅 GitHub"),
-                lan: t("内网 Gitea"),
+                lan: t("自托管 Gitea"),
               }}
             >
               <SelectTrigger className="cfg-select" aria-label={t("更新源")}>
@@ -1944,7 +1944,7 @@ export function DesktopTab() {
                 <SelectItem value="auto">{t("自动（依次回退）")}</SelectItem>
                 <SelectItem value="gitee">{t("仅 Gitee")}</SelectItem>
                 <SelectItem value="github">{t("仅 GitHub")}</SelectItem>
-                <SelectItem value="lan">{t("内网 Gitea")}</SelectItem>
+                <SelectItem value="lan">{t("自托管 Gitea")}</SelectItem>
               </SelectContent>
             </Select>
           </div>

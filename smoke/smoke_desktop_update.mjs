@@ -308,13 +308,14 @@ try {
 // —— 第三实例：多源回退与镜像下载 ——
 // 不设 BLOCKNOTES_UPDATE_MANIFEST_URL（那会成为唯一源，盖过一切选择），改用逐源改写钩子
 // 把三个内置源全部指到回环夹具——离线走到真实的「主源挂 → 换备源」代码路径。内网源
-// 也必须改写：开发机上 192.168.3.66 真实可达且 master 上有真清单（用测试公钥验签必不符），
+// 也必须改写：自托管 Gitea（git.kelvins.top）真实可达且 master 上有真清单（用测试公钥
+// 验签必不符），不改写的话测试结果取决于真实服务器的清单内容，
 // 不改写的话测试结果取决于机器所在的网络。
 let multiData = null;
 try {
   const gitee = await startFixtureServer();   // 扮 Gitee（主源）
   const github = await startFixtureServer();  // 扮 GitHub（备源）
-  const lan = await startFixtureServer();     // 扮内网 Gitea（兜底；保持空 = 404）
+  const lan = await startFixtureServer();     // 扮自托管 Gitea（兜底；保持空 = 404）
   multiData = fs.mkdtempSync(path.join(os.tmpdir(), "bn-desktop-update-smoke3-"));
   const port3 = await freePort();
   const startMulti = () => spawn(RUST_BIN, ["serve", "--port", String(port3), "--data", multiData], {
@@ -362,7 +363,7 @@ try {
     ({ data } = await api(port3, "POST", "/api/desktop/update/check", {}, DESKTOP_HEADER));
     check("全源失败：phase=failed", data?.update?.phase === "failed", JSON.stringify(data?.update));
     const allError = String(data?.update?.error || "");
-    check("全源失败：error 汇总各源原因", allError.includes("所有更新源均失败") && allError.includes("Gitee") && allError.includes("GitHub") && allError.includes("内网"), allError);
+    check("全源失败：error 汇总各源原因", allError.includes("所有更新源均失败") && allError.includes("Gitee") && allError.includes("GitHub") && allError.includes("自托管"), allError);
 
     // 验签不符不回退：Gitee 给一份「签名对不上」的清单（签名是给另一份内容签的），
     // GitHub 活着且清单合法也不该被用来「洗白」——签名不符 = 内容被篡改，立即拒收
