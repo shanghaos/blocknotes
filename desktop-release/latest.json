@@ -1,12 +1,13 @@
 {
   "version": "0.10.0",
   "url": "https://gitee.com/shanghaos/blocknotes/releases/download/v0.10.0/BlockNotes_0.10.0_x64-setup.exe",
-  "sha256": "457dfa7e2133d5900bfb2a14533ce7d260cbeb50510edb447ca5774b307910ca",
-  "size": 10129144,
+  "sha256": "993fdde065cf63a0bf0087881b75da9a11458e5eeacfcb4fc44730af9c5c691c",
+  "size": 10129526,
   "urls": [
-    "https://git.kelvins.top/attachments/abcbf4cd-08f2-4d59-a41d-f9f6f3d1a6fa"
+    "https://github.com/shanghaos/blocknotes/releases/download/v0.10.0/BlockNotes_0.10.0_x64-setup.exe",
+    "https://git.kelvins.top/attachments/ac7b9250-6c69-41af-a7ad-df5f58c6a9a4"
   ],
   "notes": {
-    "zh-CN": "fix(release): 公网扇出三处实证修复——Gitee 按 tag 查 release 的空响应体（200+null）当不存在走建版、建版响应不可用时回查 id；github/gitee API 传输层失败退避重试（国内到 api.github.com 间歇可达，首跑 fetch failed 而 git push 却通）；checkout 加 fetch-tags（注解 tag 对象缺失时 %(contents) 回落成提交信息，v0.10.0 的 release 正文/notes 因此错成 bump 信息）"
+    "zh-CN": "feat(release): GitHub release 创建移交 GitHub 侧工作流——本网络对 api.github.com 间歇阻断（v0.10.0 两次 fetch failed，git push 稳定通），LAN 侧只写确定性附件直链（releases/download/{tag}/{文件名}），release 实体由镜像送达 tag 触发的 ubuntu runner 工作流创建：等清单就绪→下载→SHA-256 校验→gh release create/upload 覆盖，零 secret。另修 Gitee 拒收浅克隆推送：清单落位改全量克隆"
   }
 }
