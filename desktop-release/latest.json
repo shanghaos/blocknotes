@@ -1,9 +1,9 @@
 {
-  "version": "0.9.0",
-  "url": "http://192.168.3.66:3000/attachments/cf512a4c-66f1-467c-9e67-54ad1d8e121c",
-  "sha256": "524fec52d04bb9cd0a3743a38aca92fab553cf9e9d7f1ccbc531229ca11d6f3c",
-  "size": 9957094,
+  "version": "0.10.0",
+  "url": "https://git.kelvins.top/attachments/7d96c5bf-368c-493e-8c38-2cf4a79ba48b",
+  "sha256": "8650c4aeec28d006e5e2ff63117f3cdbd1ac2b8c73016eca7a6defe36675979c",
+  "size": 10129053,
   "notes": {
-    "zh-CN": "fix(release): publish-release 清单推 master 的 git add 加 -f——.gitignore 的 desktop-release/（为藏 signing-key.hex）会拒收清单，v0.9.0 首跑（run 11）失败于此"
+    "zh-CN": "chore(release): 版本号提升 0.10.0——多平台发布与可选更新源；四个版本落点一次提齐"
   }
 }
