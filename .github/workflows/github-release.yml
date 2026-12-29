@@ -45,12 +45,24 @@ jobs:
           done
           if [ -z "$BODY" ]; then echo "::error::清单 20 分钟内未就绪"; exit 1; fi
           printf '%s' "$BODY" > /tmp/manifest.json
-          URL=$(node -e "console.log(JSON.parse(require('fs').readFileSync('/tmp/manifest.json','utf8')).url)")
           SHA=$(node -e "console.log(JSON.parse(require('fs').readFileSync('/tmp/manifest.json','utf8')).sha256)")
           NAME="BlockNotes_${WANT}_x64-setup.exe"
-          echo "下载 $URL → $NAME"
-          curl -sL --max-time 300 -o "$NAME" "$URL"
-          echo "$SHA  $NAME" | sha256sum -c -
+          # 与内核下载同语义：主直链失败换 urls 镜像、逐源 SHA-256 校验、全失败才报错。
+          # Gitee 匿名下载偶发返回拦截页（v0.10.0 实测 sha 不符），单源会被误伤——多源兜住。
+          URLS=$(node -e "const m=JSON.parse(require('fs').readFileSync('/tmp/manifest.json','utf8'));console.log([m.url,...(m.urls||[])].filter((v,i,a)=>a.indexOf(v)===i).join('\n'))")
+          OK=""
+          for U in $(printf '%s' "$URLS"); do
+            [ -n "$U" ] || continue
+            echo "尝试 $U"
+            if curl -sL --retry 3 --max-time 300 -A "Mozilla/5.0" -o "$NAME" "$U" \
+               && echo "$SHA  $NAME" | sha256sum -c - > /dev/null 2>&1; then
+              echo "SHA-256 校验通过 ✓"
+              OK="1"
+              break
+            fi
+            echo "下载或 SHA-256 校验失败，换下一个源"
+          done
+          if [ -z "$OK" ]; then echo "::error::所有源的下载均未通过 SHA-256 校验"; exit 1; fi
           NOTES=$(node -e "const m=JSON.parse(require('fs').readFileSync('/tmp/manifest.json','utf8'));const n=m.notes||{};console.log(n['zh-CN']||n.default||'BlockNotes '+m.version)")
           printf '%s\n' "$NOTES" > /tmp/notes.txt
           gh release create "$TAG" "$NAME" --title "$TAG" --notes-file /tmp/notes.txt \

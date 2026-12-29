@@ -207,22 +207,31 @@ const downloadUrls = {
 log(`GitHub：附件直链（确定性，release 由 GitHub 侧工作流创建）→ ${downloadUrls.github}`);
 
 // —— Gitee Releases ——
-// v5 与 Gitea 形近但有三处不同：建 release 走表单（非 JSON）；按 tag 取 release 有专用
-// 端点；release 响应里附件数组的字段名是 assets（文档 Release 模型）。附件对象里直链的
-// 字段名官方模型文档未列——按候选名取，都取不到就把响应打出来（首发即可见到真实形状）。
+  // v5 与 Gitea 形近但有四点不同：建 release 走表单（非 JSON）；按 tag 取 release 有专用
+  // 端点；附件列表只回 name+url **没有 id**（同名附件删不掉、越积越多且下载映射指向旧
+  // 文件——v0.10.0 实测）→ 重发布＝整 release 删了重建；建版响应体可能是 null（回查兜底）。
+  // 附件对象里直链的字段名官方模型文档未列——按候选名取，都取不到就把响应打出来。
 if (!GITEE_TOKEN) {
   log("Gitee：未配 GITEE_TOKEN，跳过");
 } else {
   await optional("gitee", "Gitee", async () => {
   const { owner, repo } = PUBLIC_REPOS.gitee;
   const repoPath = `/repos/${owner}/${repo}`;
+  // v5 的附件列表只回 name+browser_download_url、**没有 id**——「同名先删再传」做不了，
+  // 重复上传会越积越多且下载映射指向旧附件（v0.10.0 实测：清单 sha 与 gitee 下载不一致）。
+  // 所以 Gitee 的重发布 = 整 release 删了重建（附件唯一、下载映射干净），再传安装包。
   let geRelease = null;
   const listed = await giteeApi("GET", `${repoPath}/releases/tags/${encodeURIComponent(REF)}`);
   if (listed.ok) {
-    // v5 对「tag 无 release」的响应形态不一（404，或 200 + null 体）——null 一律当不存在
-    geRelease = await listed.json().catch(() => null);
+    const old = await listed.json().catch(() => null);
+    if (old?.id) {
+      const deleted = await giteeApi("DELETE", `/releases/${old.id}`);
+      if (!deleted.ok) { throw new Error(`Gitee 删旧 release 失败：HTTP ${deleted.status} ${await deleted.text()}`); }
+      log(`Gitee：旧 release 已删除（附件无 id 不可单删，整删重建防同名附件积累）id=${old.id}`);
+    }
+    geRelease = null;
   }
-  if (!geRelease || !geRelease.id) {
+  {
     const form = new URLSearchParams({ tag_name: REF, name: REF, body: tagMessage, target_commitish: "master" });
     const createdGe = await giteeApi("POST", `${repoPath}/releases`, {
       headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -238,16 +247,9 @@ if (!GITEE_TOKEN) {
     }
     if (!geRelease || !geRelease.id) { throw new Error("Gitee release 建立后仍取不到 id"); }
     log(`Gitee：release 已创建 id=${geRelease.id}`);
-  } else {
-    log(`Gitee：release 已存在（幂等复用）id=${geRelease.id}`);
   }
   async function giteeUpload(filePath, name) {
-    // 同名附件先删（重跑幂等）。附件数组字段名 assets；逐个 GET 容错（文档未保证）
-    const current = await giteeApi("GET", `${repoPath}/releases/${geRelease.id}`);
-    const assets = current.ok ? ((await current.json()).assets || []) : [];
-    for (const asset of assets) {
-      if (asset.name === name) { await giteeApi("DELETE", `${repoPath}/releases/${geRelease.id}/attach_files/${asset.id}`); }
-    }
+    // 全新的 release，直接传（无旧附件可删——上面已整删重建）
     const multipart = new FormData();
     multipart.append("file", new Blob([fs.readFileSync(filePath)], { type: "application/octet-stream" }), name);
     const uploaded = await giteeApi("POST", `${repoPath}/releases/${geRelease.id}/attach_files`, { body: multipart });
