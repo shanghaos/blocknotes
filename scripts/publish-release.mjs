@@ -148,6 +148,9 @@ const PUBLIC_REPOS = {
 };
 const GITHUB_PUBLIC_TOKEN = (process.env.GITHUB_PUBLIC_TOKEN || "").trim();
 const GITEE_TOKEN = (process.env.GITEE_TOKEN || "").trim();
+// 内网 Gitea 的公网访问域名：清单里的安装包镜像直链要用它——内网 IP（http://192.168.3.66:3000）
+// 外网用户不可达，直接编进清单等于一条死镜像。域名反代当前未就绪（502），就绪后此镜像自动可用。
+const GITEA_PUBLIC_BASE = (process.env.BLOCKNOTES_GITEA_PUBLIC_BASE || "https://git.kelvins.top").replace(/\/$/, "");
 // 端点可用 env 覆盖：本地验证容错路径时指到回环 mock，不碰真实平台
 const GITHUB_API = process.env.BLOCKNOTES_GITHUB_API || "https://api.github.com";
 const GITEE_API = process.env.BLOCKNOTES_GITEE_API || "https://gitee.com/api/v5";
@@ -171,8 +174,13 @@ async function giteeApi(method, urlPath, init = {}) {
   return fetch(`${GITEE_API}${urlPath}${sep}access_token=${encodeURIComponent(GITEE_TOKEN)}`, { method, ...init });
 }
 
-// 各平台上传后的安装包直链；主直链（primary）优先 Gitee，其次 GitHub，最后内网 Gitea
-const downloadUrls = { gitea: installerAsset.browser_download_url, github: null, gitee: null };
+// 各平台上传后的安装包直链；主直链（primary）优先 Gitee，其次 GitHub，最后内网 Gitea。
+// Gitea 的直链改写成公网域名——API 返回的 browser_download_url 带 Gitea 自配的
+// ROOT_URL（内网 IP），编进清单外网用户下不了。
+const giteaDownloadUrl = installerAsset.browser_download_url.startsWith(GITEA_URL)
+  ? GITEA_PUBLIC_BASE + installerAsset.browser_download_url.slice(GITEA_URL.length)
+  : installerAsset.browser_download_url;
+const downloadUrls = { gitea: giteaDownloadUrl, github: null, gitee: null };
 
 // 公网是可选增强：某个平台的扇出失败（限流/仓库未建/令牌失效/网络）只告警，把它从
 // 候选直链里剔除、继续走完后面的清单落位——否则内网 Gitea 的 release 建好了清单却不更新，
