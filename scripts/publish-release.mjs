@@ -149,10 +149,8 @@ const PUBLIC_REPOS = {
 const GITHUB_PUBLIC_TOKEN = (process.env.GITHUB_PUBLIC_TOKEN || "").trim();
 const GITEE_TOKEN = (process.env.GITEE_TOKEN || "").trim();
 // 内网 Gitea 的公网访问域名：清单里的安装包镜像直链要用它——内网 IP（http://192.168.3.66:3000）
-// 外网用户不可达，直接编进清单等于一条死镜像。域名反代当前未就绪（502），就绪后此镜像自动可用。
+// 外网用户不可达，直接编进清单等于一条死镜像。
 const GITEA_PUBLIC_BASE = (process.env.BLOCKNOTES_GITEA_PUBLIC_BASE || "https://git.kelvins.top").replace(/\/$/, "");
-// 端点可用 env 覆盖：本地验证容错路径时指到回环 mock，不碰真实平台
-const GITHUB_API = process.env.BLOCKNOTES_GITHUB_API || "https://api.github.com";
 const GITEE_API = process.env.BLOCKNOTES_GITEE_API || "https://gitee.com/api/v5";
 
 // 公网 API 的网络层重试：国内到 api.github.com 间歇性可达（v0.10.0 首跑 fetch failed、
@@ -170,32 +168,18 @@ async function withTransportRetry(fetchFn) {
   throw lastError;
 }
 
-async function githubApi(method, urlPath, init = {}) {
-  return withTransportRetry(() => fetch(`${GITHUB_API}${urlPath}`, {
-    method,
-    ...init,
-    headers: {
-      Authorization: `Bearer ${GITHUB_PUBLIC_TOKEN}`,
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-      ...(init.body instanceof FormData ? {} : init.headers || {}),
-    },
-  }));
-}
-
 async function giteeApi(method, urlPath, init = {}) {
   // Gitee v5：令牌走 access_token（query 或表单），不接受 Authorization 头
   const sep = urlPath.includes("?") ? "&" : "?";
   return withTransportRetry(() => fetch(`${GITEE_API}${urlPath}${sep}access_token=${encodeURIComponent(GITEE_TOKEN)}`, { method, ...init }));
 }
 
-// 各平台上传后的安装包直链；主直链（primary）优先 Gitee，其次 GitHub，最后内网 Gitea。
+// 各平台上传后的安装包直链；主直链（primary）优先 Gitee，其次 GitHub，最后自托管 Gitea。
 // Gitea 的直链改写成公网域名——API 返回的 browser_download_url 带 Gitea 自配的
 // ROOT_URL（内网 IP），编进清单外网用户下不了。
 const giteaDownloadUrl = installerAsset.browser_download_url.startsWith(GITEA_URL)
   ? GITEA_PUBLIC_BASE + installerAsset.browser_download_url.slice(GITEA_URL.length)
   : installerAsset.browser_download_url;
-const downloadUrls = { gitea: giteaDownloadUrl, github: null, gitee: null };
 
 // 公网是可选增强：某个平台的扇出失败（限流/仓库未建/令牌失效/网络）只告警，把它从
 // 候选直链里剔除、继续走完后面的清单落位——否则内网 Gitea 的 release 建好了清单却不更新，
@@ -210,49 +194,17 @@ async function optional(platform, label, run) {
 }
 
 // —— GitHub Releases ——
-if (!GITHUB_PUBLIC_TOKEN) {
-  log("GitHub：未配 GITHUB_PUBLIC_TOKEN，跳过");
-} else {
-  await optional("github", "GitHub", async () => {
-  const { owner, repo } = PUBLIC_REPOS.github;
-  const repoPath = `/repos/${owner}/${repo}`;
-    // release：已有则复用（重跑幂等）。GET 非 404 的失败（403 限流/5xx）不盲目去建
-    let ghRelease = null;
-    const found = await githubApi("GET", `${repoPath}/releases/tags/${encodeURIComponent(REF)}`);
-    if (found.ok) {
-      ghRelease = await found.json();
-      log(`GitHub：release 已存在（幂等复用）id=${ghRelease.id}`);
-    } else if (found.status !== 404) {
-      throw new Error(`GitHub 查 release 失败：HTTP ${found.status} ${await found.text()}`);
-    } else {
-    const createdGh = await githubApi("POST", `${repoPath}/releases`, {
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ tag_name: REF, name: REF, body: tagMessage, target_commitish: "master" }),
-    });
-    if (!createdGh.ok) { throw new Error(`GitHub 建 release 失败：HTTP ${createdGh.status} ${await createdGh.text()}`); }
-    ghRelease = await createdGh.json();
-    log(`GitHub：release 已创建 id=${ghRelease.id}`);
-  }
-  // GitHub upload_url 形如 https://uploads.github.com/repos/o/r/releases/123{?name,label}
-  const uploadBase = ghRelease.upload_url.split("{")[0];
-  async function githubUpload(filePath, name) {
-    // 同名资产先删（重跑幂等）
-    const assets = await (await githubApi("GET", `${repoPath}/releases/${ghRelease.id}/assets`)).json();
-    for (const asset of Array.isArray(assets) ? assets : []) {
-      if (asset.name === name) { await githubApi("DELETE", `${repoPath}/releases/assets/${asset.id}`); }
-    }
-    const uploaded = await githubApi("POST", `${uploadBase}?name=${encodeURIComponent(name)}`, {
-      headers: { "content-type": "application/octet-stream" },
-      body: fs.readFileSync(filePath),
-    });
-    if (!uploaded.ok) { throw new Error(`GitHub 传资产 ${name} 失败：HTTP ${uploaded.status} ${await uploaded.text()}`); }
-    return uploaded.json();
-  }
-  const ghInstaller = await githubUpload(installerPath, path.basename(installerPath));
-  downloadUrls.github = ghInstaller.browser_download_url;
-  log(`GitHub：安装包已上传 → ${downloadUrls.github}`);
-  });
-}
+// 不从本机调 api.github.com：本网络对其间歇性阻断（v0.10.0 两次实测 fetch failed、重试无效，
+// 而 git push 到 github.com 稳定通），release 的创建交给 GitHub 侧的
+// .github/workflows/github-release.yml（镜像送达 tag 自动触发，ubuntu runner 原生可达 API，
+// 下载清单→校验→gh release create/upload，幂等）。本脚本只写**确定性直链**——
+// GitHub 附件下载地址形如 releases/download/{tag}/{文件名}，不依赖 API 返回。
+const downloadUrls = {
+  gitea: giteaDownloadUrl,
+  github: `https://github.com/${PUBLIC_REPOS.github.owner}/${PUBLIC_REPOS.github.repo}/releases/download/${REF}/${path.basename(installerPath)}`,
+  gitee: null,
+};
+log(`GitHub：附件直链（确定性，release 由 GitHub 侧工作流创建）→ ${downloadUrls.github}`);
 
 // —— Gitee Releases ——
 // v5 与 Gitea 形近但有三处不同：建 release 走表单（非 JSON）；按 tag 取 release 有专用
@@ -338,7 +290,9 @@ const author = ["-c", "user.name=blocknotes-ci", "-c", "user.email=ci@blocknotes
 // —— 内网 Gitea：克隆 master、提交清单、推送 ——
 const cloneUrl = GITEA_URL.replace(/^(\w+:\/\/)/, `$1kelvins:${encodeURIComponent(TOKEN)}@`);
 const masterClone = path.join(tmp, "master");
-git(["clone", "--depth=1", "--branch", "master", `${cloneUrl}/${REPO}.git`, masterClone]);
+// 完整克隆（非浅）：Gitee 服务端拒收浅克隆推送（v0.10.0 首跑 [remote rejected] (shallow)），
+// GitHub 则收——LAN 内全量也就 31.9 MiB，几秒的事
+git(["clone", "--branch", "master", `${cloneUrl}/${REPO}.git`, masterClone]);
 fs.mkdirSync(path.join(masterClone, "desktop-release"), { recursive: true });
 fs.copyFileSync(manifestPath, path.join(masterClone, "desktop-release", "latest.json"));
 if (fs.existsSync(manifestSigPath)) { fs.copyFileSync(manifestSigPath, path.join(masterClone, "desktop-release", "latest.json.sig")); }
@@ -351,7 +305,7 @@ log("Gitea：清单已推送到 master（desktop-release/latest.json）");
 
 // —— 公网：把这个带清单的 master 提交推到 GitHub / Gitee ——
 // 复用镜像脚本（凭据走一次性 credential helper，不进 argv/配置/日志）。
-// 克隆是 --depth=1 的：只推 master（浅克隆推得出），tag 已在前置镜像步骤推过。
+// 克隆是全量的：把带清单的 master 提交原样推到公网，tag 已在前置镜像步骤推过。
 if (GITHUB_PUBLIC_TOKEN || GITEE_TOKEN) {
   // --lenient：公网推送失败只告警（公网是可选增强；内网清单此时已推送成功）
   const mirror = spawnSync("node", ["scripts/mirror-remotes.mjs", "--repo", masterClone, "--no-tag", "--lenient"], {

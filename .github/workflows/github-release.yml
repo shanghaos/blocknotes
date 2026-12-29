@@ -1,0 +1,58 @@
+# GitHub 侧发布工作流：镜像送达 tag 后自动触发（本仓库被内网 CI 镜像同步）。
+# 为什么在这边建 release：内网机器到 api.github.com 间歇性阻断（v0.10.0 实测两次
+# fetch failed，git push 却稳定通），LAN 侧只写确定性附件直链，release 实体由本
+# workflow 创建——ubuntu runner 原生可达 GitHub API，且无需任何 secret（github.token
+# 配 contents: write 足够）。
+# 流程：等 LAN 发布把含本 tag 版本的更新清单推上自托管 Gitea 的 master（清单是发布
+# 流程的最后一环，最长约 10 分钟）→ 下载安装包 → SHA-256 比对 → gh release 创建
+#（已存在则覆盖上传）。文件名固定为 BlockNotes_<版本>_x64-setup.exe，与清单/镜像口径一致。
+name: github-release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: github-release
+  cancel-in-progress: false
+
+jobs:
+  create-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for manifest, download installer, create release
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST_URL: https://git.kelvins.top/kelvins/blocknotes/raw/branch/master/desktop-release/latest.json
+        run: |
+          set -e
+          WANT="${TAG#v}"
+          echo "等待更新清单携带 version=$WANT（LAN 发布的最后一环，最长 20 分钟）…"
+          BODY=""
+          for i in $(seq 1 40); do
+            BODY=$(curl -sL --max-time 30 "$MANIFEST_URL" || true)
+            VER=$(printf '%s' "$BODY" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{console.log(JSON.parse(d).version||'')}catch{console.log('')}})" 2>/dev/null || echo "")
+            if [ "$VER" = "$WANT" ]; then echo "清单就绪 version=$VER"; break; fi
+            echo "第 $i 次：version=${VER:-<不可达>}，want=$WANT"; sleep 30
+            BODY=""
+          done
+          if [ -z "$BODY" ]; then echo "::error::清单 20 分钟内未就绪"; exit 1; fi
+          printf '%s' "$BODY" > /tmp/manifest.json
+          URL=$(node -e "console.log(JSON.parse(require('fs').readFileSync('/tmp/manifest.json','utf8')).url)")
+          SHA=$(node -e "console.log(JSON.parse(require('fs').readFileSync('/tmp/manifest.json','utf8')).sha256)")
+          NAME="BlockNotes_${WANT}_x64-setup.exe"
+          echo "下载 $URL → $NAME"
+          curl -sL --max-time 300 -o "$NAME" "$URL"
+          echo "$SHA  $NAME" | sha256sum -c -
+          NOTES=$(node -e "const m=JSON.parse(require('fs').readFileSync('/tmp/manifest.json','utf8'));const n=m.notes||{};console.log(n['zh-CN']||n.default||'BlockNotes '+m.version)")
+          printf '%s\n' "$NOTES" > /tmp/notes.txt
+          gh release create "$TAG" "$NAME" --title "$TAG" --notes-file /tmp/notes.txt \
+            || gh release upload "$TAG" "$NAME" --clobber
+          echo "GitHub release 就绪 ✓"
