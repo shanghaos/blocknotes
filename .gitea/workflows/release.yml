@@ -59,7 +59,8 @@ jobs:
       - name: Mirror code to GitHub / Gitee
         shell: powershell
         env:
-          GITHUB_PUBLIC_TOKEN: ${{ secrets.GITHUB_PUBLIC_TOKEN }}
+          # secret 名不能含 GITHUB_（Gitea 保留前缀），映射到脚本期待的 env 名
+          GITHUB_PUBLIC_TOKEN: ${{ secrets.GH_PUBLIC_TOKEN }}
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
         run: node scripts/mirror-remotes.mjs --lenient
 
@@ -68,6 +69,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BLOCKNOTES_UPDATE_SIGNING_KEY: ${{ secrets.BLOCKNOTES_UPDATE_SIGNING_KEY }}
-          GITHUB_PUBLIC_TOKEN: ${{ secrets.GITHUB_PUBLIC_TOKEN }}
+          GITHUB_PUBLIC_TOKEN: ${{ secrets.GH_PUBLIC_TOKEN }}
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
         run: node scripts/publish-release.mjs
