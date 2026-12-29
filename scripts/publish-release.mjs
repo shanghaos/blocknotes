@@ -155,8 +155,23 @@ const GITEA_PUBLIC_BASE = (process.env.BLOCKNOTES_GITEA_PUBLIC_BASE || "https://
 const GITHUB_API = process.env.BLOCKNOTES_GITHUB_API || "https://api.github.com";
 const GITEE_API = process.env.BLOCKNOTES_GITEE_API || "https://gitee.com/api/v5";
 
+// 公网 API 的网络层重试：国内到 api.github.com 间歇性可达（v0.10.0 首跑 fetch failed、
+// 同脚本稍后 git push 却成功），传输层失败退避重试；HTTP 状态错误不重试
+async function withTransportRetry(fetchFn) {
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await fetchFn();
+    } catch (error) {
+      lastError = error;
+      if (attempt < 2) { await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 2000 : 5000)); }
+    }
+  }
+  throw lastError;
+}
+
 async function githubApi(method, urlPath, init = {}) {
-  return fetch(`${GITHUB_API}${urlPath}`, {
+  return withTransportRetry(() => fetch(`${GITHUB_API}${urlPath}`, {
     method,
     ...init,
     headers: {
@@ -165,13 +180,13 @@ async function githubApi(method, urlPath, init = {}) {
       "X-GitHub-Api-Version": "2022-11-28",
       ...(init.body instanceof FormData ? {} : init.headers || {}),
     },
-  });
+  }));
 }
 
 async function giteeApi(method, urlPath, init = {}) {
   // Gitee v5：令牌走 access_token（query 或表单），不接受 Authorization 头
   const sep = urlPath.includes("?") ? "&" : "?";
-  return fetch(`${GITEE_API}${urlPath}${sep}access_token=${encodeURIComponent(GITEE_TOKEN)}`, { method, ...init });
+  return withTransportRetry(() => fetch(`${GITEE_API}${urlPath}${sep}access_token=${encodeURIComponent(GITEE_TOKEN)}`, { method, ...init }));
 }
 
 // 各平台上传后的安装包直链；主直链（primary）优先 Gitee，其次 GitHub，最后内网 Gitea。
@@ -249,22 +264,30 @@ if (!GITEE_TOKEN) {
   await optional("gitee", "Gitee", async () => {
   const { owner, repo } = PUBLIC_REPOS.gitee;
   const repoPath = `/repos/${owner}/${repo}`;
-    let geRelease = null;
-    const listed = await giteeApi("GET", `${repoPath}/releases/tags/${encodeURIComponent(REF)}`);
-    if (listed.ok) {
-      geRelease = await listed.json();
-      log(`Gitee：release 已存在（幂等复用）id=${geRelease.id}`);
-    } else if (listed.status !== 404) {
-      throw new Error(`Gitee 查 release 失败：HTTP ${listed.status} ${await listed.text()}`);
-    } else {
+  let geRelease = null;
+  const listed = await giteeApi("GET", `${repoPath}/releases/tags/${encodeURIComponent(REF)}`);
+  if (listed.ok) {
+    // v5 对「tag 无 release」的响应形态不一（404，或 200 + null 体）——null 一律当不存在
+    geRelease = await listed.json().catch(() => null);
+  }
+  if (!geRelease || !geRelease.id) {
     const form = new URLSearchParams({ tag_name: REF, name: REF, body: tagMessage, target_commitish: "master" });
     const createdGe = await giteeApi("POST", `${repoPath}/releases`, {
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: form.toString(),
     });
     if (!createdGe.ok) { throw new Error(`Gitee 建 release 失败：HTTP ${createdGe.status} ${await createdGe.text()}`); }
-    geRelease = await createdGe.json();
+    geRelease = await createdGe.json().catch(() => null);
+    if (!geRelease || !geRelease.id) {
+      // 建版响应体也可能不可用（实测 v0.10.0 首跑 null）——按 tag 回查拿 id
+      const again = await giteeApi("GET", `${repoPath}/releases/tags/${encodeURIComponent(REF)}`);
+      if (!again.ok) { throw new Error(`Gitee 建 release 后回查失败：HTTP ${again.status} ${await again.text()}`); }
+      geRelease = await again.json().catch(() => null);
+    }
+    if (!geRelease || !geRelease.id) { throw new Error("Gitee release 建立后仍取不到 id"); }
     log(`Gitee：release 已创建 id=${geRelease.id}`);
+  } else {
+    log(`Gitee：release 已存在（幂等复用）id=${geRelease.id}`);
   }
   async function giteeUpload(filePath, name) {
     // 同名附件先删（重跑幂等）。附件数组字段名 assets；逐个 GET 容错（文档未保证）

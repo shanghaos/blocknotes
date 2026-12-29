@@ -31,6 +31,9 @@ jobs:
         with:
           # 镜像要推 master 与本 tag：浅克隆缺对象，取全历史
           fetch-depth: 0
+          # 注解 tag 对象也要取到：publish 脚本读 %(contents) 当 release 正文与清单 notes，
+          # 缺 tag 对象时注解 tag 表现为轻量、contents 回落成提交信息（v0.10.0 首跑踩过）
+          fetch-tags: true
 
       - name: Build kernel
         shell: powershell
