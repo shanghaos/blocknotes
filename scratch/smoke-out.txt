@@ -1,0 +1,223 @@
+[0] core 单元
+  ok 块 ID 格式
+  ok 行内渲染 strong
+  ok 行内渲染 em/code/mark/s
+  ok 行内渲染链接安全 href
+  ok 行内渲染 tag
+  ok XSS 转义
+  ok MD 往返恒等
+  ok MD 导入块序
+  ok MD 导入嵌套列表
+  ok 导入 h1/列表/嵌套
+  ok 导入 callout
+  ok 导入 math/table
+  ok 相邻段落不粘连（空行分隔）
+  ok 相邻段落 kramdown 往返恒等
+  ok 引用提取（含无标签）
+  ok 欢迎库 ID 全合法
+  ok 欢迎库嵌入目标对齐
+  ok 欢迎库互引
+  ok 嵌入查询解析
+  ok sanitize 恶意类型降级
+  ok 白板默认模型（moki-native）
+  ok 旧版白板自动迁移为 moki-native
+  ok 白板文本提取
+  ok 批量添加元素（含思维导图根+2 分支+2 连线+圆柱+防火墙）
+  ok 元素对齐
+  ok 删除思维导图根节点连带分支与连线
+  ok 多页面元素归属与 inspect 汇总
+  ok 白板至少保留一个页面
+  ok 白板 sanitize 防护（原型链键/非法记录/越界）
+[1] REST（随机端口 + 临时数据目录）
+  ok health
+  ok bootstrap 播种欢迎库
+  ok 欢迎文档固定 id
+  ok 创建笔记本
+  ok 创建文档
+  ok 乐观锁 409
+  ok 插入块
+  ok 反链含新引用
+  ok 标签索引
+  ok blocks-peek 存在性与计数
+  ok 嵌入 block:
+  ok 嵌入 todo:open
+  ok 嵌入 type:callout
+  ok 勾选待办
+  ok todo:done 含新勾选
+  ok 搜索正文
+  ok 搜索标题
+  ok 移动块到 index=1
+  ok 设置块属性
+  ok 书签索引
+  ok 每日笔记创建/幂等
+  ok 创建快照
+  ok 追加块后块数+2
+  ok 回滚快照
+  ok 回滚后块数恢复
+  ok 回滚前备份存在
+  ok 资产上传
+  ok 资产去重
+  ok 资产伺服
+  ok MD 导入
+  ok MD 导出含引用
+  ok Kramdown 导出含 IAL
+  ok 写上下文
+  ok 读上下文
+  ok 创建文件夹（kind+空正文+默认图标）
+  ok 文件夹下挂笔记
+  ok docMeta 透出 kind
+  ok 文件夹转笔记
+  ok 笔记转回文件夹
+  ok 创建归档笔记本
+  ok 跨笔记本移动返回 movedCount=3
+  ok 子树整棵迁入目标笔记本
+  ok 目标笔记本树挂载移动的文档
+  ok 跨笔记本仍禁移入自己的后代
+  ok 目标笔记本不存在报 404
+  ok 不指定 notebookId 时父异本仍拒绝（旧契约）
+  ok 显式指定目标可移入他本文件夹并改挂子树
+  ok 孙文档 notebookId 一并改写
+  ok 创建白板笔记
+  ok 读取白板画布
+  ok 白板乐观锁 409
+  ok 保存白板画布（旧结构自动迁移）
+  ok 白板数据落盘
+  ok 白板元素参与全文检索
+  ok 白板复制保留元素与连线
+  ok 白板历史回滚
+  ok 白板可转为普通笔记
+  ok 普通笔记转回白板保留画布
+  ok 白板 inspect
+  ok REST 添加白板元素
+  ok REST 更新白板元素
+  ok REST 删除白板元素乐观锁 409
+  ok REST 删除白板元素
+  ok REST 新建白板页面
+  ok REST 删除白板页面
+  ok 白板资源上传
+  ok 白板资源可回读
+  ok 白板资源按内容去重
+  ok 图片元素带资产记录入快照
+  ok 远程图片代理拒绝内网地址
+  ok 链接标题拒绝非 http 地址
+  ok 置顶落库
+  ok docMeta 透出 pinned
+  ok 取消置顶
+  ok 设置文档图标
+  ok 图标落盘与列表透出
+  ok 清空文档图标
+  ok 移动文档到顶层
+  ok 复制文档
+  ok 删除文档
+  ok 静态越界拒绝
+  ok core.mjs 白名单放行
+  ok 静态首页
+  ok 前端产物资源可达
+  ok 图标包清单
+  ok 图标 SVG 伺服
+  ok 缺失图标 404
+  ok 图标路径越界拒绝
+  ok 文档 icon 图标包引用
+  ok 图标包引用持久化
+  ok Lucide symbol 图标包清单
+  ok Lucide symbol 转独立 SVG
+  ok 自动发现 Material 图标插件
+  ok 自动发现 Lucide 图标插件
+  ok 同名图标包保留手工版本
+  ok 自动发现 SVG 伺服
+  ok 自动发现 symbol 伺服
+  ok 恶意 symbol 拒绝伺服
+  ok 刷新发现新增图标插件
+  ok 刷新响应不泄漏本地路径
+  ok 切换到图标测试空间
+  ok 空间图标包自动发现
+  ok 手工图标目录跟随自定义空间
+  ok 切回默认空间
+  ok 默认空间图标包恢复
+  ok settings 默认
+  ok settings 写入去重
+  ok settings 非法 400
+  ok settings 未知键忽略
+  ok settings 读回
+  ok settings uiIconPack 写入
+  ok settings uiIconPack 非字符串 400
+  ok settings uiIconPack 清空
+[2] MCP stdio（独立进程，共享数据目录）
+  ok initialize
+  ok 通知后 stdio 流仍对齐（ping）
+  ok 未知方法返回 -32601
+  ok 内置工具清单 33 个
+  ok 读类 readOnlyHint
+  ok 删除 destructiveHint
+  ok notes_list_notebooks
+  ok notes_create_doc
+  ok notes_read_doc
+  ok notes_create_doc whiteboard
+  ok notes_update_whiteboard
+  ok notes_read_doc 返回白板画布与元素摘要
+  ok notes_whiteboard_inspect
+  ok notes_whiteboard_add_elements
+  ok notes_whiteboard_update_elements
+  ok notes_whiteboard_align_elements
+  ok notes_whiteboard_delete_elements（思维导图连带 5 个）
+  ok notes_whiteboard_manage_pages create
+  ok notes_whiteboard_manage_pages create_group
+  ok notes_whiteboard_manage_pages 页面不存在报错
+  ok notes_whiteboard_manage_pages list
+  ok 白板工具乐观锁 VERSION_CONFLICT
+  ok 白板工具改写后复核
+  ok notes_insert_blocks
+  ok VERSION_CONFLICT 带当前版本
+  ok notes_update_block
+  ok notes_get_block 面包屑
+  ok notes_search
+  ok notes_backlinks 跨进程可见 MCP 引用
+  ok notes_read_doc markdown
+  ok notes_set_block_attrs
+  ok notes_export_markdown kramdown
+  ok 导出与读一致
+  ok notes_agent_context
+  ok notes_move_block
+  ok notes_move_doc 前置子文档
+  ok notes_move_doc 跨笔记本
+  ok notes_move_doc 子树在目标笔记本
+  ok notes_delete_blocks
+  ok 删除后取块报 NOT_FOUND
+  ok notes_list_docs tree
+[3] 旧 JSON 自动迁移
+  ok 迁移实例就绪
+  ok 旧 JSON 自动迁移为 .md（原件备份）
+  ok 迁移后字段保真（pinned/version/blocks）
+[4] S3 同步（mock S3 + 双设备全链路）
+  ok mock 拒绝无签名请求
+  ok A 偏好写入
+  ok sync settings 写入并掩码 secretKey
+  ok settings.json 落盘含密钥（本机文件）
+  ok sync test 连通
+  ok A 首同步上传
+  ok 远端收到 manifest/docs/资产
+  ok settings.json 入桶且已剥离 sync 配置
+  ok B 配置写入
+  ok B 首同步下载
+  ok B 拉齐 A 的文档
+  ok B 文档内容与 A 一致
+  ok B 拉齐资产文件
+  ok B 拉到 A 的偏好且保留本机同步配置
+  ok B settings.json 落盘含 A 偏好并回本机同步配置
+  ok B 二次同步上传
+  ok A 拉到 B 的修改
+  ok A 内容含 B 的补充
+  ok E 已传阅到 B
+  ok 偏好双向同步到 A
+  ok 设置同步收敛（零变更）
+  ok 冲突检出并计数
+  ok 冲突副本保留远端版本
+  ok 本地保留本地版本
+  ok 冲突解决后同步收敛（零变更）
+  ok B 删除传播到远端
+  ok 删除传播到 A
+  ok A 上 E 已消失
+  ok 新鲜锁拒同步 409
+  ok 陈锁接管后同步成功
+
+通过 216 项，全绿 ✓

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- 方案 A · 32px 优化版：去细内框、加粗笔画，保住「印」字辨识 -->
+  <path d="M64 18H144L192 66V212a26 26 0 0 1-26 26H64a26 26 0 0 1-26-26V44a26 26 0 0 1 26-26Z"
+        fill="#FFFDFB" stroke="#B7442E" stroke-width="12" stroke-linejoin="round"/>
+  <path d="M144 18V46a20 20 0 0 0 20 20h28"
+        fill="none" stroke="#B7442E" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <g stroke="#B7442E" stroke-width="12" stroke-linecap="round">
+    <path d="M84 82 74 138"/>
+    <path d="M114 82 104 138"/>
+    <path d="M64 102h60"/>
+    <path d="M60 124h60"/>
+  </g>
+  <path d="M66 158h52" stroke="#D8C3BC" stroke-width="12" stroke-linecap="round"/>
+  <rect x="132" y="138" width="100" height="100" rx="26" fill="#B7442E" stroke="#FFFFFF" stroke-width="10"/>
+  <text x="182" y="191" text-anchor="middle" dominant-baseline="central"
+        font-family="Microsoft YaHei UI, Microsoft YaHei, PingFang SC, sans-serif"
+        font-size="66" font-weight="800" fill="#FFFFFF">印</text>
+</svg>

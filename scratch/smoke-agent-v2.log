@@ -1,0 +1,118 @@
+  ok 内核启动
+[A] 协议（脚本化夹具 Agent）
+  ok 夹具 agent 冻结在 awaiting_trust
+  ok trust_info 带 agent 声明
+  ok 夹具 agent 服务拉起
+  ok seams.agent 解析到夹具（优先级 10 压过内置 100）
+  ok GET /agent/info（经内核反代）
+  ok GET /agent/sessions 空列表
+  ok POST 新建会话
+  ok SSE 先推 snapshot
+  ok POST turns 受理（202 + turnId）
+  ok 事件序列（started→delta→completed→tool→ui.open→docs.changed→completed）
+  ok message.completed 带回声文本
+  ok turn.completed finishReason=stop
+  ok tool.started 与工具消息的 callId 一致
+  ok 工具消息带展示字段（summary/decidedBy/docs/blockIds）
+  ok tool.finished 带 blockIds
+  ok turns 带 unattended 回 400
+  ok POST 写回受理
+  ok approval.required 带 preview.changes
+  ok 待决审批随会话快照带回（重连后卡还在）
+  ok 审批放行后回合收尾
+  ok approval.resolved 事件回放
+  ok 取消幂等（已结束也 ok）
+  ok 重连先推 snapshot（消息全量带回，工具消息带展示字段）
+  ok 未知审批 404
+  ok 非法 decision 400
+  ok POST /agent/requests/:id 回答界面请求
+  ok PATCH 会话改名
+  ok DELETE 会话
+[A2] json-render 规格层（拆段与校验）
+  ok 闭合围栏拆成 文本/图表/文本 三段
+  ok 坏 JSON → invalid 段（不抛错）
+  ok 未闭合围栏整段留在文本里（流式半截安全）
+  ok 其他语言围栏内嵌的 json-render 示例不拆卡
+  ok 数据点超上限（201 > 200）判非法
+  ok 合法规格解析出规范化 props（tone 缺省 default）
+  ok 目录外组件类型判非法（buddy 待办指标组件不带）
+  ok value 非数字判非法
+  ok root 不在 elements 里判非法
+  ok 系统提示词的 few-shot 示例能过前端校验
+[A3] M7 规格层（diff.js / toolEvents.js / commands.js）
+  ok diffLines 纯改：不变行 + 一删一增
+  ok diffLines 纯增
+  ok diffLines 纯删
+  ok diffInline 中段改动（共有的「词」保持不变）
+  ok diffInline CJK 按字、拉丁按词
+  ok 超长退回整段删+整段增
+  ok reduce：tool.started 进表转圈
+  ok reduce：tool.finished 更新行
+  ok reduce：定稿消息到即移除
+  ok reduce：snapshot 清空进行中表
+  ok reduce：非工具消息不动表
+  ok commands：入队触发订阅
+  ok commands：按序取出
+  ok commands：退订后不再通知
+[B] 聊天面板（无头 Edge）
+  ok 顶栏「助手」按钮出现（面板槽位不再有）
+  ok 面板打开并渲染
+  ok 输入区可用（发现夹具 agent）
+  ok 输入框高度可调（方向键按行增减并记忆）
+  ok 「打开模型中心」定位到模型中心页签并渲染
+  ok 会话浮层可展开
+  ok 选中目标会话且浮层收起
+  ok 发送一轮
+  ok 面板收到回声消息（事件驱动）
+  ok 发送出图请求
+  ok 流式期间未闭合围栏是代码块、不出卡
+  ok 围栏闭合后出三张图表卡（折线图七个数据点），围栏前后的正文照旧走 markdown
+  ok 柱图：柱身没被挤没，数值与横轴标签不重叠、不出卡片
+  ok 折线图：文字按 1:1 画，不随栏宽缩放
+  ok 饼图：五扇区，图例名称没被挤没
+  ok 落库原文保留围栏（历史回放据此出卡）
+  ok 发送坏图请求
+  ok 非法载荷降级红条、不出卡
+  ok 发送带围栏的消息
+  ok 用户消息里的围栏原样是代码块（不拆段）
+  ok 工具行（定稿消息）出现
+  ok 工具行按定稿消息渲染（摘要 + 打开 + 定位到块）
+  ok 发送慢工具回合
+  ok 进行中的工具行转圈
+  ok 定稿后转圈行变摘要行（进行中表清空）
+  ok 发送写回回合
+  ok 审批卡出现
+  ok 未声明 changePreview 时审批卡退回参数视图
+  ok 点允许后卡片收起
+  ok 目标文档已建
+  ok 目标文档已打开
+  ok 块菜单点改写此块
+  ok 面板直接发出定向轮次（请求带 context.target，输入框无块文本）
+  ok 发起占轮回合
+  ok 作答中再点不发第二轮（预填 + 目标块标记）
+  ok 占轮回合收尾
+  ok 解释此块仍是预填（不发轮次）
+  ok 面板重开并重新发现 features
+  ok 发送带预览的写回回合
+  ok 带预览的审批卡出现
+  ok 声明 changePreview 后审批卡出前后对比
+  ok 带预览的卡片点允许收起
+  ok 预览夹具草稿已落盘（好/坏都可预览）
+  ok 发送预览回合
+  ok 预览审批卡出现（文本预览带草稿名）
+  ok 批准后草稿挂进页面（pluginHost.draftNames）
+  ok 面板把挂载结果回传 /agent/requests
+  ok 预览回合收尾（助手话术确认已加载）
+  ok 发送坏草稿预览回合
+  ok 坏草稿预览审批卡出现
+  ok 坏草稿挂载失败回传 ok:false（错误原样）
+  ok 坏草稿不进页面预览
+  ok 坏草稿回合收尾（失败话术给到用户）
+  ok 命令「打开助手」已注册
+  ok 停用夹具后 agent 缝回落内置
+  ok 面板随缝切换到内置 agent（仍可用）
+  ok 助手面板头部有关闭键，点击收起
+  ok 固定态关闭键收起面板并让出宽度，保留固定偏好
+  ok UI 全程零页面异常
+
+通过 112 项，全绿 ✓

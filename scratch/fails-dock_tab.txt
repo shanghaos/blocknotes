@@ -1,0 +1,3 @@
+34:  FAIL S7.6 停在设置页签时刷新：页签还在、仍停在设置视图 {"tabs":["siyuan-notehelpernotehelper_sync_dock","siyuan-dock-fixturecfg"]}
+36:        msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
+39:Error: Object reference chain is too long

@@ -1,0 +1,1 @@
+8:  FAIL 厂商行首都有 logo 且图片加载成功 Google Gemini、优云智算(V4-Flash)、BytePlus、ERNIE 百度千帆、OpenCode Zen、OpenCode Go、千问AI平台、阿里云百炼、百炼 决策模型、Anthropic、xAI Grok、Hunyuan 腾讯混元、Meta AI、Perplexity、Stepfun 阶跃星辰、Mistral AI、Cohere、Groq、Together AI、NVIDIA、Agnes AI、火山引擎、火山方舟

@@ -1,0 +1,58 @@
+[server] [blocknotes][bazaar] 默认安装插件 "homepage"@"0.3.0"
+[blocknotes][bazaar] 默认安装插件 "Lucide-icon"@"2.1"
+[blocknotes][bazaar] 默认安装插件 "material-file-icons"@"1.0.0"
+[blocknotes][bazaar] 默认安装插件 "siyuan-notehelper"@"1.8.59"
+[blocknotes][bazaar] 默认安装插件 "feishu-collector"@"0.3.0"
+[blocknotes][bazaar] 默认安装插件 "model-center"@"0.5.0"
+[blocknotes][bazaar] 默认安装插件 "agent"@"0.1.0"
+[blocknotes][bazaar] 默认安装插件 "knowledge-graph"@"1.1.0"
+[blocknotes][bazaar] 默认安装插件 "theme-sepia"@"0.1.0"
+[blocknotes][bazaar] 默认安装插件 "xhs-favorites"@"0.3.0"
+[blocknotes][bazaar] 默认安装插件 "rss-reader"@"0.3.0"
+[blocknotes][bazaar] 默认安装插件 "todo"@"1.10.0"
+[blocknotes][bazaar] 默认安装插件 "source-dir"@"0.1.0"
+[server] [blocknotes] http://127.0.0.1:2503 data=C:\Users\shang\AppData\Local\Temp\bn-bazaar-smoke-tWQuZn
+[server] [2m2026-12-27T05:28:52.415033Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] agent 已拉起 port=2507 pid=35344: E:\workspace\Project\blocknotes\rust\target\release\blocknotes.exe agent-serve --port 2507 --kernel-port 2503 --kernel-pid 23884 --data C:\Users\shang\AppData\Local\Temp\bn-bazaar-smoke-tWQuZn --plugin-dir C:\Users\shang\AppData\Local\Temp\bn-bazaar-smoke-tWQuZn\siyuan-plugins\agent
+[server] [agent] agent-serve 已启动 port=2507 kernel=2503
+[server] [2m2026-12-27T05:28:52.603518Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] feishu-collector 已拉起 port=2509 pid=67124: node C:\Users\shang\AppData\Local\Temp\bn-bazaar-smoke-tWQuZn\siyuan-plugins\feishu-collector\service\index.mjs
+[server] [2m2026-12-27T05:28:52.660425Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] rss-reader 已拉起 port=2512 pid=91404: node C:\Users\shang\AppData\Local\Temp\bn-bazaar-smoke-tWQuZn\siyuan-plugins\rss-reader\service\index.mjs
+  ok 服务就绪
+[server] [2m2026-12-27T05:28:52.787836Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] xhs-favorites 已拉起 port=2518 pid=75136: node C:\Users\shang\AppData\Local\Temp\bn-bazaar-smoke-tWQuZn\siyuan-plugins\xhs-favorites\service\index.mjs --root-dir C:\Users\shang\AppData\Local\Temp\bn-bazaar-smoke-tWQuZn
+  ok 首次启动默认安装八个内置插件（知识图谱插件 §3.11）
+  ok 默认安装幂等标记已写入
+  ok 可卸载默认插件 homepage
+  ok 可卸载默认插件 Lucide-icon
+  ok 可卸载默认插件 material-file-icons
+  ok 可卸载默认插件 siyuan-notehelper
+[1] 目录：内置条目 + 远程目录合并
+  ok 目录可读
+  FAIL 内置条目 homepage 随插件自带 
+  ok 四个指定插件均为内置本地条目
+  ok 图标包条目使用 icons 类型
+  ok 远程条目进入目录
+  FAIL 与内置撞名且版本更低的远程条目被压掉 
+  ok 缺哈希的条目被丢弃并计数
+  ok 远程目录状态 ok
+  ok 未安装条目 state=none
+[2] 安装内置条目（免下载）
+  ok 登记任务回 202 与任务号
+  FAIL 内置条目安装成功 "目录登记的版本「0.2.0」与包内清单「0.3.0」不一致，已拒绝安装"
+  FAIL 结果带名称与版本 
+  FAIL 插件文件到位 
+node:fs:441
+    return binding.readFileUtf8(path, stringToFlags(options.flag));
+                   ^
+
+Error: ENOENT: no such file or directory, open 'C:\Users\shang\AppData\Local\Temp\bn-bazaar-smoke-tWQuZn\siyuan-plugins\homepage\blocknotes-market.json'
+    at Object.readFileSync (node:fs:441:20)
+    at bazaarSmoke (file:///E:/workspace/Project/blocknotes/smoke/smoke_bazaar.mjs:144:40)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async file:///E:/workspace/Project/blocknotes/smoke/smoke_bazaar.mjs:523:3 {
+  errno: -4058,
+  code: 'ENOENT',
+  syscall: 'open',
+  path: 'C:\\Users\\shang\\AppData\\Local\\Temp\\bn-bazaar-smoke-tWQuZn\\siyuan-plugins\\homepage\\blocknotes-market.json'
+}
+
+Node.js v24.16.0
+smoke_bazaar-EXIT=1

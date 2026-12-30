@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- 方案 A（主推）· 印章文档：白纸 + Markdown 井号 + 压角「印」字陶土红印章 -->
+  <path d="M64 18H144L192 66V212a26 26 0 0 1-26 26H64a26 26 0 0 1-26-26V44a26 26 0 0 1 26-26Z"
+        fill="#FFFDFB" stroke="#B7442E" stroke-width="10" stroke-linejoin="round"/>
+  <path d="M144 18V46a20 20 0 0 0 20 20h28"
+        fill="none" stroke="#B7442E" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <g stroke="#B7442E" stroke-width="9" stroke-linecap="round">
+    <path d="M84 84 76 136"/>
+    <path d="M112 84 104 136"/>
+    <path d="M66 102h56"/>
+    <path d="M62 124h56"/>
+  </g>
+  <g stroke="#D8C3BC" stroke-width="9" stroke-linecap="round">
+    <path d="M66 154h58"/>
+    <path d="M66 178h46"/>
+  </g>
+  <rect x="136" y="142" width="96" height="96" rx="26" fill="#B7442E" stroke="#FFFFFF" stroke-width="9"/>
+  <rect x="148" y="154" width="72" height="72" rx="17" fill="none" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="3.5"/>
+  <text x="184" y="194" text-anchor="middle" dominant-baseline="central"
+        font-family="Microsoft YaHei UI, Microsoft YaHei, PingFang SC, sans-serif"
+        font-size="58" font-weight="800" fill="#FFFFFF">印</text>
+</svg>

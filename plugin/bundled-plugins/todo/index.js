@@ -10,7 +10,7 @@ import {
   STORE_KEY, COLORS, COLOR_LABELS, TAG_PRESETS,
   dateKey, todayKey, addDays, weekdayOf, monthDayOf, monthTitle, calendarGrid,
   dayBadge, lunarCaption, parseDateKey, compareKeys,
-  normalizeStore, emptyStore, seedStore, isOverdue, sortTasks, groupTasks, overdueTasks, searchTasks,
+  normalizeStore, emptyStore, isOverdue, sortTasks, groupTasks, overdueTasks, searchTasks,
   addTask, updateTask, removeTask, toggleTask, postponeTask, postponeAll, clearDone, countsOf, quickCounts,
   taskItemsOf, addTaskItem, toggleTaskItem, removeTaskItem,
   normalizeNoteRef, normalizeNoteRefs, noteRefsOf, linkNote, unlinkNote, MAX_NOTE_REFS,
@@ -510,7 +510,7 @@ function TodoApp({ ctx, t, toast, hostEl, focusRef, dataCache }) {
   const [, setLangTick] = useState(0);
   useEffect(() => ctx.i18n.onChange(() => setLangTick((n) => n + 1)), []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 载入：私有存储为空则播种；保存走防抖全量 PUT。挂载即回填搜索贡献用的读缓存
+  // 载入：私有存储为空则从空白清单开始（不造演示数据）；保存走防抖全量 PUT。挂载即回填搜索贡献用的读缓存
   useEffect(() => {
     let alive = true;
     const primeCache = (next) => {
@@ -520,14 +520,13 @@ function TodoApp({ ctx, t, toast, hostEl, focusRef, dataCache }) {
       if (!alive) return;
       const next = raw && typeof raw === 'object' && Array.isArray(raw.tasks)
         ? normalizeStore(raw)
-        : seedStore();
+        : emptyStore();
       setStore(next);
       primeCache(next);
       loadedRef.current = true;
-      if (!raw) ctx.storage.set(STORE_KEY, next).catch(() => {});
     }).catch(() => {
       if (!alive) return;
-      const next = seedStore();
+      const next = emptyStore();
       setStore(next);
       primeCache(next);
       loadedRef.current = true;

@@ -1,0 +1,32 @@
+feat: 批量落库 12-26~28 累积批次——大纲默认展示与图标槽位扩展、所在目录栏、右栏渲染门槛、壁纸、表面令牌、设置导航重设计
+
+按用户确认整体批量提交（提交前 smoke_ui 187 / smoke_tab_menu 26 / smoke_native_plugin 63 /
+smoke_agent 112 / smoke_extension_catalog 29 / smoke_source_dir 58 全绿，本树验证）：
+
+- 大纲默认展示：普通笔记标题 >1 打开即自动展开右栏大纲；用户手动收起右栏（含插件
+  ctx.ui.closePane）后会话内不再自动顶开，手动展开大纲即恢复；换文档的自动收起不算；
+  手机壳不做。smoke_ui S7 默认态断言随行为更新
+- 界面图标槽位：新增 sourceDir/width 槽位与内核字形（folder-open / arrow-left-right），
+  registerPane / registerLeftPane 条目支持 slot 字段（paneIconSlot 按默认 Emoji 借槽兼容
+  旧副本）——修复所在目录切换键 🗂 与限宽 ↔ 落回彩色 Emoji 的风格不一致；
+  extcatalog panes/leftPanes 契约补 slot，CATALOG_VERSION 10→11
+- 所在目录左栏面板：leftPanes 第十三张注册表（ctx.ui.registerLeftPane）+ 内核 source
+  三端点（source.rs，encoding_rs 编码探测）+ 文档 attrs 记 sourcePath、按路径幂等 +
+  桌面壳文件关联导入带 sourcePath（main.rs）+ source-dir 插件 0.1.1
+- 右面板渲染门槛：大纲/反链/历史与 docScoped 插件面板只在文档视图渲染（固定态也不例外），
+  状态保留回文档自动恢复；未固定大纲点外部不自动隐藏；大纲活动行改左缘直竖条；
+  迷你大纲悬浮即时显示标题
+- 顶栏窄窗修复：右侧组塞不下时「已保存/已同步」状态文字省略号让位，窄窗大纲按钮可点
+- HTML 动态背景：AppWallpaper 壁纸层、内核 settings.backgrounds 已存背景清单、
+  设置页签跟随壁纸（浮层保持实色）
+- 插件复用宿主主题与背景：theme.css 六个表面令牌 + §0 别名桥 + SDK useTheme/themeVar/
+  theme:changed + 九个内置插件改造 + 目录 studio.uiStyles（CATALOG_VERSION 10 部分）
+- 设置页左导航重设计：三组分区（应用/数据/插件）+ 底部朱砂印章落款 + 方向键漫游 +
+  插件更新角标；.bn-btn 带图标 with-icon 修饰类
+- 冒烟/工具：smoke_source_dir、smoke_wallpaper_ui 新套件，既有断言随行为更新；
+  scratch 入库被工作记忆引用的复用探针/校验工具（精选，其余一次性脚本留本地）
+- 产物：web/ 桌面前端随源码重建；.gitignore 补 .vite/
+
+排除未入库：desktop-release/latest.json(+.sig) 暂存区里的 0.9.0→0.8.0 本地回退残留
+（验收期测试所写，提交会回退公开更新通道，已 unstage 待定）、bin/blocknotes-m8.exe
+（来历不明侧二进制）、参考图片实现待办插件.miora、scratch 一次性日志与实验目录。

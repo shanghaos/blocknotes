@@ -1,5 +1,5 @@
 // todo —— 待办清单插件的纯域逻辑（零依赖、无 DOM、无 ctx）。
-// 前端 React 岛与 node --test 共用同一份实现：日期分组、过期顺延、农历节气、种子数据。
+// 前端 React 岛与 node --test 共用同一份实现：日期分组、过期顺延、农历节气。
 // 数据存插件私有存储 ctx.storage（随空间同步/快照/迁移走），不进笔记正文、不写后端。
 
 export const STORE_KEY = 'data';
@@ -518,44 +518,4 @@ export function quickCounts(tasks, today = todayKey()) {
     if (compareKeys(task.date, weekEnd) <= 0) weekN += 1;
   }
   return { overdue: overdueN, today: todayN, tomorrow: tomorrowN, week: weekN };
-}
-
-/* ---------------- 种子数据（相对今天分布，首次打开即贴近参考图） ---------------- */
-
-export function seedStore(now = new Date()) {
-  const today = dateKey(now);
-  const d = (delta) => addDays(today, delta);
-  const t = (id, title, delta, time, color, tags, extra = {}) => ({
-    id: `seed-${id}`, title, date: delta === null ? '' : d(delta), time,
-    done: false, tags, color, order: 1000 + Number(id) || 0, ...extra,
-  });
-  const tasks = [
-    // 今天
-    t('001', '修剪阳台花草', 0, '全天', 'peach', ['生活']),
-    t('002', '给父母打电话', 0, '11:00~11:30', 'blue', ['家庭']),
-    // 两天后（参考图 12/11 那组）
-    t('003', '梳理 OKR 进度', 2, '全天', 'blue', ['工作']),
-    t('004', '整理书房', 2, '全天', 'peach', ['生活']),
-    t('005', '编写季度汇报材料', 2, '全天', 'gray', ['工作']),
-    t('006', '更新 API 文档', 2, '全天', 'peach', ['工作']),
-    t('007', '整理需求池', 2, '全天', 'gray', ['工作']),
-    t('008', '修复登录页缺陷', 2, '11:00', 'blue', ['工作']),
-    t('009', '撰写设计文档', 2, '13:30', 'blue', ['工作']),
-    // 三天后
-    t('010', '团队周会', 3, '10:00', 'mint', ['工作', '本周']),
-    t('011', '取快递', 3, '全天', 'gray', ['生活']),
-    // 已过期（右侧面板）
-    t('012', '给父母打电话', -27, '全天', 'peach', ['家庭', '今日']),
-    t('013', '输出周报', -20, '全天', 'blue', ['工作', '重要']),
-    t('014', '整理书房', -15, '全天', 'gray', ['生活']),
-    t('015', '整理需求文档', -10, '全天', 'peach', ['工作', '本周']),
-    t('016', '输出周报', -9, '全天', 'blue', ['工作', '重要']),
-    t('017', '梳理 OKR 进度', -8, '全天', 'peach', ['工作', '重要']),
-    t('018', '更新 API 文档', -8, '全天', 'gray', ['工作', '重要']),
-    t('019', '预约体检', -7, '全天', 'mint', ['健康']),
-    t('020', '整理需求文档', -7, '全天', 'blue', ['工作', '重要']),
-    t('021', '技术分享准备', -7, '全天', 'peach', ['工作']),
-    t('022', '任务 A', -6, '全天', 'gray', ['工作']),
-  ];
-  return normalizeStore({ version: STORE_VERSION, listName: '达成清单', tasks });
 }

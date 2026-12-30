@@ -1,4 +1,4 @@
-// todo 域逻辑单测（node --test）：日期分组、过期顺延、增删改勾选、农历节气、种子数据。
+// todo 域逻辑单测（node --test）：日期分组、过期顺延、增删改勾选、农历节气。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -9,7 +9,7 @@ import {
   normalizeTaskItems, taskItemsOf, addTaskItem, toggleTaskItem, removeTaskItem, MAX_TASK_ITEMS, TASK_ITEM_KINDS,
   normalizeNoteRef, normalizeNoteRefs, noteRefsOf, linkNote, unlinkNote, MAX_NOTE_REFS,
   normalizeReminder, reminderDateOf, reminderTimeOf, formatReminder, reminderPresets,
-  seedStore, COLORS, STORE_VERSION,
+  COLORS, STORE_VERSION,
 } from './data.js';
 
 const NOW = new Date(2026, 11, 17, 10, 0, 0); // 2026-12-17 本地时间
@@ -103,20 +103,29 @@ test('addTask / updateTask / removeTask / toggleTask 返回新 store', () => {
 });
 
 test('isOverdue / overdueTasks 只含过期未完成', () => {
-  const s = seedStore(NOW);
+  let s = emptyStore();
+  s = addTask(s, { title: '过期未完成', date: addDays(TODAY, -1) });
+  s = addTask(s, { title: '过期已完成', date: addDays(TODAY, -2), done: true });
+  s = addTask(s, { title: '今天', date: TODAY });
   const overdue = overdueTasks(s.tasks, TODAY);
-  assert.ok(overdue.length > 0);
+  assert.equal(overdue.length, 1);
+  assert.equal(overdue[0].title, '过期未完成');
   assert.ok(overdue.every((t) => isOverdue(t, TODAY)));
   assert.ok(overdue.every((t) => !t.done && t.date < TODAY));
 });
 
 test('groupTasks 按日期升序分组，跳过过期与已完成，单列无日期', () => {
-  const s = seedStore(NOW);
+  let s = emptyStore();
+  s = addTask(s, { title: '今天一', date: TODAY });
+  s = addTask(s, { title: '今天二', date: TODAY });
+  s = addTask(s, { title: '后天', date: addDays(TODAY, 2) });
+  s = addTask(s, { title: '过期', date: addDays(TODAY, -1) });
+  s = addTask(s, { title: '完成', date: TODAY, done: true });
   const groups = groupTasks(s.tasks, { fromKey: TODAY, includeUndated: true });
   assert.equal(groups[0].key, TODAY);
   assert.ok(groups[0].tasks.every((t) => t.date === TODAY));
   assert.ok(groups.every((g) => g.tasks.every((t) => !t.done)));
-  assert.ok(groups.some((g) => g.key === 'undated') === false); // 种子里无无日期任务
+  assert.ok(groups.every((g) => g.key !== addDays(TODAY, -1))); // 过期任务不进从今天起的视图
   const keys = groups.filter((g) => g.key !== 'undated').map((g) => g.key);
   assert.deepEqual(keys, [...keys].sort());
 });
@@ -131,7 +140,10 @@ test('groupTasks 含无日期任务时列到末组', () => {
 });
 
 test('postponeTask / postponeAll 改期到今天', () => {
-  const s = seedStore(NOW);
+  let s = emptyStore();
+  s = addTask(s, { title: '过期一', date: addDays(TODAY, -3) });
+  s = addTask(s, { title: '过期二', date: addDays(TODAY, -1) });
+  s = addTask(s, { title: '今天', date: TODAY });
   const overdue = overdueTasks(s.tasks, TODAY);
   const one = postponeTask(s, overdue[0].id, TODAY);
   assert.equal(one.tasks.find((t) => t.id === overdue[0].id).date, TODAY);
@@ -281,15 +293,6 @@ test('sortTasks 全天在前、按时间排序', () => {
     { title: '上午', time: '09:00', order: 3 },
   ];
   assert.deepEqual(sortTasks(tasks).map((t) => t.title), ['全天', '上午', '下午']);
-});
-
-test('seedStore 首次数据贴近参考图：今天/两天后/过期三组', () => {
-  const s = seedStore(NOW);
-  assert.ok(s.tasks.some((t) => t.date === TODAY && t.title === '修剪阳台花草'));
-  assert.ok(s.tasks.filter((t) => t.date === addDays(TODAY, 2)).length >= 7);
-  assert.ok(overdueTasks(s.tasks, TODAY).length >= 10);
-  assert.ok(s.tasks.some((t) => t.tags.includes('重要')));
-  assert.ok(s.tasks.every((t) => t.color && COLORS.includes(t.color)));
 });
 
 /* ---------------- 关联笔记 ---------------- */

@@ -1,0 +1,228 @@
+   Compiling rustversion v1.0.23
+   Compiling multiversion_no_op v1.0.0
+   Compiling simdutf8 v0.1.5
+   Compiling core_detect v1.0.0
+   Compiling encoding_rs v0.8.44
+   Compiling blocknotes-rust v0.9.0 (E:\workspace\Project\blocknotes\rust)
+warning: unused import: `Map`
+ --> src\llm\wire.rs:9:24
+  |
+9 | use serde_json::{json, Map, Value};
+  |                        ^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `wire::ChatParams`
+   --> src\llm.rs:690:9
+    |
+690 | pub use wire::ChatParams;
+    |         ^^^^^^^^^^^^^^^^
+
+warning: variable does not need to be mutable
+   --> src\agent\turn.rs:266:13
+    |
+266 |         let mut spaces = ctx.spaces.lock().await;
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> src\api.rs:159:9
+    |
+159 |     let mut spaces = SpaceManager::new(&data_dir)?;
+    |         ----^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> src\services.rs:489:17
+    |
+489 |             let mut child = match command.spawn() {
+    |                 ----^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> src\services.rs:507:17
+    |
+507 |             let mut job = process_job::ProcessJob::create();
+    |                 ----^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: unused variable: `messages`
+   --> src\agent\turn.rs:339:13
+    |
+339 |         let messages = {
+    |             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_messages`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+  --> src\agent\memory.rs:48:9
+   |
+48 |     let mut visit = |block: &Value, entries: &mut Vec<MemoryEntry>, chars: &mut usize, truncated: &mut bool, skipped: &mut usize| {
+   |         ----^^^^^
+   |         |
+   |         help: remove this `mut`
+
+warning: variable `locked_count` is assigned to, but never used
+  --> src\graph.rs:83:9
+   |
+83 |     let mut locked_count = 0usize;
+   |         ^^^^^^^^^^^^^^^^
+   |
+   = note: consider using `_locked_count` instead
+
+warning: value assigned to `locked_count` is never read
+  --> src\graph.rs:91:21
+   |
+91 |         if locked { locked_count += 1; }
+   |                     ^^^^^^^^^^^^^^^^^
+   |
+   = help: maybe it is overwritten before being read?
+   = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `n`
+   --> src\studio.rs:172:47
+    |
+172 |         .map(|parent| parent.file_name().map(|n| parent.to_path_buf()))
+    |                                               ^ help: if this is intentional, prefix it with an underscore: `_n`
+
+warning: variable does not need to be mutable
+   --> src\spaces.rs:162:13
+    |
+162 |         let mut manager = Self { root_dir, spaces_dir, backups_dir, registry_path, created_registry, registry };
+    |             ----^^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: field `plugin_dir` is never read
+  --> src\agent\mod.rs:33:9
+   |
+28 | pub struct AgentConfig {
+   |            ----------- field in this struct
+...
+33 |     pub plugin_dir: PathBuf,
+   |         ^^^^^^^^^^
+   |
+   = note: `AgentConfig` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `CONTEXT_BUDGET_CHARS` is never used
+  --> src\agent\mod.rs:68:11
+   |
+68 | pub const CONTEXT_BUDGET_CHARS: usize = 24 * 1024;
+   |           ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `sse_frame` is never used
+   --> src\agent\mod.rs:100:8
+    |
+100 | pub fn sse_frame(event: &Value) -> String {
+    |        ^^^^^^^^^
+
+warning: fields `description`, `input_schema`, and `read_only` are never read
+  --> src\agent\mcp_client.rs:22:9
+   |
+18 | pub struct ExternalTool {
+   |            ------------ fields in this struct
+...
+22 |     pub description: String,
+   |         ^^^^^^^^^^^
+23 |     pub input_schema: Value,
+   |         ^^^^^^^^^^^^
+24 |     pub read_only: bool,
+   |         ^^^^^^^^^
+   |
+   = note: `ExternalTool` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `child` is never read
+  --> src\agent\mcp_client.rs:33:9
+   |
+29 |     Stdio {
+   |     ----- field in this variant
+...
+33 |         child: Mutex<tokio::process::Child>,
+   |         ^^^^^
+
+warning: method `source_of` is never used
+   --> src\agent\mcp_client.rs:178:18
+    |
+165 | impl Registry {
+    | ------------- method in this implementation
+...
+178 |     pub async fn source_of(&self, name: &str) -> Option<String> {
+    |                  ^^^^^^^^^
+
+warning: field `block_id` is never read
+  --> src\agent\memory.rs:26:9
+   |
+25 | pub struct MemoryEntry {
+   |            ----------- field in this struct
+26 |     pub block_id: String,
+   |         ^^^^^^^^
+   |
+   = note: `MemoryEntry` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `doc_id` and `skipped` are never read
+  --> src\agent\memory.rs:32:9
+   |
+31 | pub struct Memory {
+   |            ------ fields in this struct
+32 |     pub doc_id: String,
+   |         ^^^^^^
+...
+35 |     pub skipped: usize,
+   |         ^^^^^^^
+   |
+   = note: `Memory` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: method `as_str` is never used
+  --> src\agent\perm.rs:34:12
+   |
+25 | impl Mode {
+   | --------- method in this implementation
+...
+34 |     pub fn as_str(&self) -> &'static str {
+   |            ^^^^^^
+
+warning: field `space` is never read
+  --> src\mcp.rs:21:9
+   |
+18 | pub struct McpConfig {
+   |            --------- field in this struct
+...
+21 |     pub space: Option<String>,
+   |         ^^^^^
+   |
+   = note: `McpConfig` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: method `list_for_space` is never used
+   --> src\service_trust.rs:214:12
+    |
+131 | impl TrustStore {
+    | --------------- method in this implementation
+...
+214 |     pub fn list_for_space(&self, space_id: &str) -> Vec<TrustGrant> {
+    |            ^^^^^^^^^^^^^^
+
+warning: function `whiteboard_elements_text` is never used
+   --> src\whiteboard.rs:379:8
+    |
+379 | pub fn whiteboard_elements_text(snapshot: &Value) -> String {
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `blocknotes-rust` (lib) generated 24 warnings (run `cargo fix --lib -p blocknotes-rust` to apply 10 suggestions)
+warning: unused dependency `quick-xml`
+  --> Cargo.toml:41:1
+   |
+41 | quick-xml = "0.37"
+   | ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `quick-xml`
+warning: `blocknotes-rust` (manifest) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 52.54s
+exit=0

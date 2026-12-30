@@ -1,0 +1,14 @@
+{"suite":"smoke_ui.mjs","code":0,"secs":57,"summary":["  ok S13 新建空间可通过目录选择器填入路径","通过 181 项，全绿 ✓"],"fails":[]}
+{"suite":"smoke_mobile_ui.mjs","code":0,"secs":47,"summary":["手机壳冒烟：62 通过，0 失败"],"fails":[]}
+{"suite":"smoke_xhs.mjs","code":1,"secs":1,"summary":[],"fails":[]}
+{"suite":"smoke_model_center.mjs","code":1,"secs":7,"summary":["通过 33 项，失败 1 项"],"fails":["  FAIL 厂商行首都有 logo 且图片加载成功 Google Gemini、优云智算(V4-Flash)、BytePlus、ERNIE 百度千帆、OpenCode Zen、OpenCode Go、千问AI平台、阿里云百炼、百炼 决策模型、Anthropic、xAI Grok、Hunyuan 腾讯混元、Meta AI、Perplexity、Stepfun 阶跃星辰、Mistral AI、Coh"]}
+{"suite":"smoke_native_plugin.mjs","code":1,"secs":42,"summary":["  ok 仅手机端插件桌面宿主跳过且不算失败","      throw new Error(res.result.exceptionDetails.exception?.description || res.result.exceptionDetails.text || \"eval fa"],"fails":["  FAIL 刷新后左栏面板按偏好恢复（插件晚注册不误关） "]}
+{"suite":"smoke_host_bare.mjs","code":0,"secs":3,"summary":["  ok S2 插件管理把它列为加载失败并给出原因","通过 5 项，全绿 ✓"],"fails":[]}
+{"suite":"smoke_theme_plugin.mjs","code":0,"secs":5,"summary":["通过 29 项，全绿 ✓"],"fails":[]}
+{"suite":"smoke_plugin_service.mjs","code":0,"secs":76,"summary":["通过 117 / 117，全绿"],"fails":[]}
+{"suite":"smoke_bazaar_ui.mjs","code":0,"secs":15,"summary":["  ok S8b 不合规插件显示为加载失败并给出原因","通过 85 项，全绿 ✓"],"fails":[]}
+{"suite":"smoke_agent.mjs","code":0,"secs":10,"summary":["  ok 坏草稿回合收尾（失败话术给到用户）","通过 112 项，全绿 ✓"],"fails":[]}
+{"suite":"smoke_snapshots_ui.mjs","code":0,"secs":9,"summary":["数据快照 UI 冒烟：12 通过，0 失败"],"fails":[]}
+{"suite":"smoke_sync_qr_ui.mjs","code":0,"secs":4,"summary":["通过 22 项，全绿 ✓"],"fails":[]}
+{"suite":"smoke_dock_tab.mjs","code":1,"secs":35,"summary":[],"fails":["  FAIL S7.6 停在设置页签时刷新：页签还在、仍停在设置视图 {\"tabs\":[\"siyuan-notehelpernotehelper_sync_dock\",\"siyuan-dock-fixturecfg\"]}"]}
+DONE

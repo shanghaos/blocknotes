@@ -1,0 +1,24 @@
+  ok S0 页面加载零异常
+  ok S1 /api/plugins 含 homepage 且读出 main/css/i18n
+  ok S1 loadPetals 不再内联原生方言插件
+  ok S1 预置书签与标签索引就绪
+  ok S2 dock 栏出现首页图标
+  ok S3 dock 点击开主区页签且非设置对话框
+  ok S3 文档内容随插件视图隐藏
+  ok S3 头部日期问候与今日笔记按钮
+  ok S3 最近文档含预置两篇
+  ok S3 书签与标签区块渲染
+  ok S3 搜索框占位文案
+  ok S4 书签展开块列表
+  ok S4 点块跳转目标文档并回文档视图，页签保留
+  ok S5 chip 复开且即时搜索出周会纪要
+  ok S5 点搜索结果跳转回文档
+  ok S6 回车打开全库搜索并带前缀
+  ok S7 今日笔记打开且回文档视图
+  ok S8 新建文档打开新页
+  ok S8 新建白板打开白板
+  ok S8 关闭页签回文档视图
+  ok S9 全程零页面异常
+
+通过 21 项，全绿 ✓
+smoke_homepage-EXIT=0

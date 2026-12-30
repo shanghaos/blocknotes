@@ -1,0 +1,29 @@
+  ok P1 代理拒绝非 /api/ 路径
+  ok P2 代理对不可达目标回 code:-1
+  ok P3 代理转发并透传 Authorization（mock 强制校验）
+  ok P4 代理二进制透传字节一致
+  ok S0 页面加载零异常
+  ok S1 /api/plugins 含 siyuan-migrate 且读出 main/css/i18n
+  ok S1 loadPetals 不再内联原生方言插件
+  ok S2 dock 栏出现思源迁移图标
+  ok S3 测试连接成功且列出思源笔记本
+  ok S4 勾选生效
+  ok S4 第一轮迁移完成且汇总 新增3·附件1
+  ok S4 印记侧按思源名新建笔记本
+  ok S4 思源码点图标还原成 Emoji 落库
+  ok S4 三篇文档落库且子文档挂对父级
+  ok S4 与标题重复的首行 h1 被剥掉
+  ok S4 图片引用重写为印记资产路径
+  ok S4 搬运的图片字节与思源原件一致
+  ok S4 子文档正文落库
+  ok S5 二轮汇总 新增1·更新1·跳过1
+  ok S5 原位更新保持文档 ID 不变
+  ok S5 更新后正文为新内容
+  ok S5 新增文档已导入
+  ok S5 删除开关关闭时思源已删文档保留
+  ok S6 三轮汇总含 删除 1
+  ok S6 思源已删文档的印记副本已清除
+  ok S7 全程零页面异常
+
+通过 26 项，全绿 ✓
+smoke_siyuan_migrate-EXIT=0

@@ -1,0 +1,4 @@
+25:  ok 仅手机端插件桌面宿主跳过且不算失败
+56:  FAIL 刷新后左栏面板按偏好恢复（插件晚注册不误关） 
+58:      throw new Error(res.result.exceptionDetails.exception?.description || res.result.exceptionDetails.text || "eval failed");
+61:Error: TypeError: window.__fixtureCloseLeftPane is not a function

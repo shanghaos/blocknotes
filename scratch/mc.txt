@@ -1,0 +1,27 @@
+scratch/smoke-log-smoke_dock_tab.mjs.txt-34-DBG pre-open {"s":false,"saved":null,"v":"doc","ls":"{\"tabs\":[{\"key\":\"siyuan-notehelpernotehelper_sync_dock\",\"title\":\"笔记同步助手\",\"icon\":\"iconNoteSync\",\"plugin\":\"siyuan-notehelper\"},{\"key\":\"siyuan-dock-fixturecfg\",\"title\":\"思源面板夹具\",\"icon\":\"iconDockFixture\",\"plugin\":\"siyuan-dock-fixture\"}],\"activeKey\":\"siyuan-notehelper
+scratch/smoke-log-smoke_dock_tab.mjs.txt:35:  FAIL S7.6 停在设置页签时刷新：页签还在、仍停在设置视图 {"tabs":["siyuan-notehelpernotehelper_sync_dock","siyuan-dock-fixturecfg"]}
+scratch/smoke-log-smoke_dock_tab.mjs.txt-36-file:///E:/workspace/Project/blocknotes/smoke/smoke_dock_tab.mjs:112
+scratch/smoke-log-smoke_dock_tab.mjs.txt-37-        msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
+scratch/smoke-log-smoke_dock_tab.mjs.txt-38-                           ^
+scratch/smoke-log-smoke_dock_tab.mjs.txt-39-
+scratch/smoke-log-smoke_model_center.mjs.txt-7-  ok 取消关闭添加表单
+scratch/smoke-log-smoke_model_center.mjs.txt:8:  FAIL 厂商行首都有 logo 且图片加载成功 Stepfun 阶跃星辰、Mistral AI、Cohere、Groq、Together AI、NVIDIA、Agnes AI、火山引擎、火山方舟
+scratch/smoke-log-smoke_model_center.mjs.txt-9-  ok 认不出图标的条目用首字占位
+scratch/smoke-log-smoke_model_center.mjs.txt:10:  ok logo 按名称匹配到对应图标
+scratch/smoke-log-smoke_model_center.mjs.txt:11:  ok 亮色主题：白色图形的 logo 反相显示，其余不反相
+scratch/smoke-log-smoke_model_center.mjs.txt:12:  ok 暗色主题：黑色图形的 logo 反相显示，白色图形恢复原样
+scratch/smoke-log-smoke_model_center.mjs.txt-13-  ok 中转站页签只列中转站
+scratch/smoke-log-smoke_model_center.mjs.txt:14:  ok 中转站行首的 logo 加载成功（含由 ico 改名而来的 b-ai.png）
+scratch/smoke-log-smoke_model_center.mjs.txt-15-  ok 中转站行预填添加表单
+scratch/smoke-log-smoke_model_center.mjs.txt-16-  ok 条目少的页签不额外撑高（中转站清单按内容定高、不内滚）
+scratch/smoke-log-smoke_model_center.mjs.txt-17-  ok 厂商清单占满面板剩下的空间且整页不滚动
+scratch/smoke-log-smoke_model_center.mjs.txt-18-  ok 对话框拉高时清单随之变高
+--
+scratch/smoke-log-smoke_model_center.mjs.txt-27-  ok 网关非流式补全
+scratch/smoke-log-smoke_model_center.mjs.txt:28:  ok REST 再建两个提供方（一个按名称、一个按域名认 logo）
+scratch/smoke-log-smoke_model_center.mjs.txt:29:  ok 提供方卡片的 logo 按名称与接口域名识别并加载
+scratch/smoke-log-smoke_model_center.mjs.txt:30:  ok 卡片 logo 排在标题前且来源正确（夹具提供方无 logo）
+scratch/smoke-log-smoke_model_center.mjs.txt-31-  ok 卡片占满内容区时清单收到下限并转给整页滚动
+scratch/smoke-log-smoke_model_center.mjs.txt-32-  ok 停用后设置页页签消失
+scratch/smoke-log-smoke_model_center.mjs.txt-33-  ok 停用插件后网关照常可用
+scratch/smoke-log-smoke_model_center.mjs.txt-34-  ok 全程零页面异常

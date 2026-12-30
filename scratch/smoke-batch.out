@@ -1,0 +1,4 @@
+{"suite":"smoke_snapshots_ui.mjs","code":0,"secs":10,"summary":["数据快照 UI 冒烟：12 通过，0 失败"],"fails":[]}
+{"suite":"smoke_sync_qr_ui.mjs","code":1,"secs":32,"summary":["通过 1 项，失败 1 项"],"fails":[]}
+{"suite":"smoke_dock_tab.mjs","code":1,"secs":21,"summary":[],"fails":[]}
+{"suite":"smoke_ui.mjs","code":1,"secs":41,"summary":[],"fails":[]}

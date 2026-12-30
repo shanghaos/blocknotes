@@ -1,0 +1,41 @@
+== smoke_xhs：xhs-favorites 服务接线与 {root_dir} 占位符 ==
+  ok 内核就绪
+  ok xhs-favorites 伴生服务随启动拉起（T0 随包指纹放行）
+  ok 设置面板数据面可达（内核反代）
+  ok {root_dir} 渲染正确：profileDir = <根数据目录>/.blocknotes-xhs-profile（D3）
+  ok 新内核下 rootDirMissing=false
+  ok 笔记本自动建名为「小红书收藏」
+  ok 默认上限 200（D10）
+  ok 默认 AI 回答者昵称（点点ai）
+  ok aiRepliers 合法值生效
+  ok 状态面：浏览器未跑、未登录
+  ok 状态面：Edge 探测可用（本机应有 Edge）
+  ok 状态面：空闲、seen 为 0
+  ok limit 合法值生效
+  ok limit 非法值 400
+  ok 非法保存后 limit 保持 5
+  ok 目标笔记本配置写入
+  ok /sync 接受并转「进行中」
+  ok 同步异步收尾为 error 态
+  ok 报错为「目标笔记本不存在」（浏览器前哨站生效）
+  ok 全程未拉起浏览器（不碰真实小红书）
+  ok last-sync 汇总落盘
+  ok 未知路径 404
+  ok 应用加载出设置入口
+  ok 设置页登记「小红书收藏」页签
+  ok 设置面板挂载
+  ok 面板含标题「小红书收藏」
+  ok 登录状态显示未登录
+  ok 上次同步的失败原因如实显示
+  ok 未登录时提供「登录小红书」且可点
+  ok 未登录时「立即同步」禁用
+  ok 未登录时不提供「登出」
+  ok 上限输入框回显已保存的配置值（5）
+  ok AI 回答采集输入框回显默认昵称（点点ai）
+  ok 插件样式表（index.css）已加载
+  ok 修改上限后出现可点的「保存」
+  ok 设置页保存写入伴生服务配置（limit=7）
+  ok 设置页无未捕获异常
+  ok 设置浮层可关闭
+
+结果：38 过，0 败

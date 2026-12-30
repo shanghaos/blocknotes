@@ -1,0 +1,12 @@
+  ok G1 顶栏按钮打开右侧栏
+  ok G2 越界 80px 出现矩形虚拟区域（无弯曲/彗星元素）且侧栏钳在最小宽度
+  ok G2b 回拖到最小宽度以内虚拟区域消失且侧栏不隐藏
+  ok G3a 越界过半时拖动中不隐藏，仅进入预警态（✕）
+  ok G3b 松开鼠标后侧栏隐藏且虚拟区域清除
+  ok G4 重开侧栏恢复且宽度保持最小宽度
+  ok G5 全过程无 JS 异常/console.error
+
+截图: C:\Users\shang\AppData\Local\Temp\bn-sideghost-shots-1798278296736\side-ghost.png
+
+=== 结果: 7 passed, 0 failed ===
+exit=0

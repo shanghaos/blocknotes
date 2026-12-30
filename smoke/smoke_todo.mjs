@@ -158,7 +158,53 @@ try {
     `Boolean(document.querySelector('.sy-dock-rail .dock__item[data-type="${DOCK_KEY}"]'))`), 15000);
   check("S2 dock 栏出现待办图标", dockReady);
 
-  // ---------- S3 开页签：日历 + 筛选/分组 + 种子数据 ----------
+  // ---------- S2b 播种测试数据 ----------
+  // 插件安装后不再自带演示数据（空白清单起步），冒烟所需的分布由这里经私有存储 API 预置，
+  // 必须在点开页签前写入：与旧内置种子同分布（今日 2 / 明天 0 / 两天后 7 / 三天后 2 / 过期 11，
+  // 其中今天-7 那天 3 条），后续各节断言只依赖这份分布。
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const dayKey = (offset) => {
+    const d = new Date();
+    d.setDate(d.getDate() + offset);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  };
+  const fixtureTask = (title, offset, time, color, tags) => ({
+    title, date: dayKey(offset), time, done: false, tags, color,
+  });
+  const fixtureTasks = [
+    // 今日 2 条
+    fixtureTask("今日·修剪阳台花草", 0, "全天", "peach", ["生活"]),
+    fixtureTask("今日·给父母打电话", 0, "11:00~11:30", "blue", ["家庭"]),
+    // 两天后 7 条
+    fixtureTask("梳理 OKR 进度", 2, "全天", "blue", ["工作"]),
+    fixtureTask("整理书房", 2, "全天", "peach", ["生活"]),
+    fixtureTask("编写季度汇报材料", 2, "全天", "gray", ["工作"]),
+    fixtureTask("更新 API 文档", 2, "全天", "peach", ["工作"]),
+    fixtureTask("整理需求池", 2, "全天", "gray", ["工作"]),
+    fixtureTask("修复登录页缺陷", 2, "11:00", "blue", ["工作"]),
+    fixtureTask("撰写设计文档", 2, "13:30", "blue", ["工作"]),
+    // 三天后 2 条
+    fixtureTask("团队周会", 3, "10:00", "mint", ["工作", "本周"]),
+    fixtureTask("取快递", 3, "全天", "gray", ["生活"]),
+    // 过期 11 条（今天-7 那天 3 条：S3d 回退 7 天要落在有任务的日子）
+    fixtureTask("过期·输出周报", -27, "全天", "peach", ["家庭"]),
+    fixtureTask("过期·整理书房", -20, "全天", "blue", ["工作"]),
+    fixtureTask("过期·输出周报", -15, "全天", "gray", ["生活"]),
+    fixtureTask("过期·整理需求文档", -10, "全天", "peach", ["工作"]),
+    fixtureTask("过期·更新 API 文档", -9, "全天", "blue", ["工作"]),
+    fixtureTask("过期·预约体检", -8, "全天", "mint", ["健康"]),
+    fixtureTask("过期·技术分享准备", -8, "全天", "peach", ["工作"]),
+    fixtureTask("过期·梳理 OKR 进度", -7, "全天", "peach", ["工作", "重要"]),
+    fixtureTask("过期·整理需求文档", -7, "全天", "blue", ["工作", "重要"]),
+    fixtureTask("过期·修复登录页缺陷", -7, "全天", "gray", ["工作"]),
+    fixtureTask("过期·任务 A", -6, "全天", "gray", ["工作"]),
+  ];
+  const seeded = await api(appPort, "PUT", "/api/plugin-storage/todo/data", {
+    value: { version: 1, listName: "达成清单", tasks: fixtureTasks },
+  });
+  check("S2b 预置测试数据写入私有存储", seeded.ok === true, JSON.stringify(seeded).slice(0, 120));
+
+  // ---------- S3 开页签：日历 + 筛选/分组 + 预置数据 ----------
   await cdp.eval(`document.querySelector('.sy-dock-rail .dock__item[data-type="${DOCK_KEY}"]').click()`);
   const tabReady = await waitFor(async () => await cdp.eval(
     `Boolean(document.querySelector('.td-host .td-app') && document.querySelector('.td-calendar') && document.querySelector('.td-groups'))`), 15000);
@@ -184,7 +230,7 @@ try {
       overdueChipCount: document.querySelector('.td-quick .td-quick-chip[data-quick="overdue"] .td-quick-count')?.textContent || '',
     };
   })()`);
-  check("S3 种子任务与分组落 DOM", initial.tasks >= 20 && initial.groups >= 2 && initial.groupRows === initial.groups,
+  check("S3 预置任务与分组落 DOM", initial.tasks >= 20 && initial.groups >= 2 && initial.groupRows === initial.groups,
     JSON.stringify(initial));
   check("S3 日历 42 格且带农历/节气角标", initial.calCells === 42 && initial.hasLunarBadge, JSON.stringify({ calCells: initial.calCells, hasLunarBadge: initial.hasLunarBadge }));
   // 工具栏右侧只剩「清除已完成」「回到今天」两枚图标钮（过期面板开关一并移除）
@@ -201,8 +247,8 @@ try {
     const q = (k) => document.querySelector('.td-quick .td-quick-chip[data-quick="' + k + '"] .td-quick-count');
     return { today: q('today')?.textContent || '', tomorrow: q('tomorrow')?.textContent || '' };
   })()`);
-  // 种子分布：过期 11 条（单列，不进前向档）、今天 2 条、明天 0 条（无徽标）、7 天窗内 11 条（今天 2 + 两天后 7 + 三天后 2）
-  check("S3b 快速筛选条渲染四枚芯片且计数随种子分布", chipsReady
+  // 预置分布：过期 11 条（单列，不进前向档）、今天 2 条、明天 0 条（无徽标）、7 天窗内 11 条（今天 2 + 两天后 7 + 三天后 2）
+  check("S3b 快速筛选条渲染四枚芯片且计数随预置分布", chipsReady
     && quickTotals0.overdue === initial.overdue && quickTotals0.today === 2 && quickTotals0.tomorrow === 0 && quickTotals0.week === 11
     && chipCountTexts.today === '2' && chipCountTexts.tomorrow === '',
     JSON.stringify({ chipsReady, quickTotals0, chipCountTexts }));
@@ -218,14 +264,14 @@ try {
   })()`), 8000);
   check("S3b 今日筛选只剩今天分组", todayOnly);
 
-  // 明天：种子无明天任务 → 分档空态
+  // 明天：预置无明天任务 → 分档空态
   await cdp.eval(`document.querySelector('.td-quick .td-quick-chip[data-quick="tomorrow"]').click()`);
   const tomorrowEmpty = await waitFor(async () => await cdp.eval(`(() => {
     return document.querySelector('.td-host').dataset.todoQuick === 'tomorrow'
       && Boolean(document.querySelector('.td-groups .td-empty'))
       && document.querySelectorAll('.td-groups .td-group').length === 0;
   })()`), 8000);
-  check("S3b 明天筛选显示分档空态（种子无明天任务）", tomorrowEmpty);
+  check("S3b 明天筛选显示分档空态（预置无明天任务）", tomorrowEmpty);
 
   // 最近 7 天：今天 + 两天后 + 三天后三组（waitFor 只回布尔，数组单独 eval 取）
   await cdp.eval(`document.querySelector('.td-quick .td-quick-chip[data-quick="week"]').click()`);
@@ -337,7 +383,7 @@ try {
     const d = new Date(); d.setDate(d.getDate() - 7);
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   })()`);
-  for (let i = 0; i < 7; i += 1) { // 「前一天」连点 7 次：选中日退到今天-7（种子那天有三条任务）
+  for (let i = 0; i < 7; i += 1) { // 「前一天」连点 7 次：选中日退到今天-7（预置那天有三条任务）
     await cdp.eval(`document.querySelector('.td-toolbar-left .td-icon-btn').click()`);
   }
   const pastView = await waitFor(async () => await cdp.eval(`(() => {

@@ -1,0 +1,119 @@
+  ok 内核启动
+  ok 集市目录刷新登记
+  ok 集市目录首刷完成
+  ok 内置 feishu-collector 伴生服务随启动拉起
+  ok 重装 feishu-collector 登记任务
+  ok 重装任务完成
+  ok 重装后伴生服务自动拉起且是新进程
+  ok 反代读取配置
+  ok 反代写入配置
+  ok 反代配置回读且密钥掩码
+  ok 配置落在插件私有存储
+  ok 插件管理页停用成功
+  ok 停用后伴生服务停止
+  ok 服务停止后反代 503 带原因
+  ok 重新启用伴生服务恢复
+  ok 内置服务文件被改 → 冻结 awaiting_trust（bundled_modified）
+  ok 冻结后反代 503 SERVICE_UNTRUSTED
+  ok T0 不写信任账本（随包指纹即凭据）
+  ok 恢复后随包指纹一致 → 自动放行
+  ok 同名更高版本的远程条目顶替内置条目
+  ok 已装的随包服务不冻结、不换进程
+  ok 撤掉后目录回到内置条目
+  ok 夹具插件启用
+  ok 手动放入的伴生服务冻结在 awaiting_trust（first_run）
+  ok 错指纹批准被 409 拒绝
+  ok 正确指纹批准成功
+  ok 批准后夹具伴生服务拉起
+  ok 批准写入本机信任账本
+  ok 信任账本文件点前缀（不参与同步/快照/迁移）
+  ok 环境变量透传 data_dir
+  ok 环境变量透传 kernel_port
+  ok 环境变量透传 plugin_dir/plugin_name/kernel_pid
+  ok 缓存目录环境变量（BLOCKNOTES_CACHE_DIR）
+  ok 缓存目录由内核在拉起前创建
+  ok 流式响应头 text/event-stream
+  ok ① 首条事件 1 秒内到达（逐块透传）
+  ok ③ 流进行中建快照不被 SNAPSHOT_BUSY 拒（反代豁免在途门禁）
+  ok ② 30 条按序到达
+  ok 停用后服务进程退出
+  ok ④ 流进行中停用插件，流结束
+  ok 夹具服务恢复运行
+  ok ⑤ 慢接口整体返回 JSON（非流式语义不变）
+  ok T1 安装登记任务
+  ok T1 安装完成且装完即运行（hasService/已授信）
+  ok T1 服务拉起
+  ok T1 反代可用
+  ok T1 账本 source=catalog 且指纹一致
+  ok 目录刷新登记（取 1.1.0）
+  ok 未确认更新 → 结果 awaitingTrust=true
+  ok 未确认更新 → 服务冻结（content_changed）
+  ok 冻结的更新不反代（SERVICE_UNTRUSTED）
+  ok 重新批准后恢复运行
+  ok T2 直装登记任务
+  ok T2 直装完成且不预授信（awaitingTrust=true）
+  ok T2 服务冻结（first_run）
+  ok T2 错指纹同样 409
+  ok T2 批准后运行且反代可用
+  ok 同步落盘的内容更新 → 冻结 content_changed
+  ok 内容复原 → 账本命中自动放行
+  ok engines 不满足的服务不拉起
+  ok 创建第二空间
+  ok 切换到空间B
+  ok 切空间后原空间夹具服务停止
+  ok 空间B 的 feishu-collector 服务反代可用
+  ok feishu-collector 服务数据目录指向空间B
+  ok 切回默认空间夹具服务恢复
+  ok 停用夹具后服务停止
+  ok 内核发现文件已写且端口正确
+  ok MCP initialize
+  ok 聚合工具进清单
+  ok 内置工具仍在清单
+  ok 未运行的服务不出工具
+  ok 聚合工具带 readOnly 标注
+  ok 调用 collector_status
+  ok 调用 collector_recent
+  ok 服务端未知工具转 isError
+  ok 无提供方的聚合工具报错
+  ok 夹具服务（mcpTools）拉起
+  ok 夹具工具进清单
+  ok 调用夹具工具（多提供方路由）
+  ok 停用后工具从清单消失
+  ok 停用后调用转 isError
+  ok 重新启用后工具恢复
+  ok 冻结后 MCP 聚合清单里消失
+  ok 恢复后 MCP 工具回来
+  ok 内核退出后清单退回内置
+  ok 内核重启后聚合自动恢复
+  ok 卸载夹具插件
+  ok 卸载后信任账本自动撤销
+  ok 卸载后服务停止
+  ok 迁移用内核启动
+  ok 迁移用内核二次启动
+  ok 旧配置迁移到插件私有存储
+  ok 旧去重记录迁移
+  ok 旧设置键已删除
+  ok 旧目录已清理
+  ok 服务读到迁移后的配置
+  ok 迁移用内核三次启动
+  ok 幂等：目标已存在不覆盖
+  ok 幂等：残留键仍被清理
+  ok 浏览器加载 feishu-collector 插件
+  ok 设置页插件面板渲染出表单
+  ok 面板标题为飞书公众号采集
+  ok 面板读到迁移的 App ID（cli_legacy）
+  ok 全程零页面异常
+  ok UI 段内核启动（主数据目录 + 集市夹具）
+  ok 市场卡片渲染后台服务徽标
+  ok 带服务条目弹高危确认框（含必选勾选框）
+  ok 未勾选授权时确认键禁用
+  ok 勾选后确认键可用
+  ok UI 确认后装完即运行
+  ok 已安装页显示待本机批准与审批入口
+  ok 审批弹窗出现
+  ok 审批弹窗展示运行摘要与指纹
+  ok UI 批准后服务运行
+  ok 已批准服务显示撤销授权入口
+  ok UI 撤销后服务冻结
+
+通过 117 / 117，全绿

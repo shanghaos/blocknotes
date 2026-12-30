@@ -1,0 +1,90 @@
+== 加载后 ==
+{
+ "view": "doc",
+ "docId": "20261215215744-d9900b4",
+ "docKind": "doc",
+ "blockCount": 57,
+ "editorChildren": 1,
+ "outlineFromEditor": 21,
+ "html": {
+  "shell": "desktop",
+  "wallpaper": "on",
+  "theme": "light"
+ },
+ "btn": {
+  "pressed": "false",
+  "box": [
+   1379,
+   55,
+   28,
+   28
+  ],
+  "hit": "svg.[object"
+ },
+ "pane": null,
+ "pref": {
+  "bn.rightPane": "{\"open\":false,\"tab\":\"outline\",\"pinned\":false,\"side\":\"right\"}"
+ }
+}
+== 点大纲按钮后 ==
+{
+ "view": "doc",
+ "docId": "20261215215744-d9900b4",
+ "docKind": "doc",
+ "blockCount": 57,
+ "editorChildren": 1,
+ "outlineFromEditor": 21,
+ "html": {
+  "shell": "desktop",
+  "wallpaper": "on",
+  "theme": "light"
+ },
+ "btn": {
+  "pressed": "true",
+  "box": [
+   1379,
+   55,
+   28,
+   28
+  ],
+  "hit": "svg.[object"
+ },
+ "pane": {
+  "cls": "rightpane rp-open",
+  "tab": "outline",
+  "side": "right",
+  "box": [
+   1173,
+   100,
+   260,
+   657
+  ],
+  "hit": "SPAN.rp-outline-label",
+  "style": {
+   "opacity": "1",
+   "visibility": "visible",
+   "zIndex": "30",
+   "backgroundColor": "rgb(238, 241, 245)",
+   "transform": "matrix(1, 0, 0, 1, 0, 0)"
+  },
+  "rows": 21,
+  "mini": 0,
+  "emptyText": "",
+  "rowStyle": {
+   "opacity": "1",
+   "visibility": "visible",
+   "color": "rgb(38, 46, 40)",
+   "backgroundColor": "rgba(0, 0, 0, 0)",
+   "height": "28.3906px"
+  },
+  "firstRowText": "Filesystem MCP ServerH1",
+  "bodyScrollH": 614,
+  "bodyClientH": 614
+ },
+ "pref": {
+  "bn:rightpane:width": "260",
+  "bn.rightPane": "{\"open\":true,\"tab\":\"outline\",\"pinned\":false,\"side\":\"right\"}"
+ }
+}
+saved probe-dev-outline.png
+== 页面异常/错误 == 无

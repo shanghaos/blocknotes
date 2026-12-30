@@ -1,0 +1,4 @@
+{"suite":"smoke_sync_qr_ui.mjs","code":0,"secs":4,"summary":["通过 22 项，全绿 ✓"],"fails":[]}
+{"suite":"smoke_ui.mjs","code":1,"secs":41,"summary":[],"fails":[]}
+{"suite":"smoke_mobile_ui.mjs","code":1,"secs":41,"summary":["手机壳冒烟：0 通过，1 失败"],"fails":[]}
+{"suite":"smoke_xhs.mjs","code":1,"secs":0,"summary":[],"fails":[]}

@@ -1,0 +1,221 @@
+[server] [blocknotes][bazaar] 默认安装插件 "homepage"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "Lucide-icon"@"2.1"
+[blocknotes][bazaar] 默认安装插件 "material-file-icons"@"1.0.0"
+[blocknotes][bazaar] 默认安装插件 "siyuan-notehelper"@"1.8.59"
+[server] [blocknotes][bazaar] 默认安装插件 "feishu-collector"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "model-center"@"0.4.0"
+[blocknotes][bazaar] 默认安装插件 "agent"@"0.1.0"
+[blocknotes][bazaar] 默认安装插件 "knowledge-graph"@"1.0.1"
+[blocknotes][bazaar] 默认安装插件 "theme-sepia"@"0.1.0"
+[blocknotes][bazaar] 默认安装插件 "xhs-favorites"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "rss-reader"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "todo"@"1.9.0"
+[blocknotes][bazaar] 默认安装插件 "source-dir"@"0.1.0"
+[server] [blocknotes] http://127.0.0.1:1989 data=C:\Users\shang\AppData\Local\Temp\bn-bazaar-smoke-3Nkilk
+[server] [2m2026-12-26T09:43:33.764052Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] agent 已拉起 port=1991 pid=65992: E:\workspace\Project\blocknotes\rust\target\release\blocknotes.exe agent-serve --port 1991 --kernel-port 1989 --kernel-pid 92476 --data C:\Users\shang\AppData\Local\Temp\bn-bazaar-smoke-3Nkilk --plugin-dir C:\Users\shang\AppData\Local\Temp\bn-bazaar-smoke-3Nkilk\siyuan-plugins\agent
+[server] [agent] agent-serve 已启动 port=1991 kernel=1989
+[server] [2m2026-12-26T09:43:33.931365Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] feishu-collector 已拉起 port=1994 pid=44164: node C:\Users\shang\AppData\Local\Temp\bn-bazaar-smoke-3Nkilk\siyuan-plugins\feishu-collector\service\index.mjs
+[server] [2m2026-12-26T09:43:33.978897Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] rss-reader 已拉起 port=2000 pid=26524: node C:\Users\shang\AppData\Local\Temp\bn-bazaar-smoke-3Nkilk\siyuan-plugins\rss-reader\service\index.mjs
+  ok 服务就绪
+[server] [2m2026-12-26T09:43:34.094012Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] xhs-favorites 已拉起 port=2003 pid=17276: node C:\Users\shang\AppData\Local\Temp\bn-bazaar-smoke-3Nkilk\siyuan-plugins\xhs-favorites\service\index.mjs --root-dir C:\Users\shang\AppData\Local\Temp\bn-bazaar-smoke-3Nkilk
+  ok 首次启动默认安装八个内置插件（知识图谱插件 §3.11）
+  ok 默认安装幂等标记已写入
+  ok 可卸载默认插件 homepage
+  ok 可卸载默认插件 Lucide-icon
+  ok 可卸载默认插件 material-file-icons
+  ok 可卸载默认插件 siyuan-notehelper
+[1] 目录：内置条目 + 远程目录合并
+  ok 目录可读
+  ok 内置条目 homepage 随插件自带
+  ok 四个指定插件均为内置本地条目
+  ok 图标包条目使用 icons 类型
+  ok 远程条目进入目录
+  ok 与内置撞名且版本更低的远程条目被压掉
+  ok 缺哈希的条目被丢弃并计数
+  ok 远程目录状态 ok
+  ok 未安装条目 state=none
+[2] 安装内置条目（免下载）
+  ok 登记任务回 202 与任务号
+  ok 内置条目安装成功
+  ok 结果带名称与版本
+  ok 插件文件到位
+  ok 来源标记记录为内置目录
+  ok 已装列表可见且标记为集市管理
+  ok /api/plugins 交出原生插件入口
+  ok loadPetals 不再内联原生方言插件
+  ok 暂存目录已清理
+  ok 目录标注 state=installed
+  ok 已是最新版本时回 409
+  ok 目录里没有的条目回 404
+  ok reinstall 可重装
+[2b] 安装其余内置插件与图标包（离线）
+  ok Lucide-icon 内置安装成功
+  ok Lucide-icon 清单与版本正确
+  ok Lucide-icon 来源标记为内置
+  ok material-file-icons 内置安装成功
+  ok material-file-icons 清单与版本正确
+  ok material-file-icons 来源标记为内置
+  ok siyuan-notehelper 内置安装成功
+  ok siyuan-notehelper 清单与版本正确
+  ok siyuan-notehelper 来源标记为内置
+  ok 两个图标包以纯图标插件登记
+  ok 内置图标包安装后可扫描
+  ok 笔记同步助手代码随本地包加载
+[3] 安装远程包（url 类型，校验 SHA-256）
+  ok 远程包安装成功
+  ok 结果记录哈希且标明已钉住
+  ok 包内文件解出
+  ok 来源标记记录为远程目录
+[4] 更新到新版本
+  ok 手动刷新完成
+  ok 目录标注可更新
+  ok 更新成功
+  ok 旧版本文件被整体替换
+  ok 已装版本随之更新
+[5] 坏包一律拒绝，且不留残骸
+  ok bad-hash 被拒
+  ok bad-hash 没有落进插件目录
+  ok sneaky 被拒
+  ok sneaky 没有落进插件目录
+  ok liar 被拒
+  ok liar 没有落进插件目录
+  ok 失败后暂存目录已清理
+[6] 下载不占全局锁；同一时刻只允许一个安装任务；可取消
+  ok 慢包任务已登记
+  ok 并行安装被拒 409 BAZAAR_BUSY
+  ok 下载期间其它请求照常处理
+  ok 进度随下载推进
+  ok 取消生效
+  ok 取消后不落目录、不留半截文件
+  ok 已结束的任务不能再取消
+[7] 从 GitHub 仓库地址直装（接口桩）
+  ok 按标签取 Release 的 package.zip
+  ok 资产摘要用于校验：已钉住
+  ok 来源标记记录为 GitHub
+  ok 资产走附件端点下载
+  ok 缺省取最新 Release
+  ok 资产没有摘要时如实标为未钉住
+  ok 仓库不存在时任务失败并说明
+  ok 非法地址回 400
+  ok 直装的插件进入已装列表且标记来源
+[8] 卸载
+  ok 前置：fixture-pack 已停用
+  ok 卸载成功并回传已装列表
+  ok 插件目录已删除
+  ok 默认保留插件私有存储
+  ok 启停偏好一并清掉
+  ok 目录回退为未安装
+  ok 重复卸载回 404
+  ok keepData=0 连私有存储一起删
+  ok 越界的插件名被拒
+  ok 卸载后暂存目录已清理
+[9] 索引签名：verified / invalid / 目录基址
+[signed] [blocknotes][bazaar] 默认安装插件 "homepage"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "Lucide-icon"@"2.1"
+[blocknotes][bazaar] 默认安装插件 "material-file-icons"@"1.0.0"
+[blocknotes][bazaar] 默认安装插件 "siyuan-notehelper"@"1.8.59"
+[blocknotes][bazaar] 默认安装插件 "feishu-collector"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "model-center"@"0.4.0"
+[blocknotes][bazaar] 默认安装插件 "agent"@"0.1.0"
+[blocknotes][bazaar] 默认安装插件 "knowledge-graph"@"1.0.1"
+[signed] [blocknotes][bazaar] 默认安装插件 "theme-sepia"@"0.1.0"
+[blocknotes][bazaar] 默认安装插件 "xhs-favorites"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "rss-reader"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "todo"@"1.9.0"
+[blocknotes][bazaar] 默认安装插件 "source-dir"@"0.1.0"
+[signed] [blocknotes] http://127.0.0.1:2023 data=C:\Users\shang\AppData\Local\Temp\bn-bazaar-signed-NGoy8O
+[signed] [2m2026-12-26T09:43:37.543920Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] agent 已拉起 port=2028 pid=44472: E:\workspace\Project\blocknotes\rust\target\release\blocknotes.exe agent-serve --port 2028 --kernel-port 2023 --kernel-pid 69652 --data C:\Users\shang\AppData\Local\Temp\bn-bazaar-signed-NGoy8O --plugin-dir C:\Users\shang\AppData\Local\Temp\bn-bazaar-signed-NGoy8O\siyuan-plugins\agent
+[signed] [agent] agent-serve 已启动 port=2028 kernel=2023
+[signed] [2m2026-12-26T09:43:37.714089Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] feishu-collector 已拉起 port=2033 pid=85228: node C:\Users\shang\AppData\Local\Temp\bn-bazaar-signed-NGoy8O\siyuan-plugins\feishu-collector\service\index.mjs
+[signed] [2m2026-12-26T09:43:37.764902Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] rss-reader 已拉起 port=2035 pid=50168: node C:\Users\shang\AppData\Local\Temp\bn-bazaar-signed-NGoy8O\siyuan-plugins\rss-reader\service\index.mjs
+  ok 签名段服务就绪
+[signed] [2m2026-12-26T09:43:37.860356Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] xhs-favorites 已拉起 port=2037 pid=69024: node C:\Users\shang\AppData\Local\Temp\bn-bazaar-signed-NGoy8O\siyuan-plugins\xhs-favorites\service\index.mjs --root-dir C:\Users\shang\AppData\Local\Temp\bn-bazaar-signed-NGoy8O
+  ok 签名相符的远程目录收下
+  ok 签名状态如实报 verified
+  ok 刷新任务带出签名结果
+  ok 篡改后的目录刷新仍完成（回环不拒收）
+  ok 篡改后的签名状态如实报 invalid
+  ok 失配目录的新条目仍被标注出来（回环）
+  ok 目录基址服务就绪
+  ok 目录基址收下且签名状态为 none
+[10] 直装多平台：Gitea / Gitee / 归档回退；市场源切换
+[forge] [blocknotes][bazaar] 默认安装插件 "homepage"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "Lucide-icon"@"2.1"
+[blocknotes][bazaar] 默认安装插件 "material-file-icons"@"1.0.0"
+[forge] [blocknotes][bazaar] 默认安装插件 "siyuan-notehelper"@"1.8.59"
+[blocknotes][bazaar] 默认安装插件 "feishu-collector"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "model-center"@"0.4.0"
+[blocknotes][bazaar] 默认安装插件 "agent"@"0.1.0"
+[blocknotes][bazaar] 默认安装插件 "knowledge-graph"@"1.0.1"
+[blocknotes][bazaar] 默认安装插件 "theme-sepia"@"0.1.0"
+[blocknotes][bazaar] 默认安装插件 "xhs-favorites"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "rss-reader"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "todo"@"1.9.0"
+[blocknotes][bazaar] 默认安装插件 "source-dir"@"0.1.0"
+[forge] [blocknotes] http://127.0.0.1:2058 data=C:\Users\shang\AppData\Local\Temp\bn-bazaar-forge-YQ5vVl
+[forge] [2m2026-12-26T09:43:39.809063Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] agent 已拉起 port=2060 pid=21864: E:\workspace\Project\blocknotes\rust\target\release\blocknotes.exe agent-serve --port 2060 --kernel-port 2058 --kernel-pid 49564 --data C:\Users\shang\AppData\Local\Temp\bn-bazaar-forge-YQ5vVl --plugin-dir C:\Users\shang\AppData\Local\Temp\bn-bazaar-forge-YQ5vVl\siyuan-plugins\agent
+[forge] [agent] agent-serve 已启动 port=2060 kernel=2058
+[forge] [2m2026-12-26T09:43:39.966333Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] feishu-collector 已拉起 port=2063 pid=29648: node C:\Users\shang\AppData\Local\Temp\bn-bazaar-forge-YQ5vVl\siyuan-plugins\feishu-collector\service\index.mjs
+[forge] [2m2026-12-26T09:43:40.002801Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] rss-reader 已拉起 port=2065 pid=48032: node C:\Users\shang\AppData\Local\Temp\bn-bazaar-forge-YQ5vVl\siyuan-plugins\rss-reader\service\index.mjs
+  ok 直装段服务就绪
+[forge] [2m2026-12-26T09:43:40.098601Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] xhs-favorites 已拉起 port=2068 pid=15828: node C:\Users\shang\AppData\Local\Temp\bn-bazaar-forge-YQ5vVl\siyuan-plugins\xhs-favorites\service\index.mjs --root-dir C:\Users\shang\AppData\Local\Temp\bn-bazaar-forge-YQ5vVl
+  ok Gitea 形状直装成功（附件 package.zip）
+  ok Gitea 装出的插件进已装列表并标 gitea 来源
+  ok Gitea 无附件回退归档安装成功且标未钉住
+  ok 归档装出的插件解包护栏照常生效
+  ok Gitee 形状直装成功
+  ok Gitee 装出的插件标 gitee 来源
+  ok 保存并生效市场源列表
+  ok 切到第二个源生效
+  ok 切换后目录来自新源
+  ok 切回第一个源并重新拉到目录
+  ok 源设置已持久化（active + sources）
+  ok 默认市场源预设包含 Gitee 镜像
+  ok 可直接切换到内置 Gitee 预设源
+  ok active 不在源列表里被拒
+  ok 卸载 gitea-app
+  ok 卸载 gitea-plain
+  ok 卸载 gitee-app
+[11] 撞名：远程版本更高时顶替内置条目，更低时被压掉
+[collision] [blocknotes][bazaar] 默认安装插件 "homepage"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "Lucide-icon"@"2.1"
+[blocknotes][bazaar] 默认安装插件 "material-file-icons"@"1.0.0"
+[blocknotes][bazaar] 默认安装插件 "siyuan-notehelper"@"1.8.59"
+[blocknotes][bazaar] 默认安装插件 "feishu-collector"@[collision] "0.2.0"
+[blocknotes][bazaar] 默认安装插件 "model-center"@"0.4.0"
+[blocknotes][bazaar] 默认安装插件 "agent"@"0.1.0"
+[blocknotes][bazaar] 默认安装插件 "knowledge-graph"@"1.0.1"
+[blocknotes][bazaar] 默认安装插件 "theme-sepia"@"0.1.0"
+[blocknotes][bazaar] 默认安装插件 "xhs-favorites"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "rss-reader"@"0.2.0"
+[blocknotes][bazaar] 默认安装插件 "todo"@"1.9.0"
+[blocknotes][bazaar] 默认安装插件 "source-dir"@"0.1.0"
+[collision] [blocknotes] http://127.0.0.1:2087 data=C:\Users\shang\AppData\Local\Temp\bn-bazaar-collision-5n9R54
+[collision] [2m2026-12-26T09:43:42.298929Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] agent 已拉起 port=2089 pid=31852: E:\workspace\Project\blocknotes\rust\target\release\blocknotes.exe agent-serve --port 2089 --kernel-port 2087 --kernel-pid 27464 --data C:\Users\shang\AppData\Local\Temp\bn-bazaar-collision-5n9R54 --plugin-dir C:\Users\shang\AppData\Local\Temp\bn-bazaar-collision-5n9R54\siyuan-plugins\agent
+[collision] [agent] agent-serve 已启动 port=2089 kernel=2087
+[collision] [2m2026-12-26T09:43:42.450774Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] feishu-collector 已拉起 port=2096 pid=53472: node C:\Users\shang\AppData\Local\Temp\bn-bazaar-collision-5n9R54\siyuan-plugins\feishu-collector\service\index.mjs
+[collision] [2m2026-12-26T09:43:42.494937Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] rss-reader 已拉起 port=2098 pid=85220: node C:\Users\shang\AppData\Local\Temp\bn-bazaar-collision-5n9R54\siyuan-plugins\rss-reader\service\index.mjs
+  ok 撞名段服务就绪
+[collision] [2m2026-12-26T09:43:42.593394Z[0m [32m INFO[0m [2mblocknotes_kernel::services[0m[2m:[0m [services] xhs-favorites 已拉起 port=2100 pid=42636: node C:\Users\shang\AppData\Local\Temp\bn-bazaar-collision-5n9R54\siyuan-plugins\xhs-favorites\service\index.mjs --root-dir C:\Users\shang\AppData\Local\Temp\bn-bazaar-collision-5n9R54
+  ok 没有更高的同名远程条目时是内置条目
+  ok 推入更高版本的远程同名条目后刷新完成
+  ok 远程版本更高：由远程条目顶替内置
+  ok 顶上来的条目按已装版本标成可更新
+  ok 同名条目只留一条、位置不变
+  ok 更新走远程包：校验哈希并标明远程目录
+  ok 已装副本换成远程版本
+  ok 来源标记记为远程目录
+  ok 更新后目录标注 state=installed
+  ok 远程同名条目降到更低版本后刷新完成
+  ok 远程版本更低：内置条目回到目录
+  ok 目录版本比已装的低不算更新
+  ok 已是最新版本时回 409
+  ok 重装取回内置随包副本
+  ok 已装副本回到随包版本
+  ok 推入借名的远程条目后刷新完成
+  ok 借名条目顶替了内置 homepage
+  ok 包内名称与条目不一致被拒
+  ok 被拒后已装的 homepage 原样保留
+
+结果：130 通过，0 失败
+exit=0

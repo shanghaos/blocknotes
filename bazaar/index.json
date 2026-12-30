@@ -406,7 +406,7 @@
         "zh_CN": "主区页签里的 GTD 风格待办清单：带农历节气的日历、按日期分组的任务，已过期/今日/明天/最近 7 天快速筛选（过期任务标红，可一键全部顺延到今天），任意未完成任务可拖到日历或日期分组改期，点击任务打开右侧详情面板（子任务与带进度条的检查项），勾选完成碎解成粒子消散，支持关联笔记并一键跳转、到点系统提醒；数据存插件私有存储，随空间同步。",
         "en_US": "A GTD-style todo list in a main tab: a lunar calendar and tasks grouped by date, with quick filters for overdue, today, tomorrow and the next 7 days; overdue tasks are marked in red and can be postponed to today in one go. Drag any open task onto the calendar or a date group to reschedule. Clicking a task opens a detail panel with subtasks and a checklist with a progress bar. Completing a task dissolves it into particles. Link notes to tasks and jump to them in one click. Set due-time reminders delivered as system notifications. Data lives in the plugin's private storage and follows the space."
       },
-      "version": "1.10.0",
+      "version": "1.10.1",
       "author": "blocknotes",
       "category": "官方",
       "keywords": [

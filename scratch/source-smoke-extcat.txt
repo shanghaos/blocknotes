@@ -1,0 +1,31 @@
+  ok 内核启动
+[A] 目录与单一出处
+  ok GET /api/extensions/catalog
+  ok 缝与 seams.rs 同源
+  ok 钩子与 hooks.rs 同源
+  ok 每个缝都有提供方契约
+  ok 目录带 appVersion
+  ok 占位符含 {cache_dir} 与 {kernel_exe}
+  ok 目录带插件工坊章节
+  ok 目录带端类型声明
+  ok 目录列技能 publish-plugin（只带元数据）
+  ok ?format=markdown 渲染稿
+  ok 渲染稿含缝/钩子/贡献点三节
+  ok 渲染稿含插件工坊章节
+  ok 渲染稿列技能而不内联正文
+  ok 渲染稿在 8k token 预算内（<24k 字符）
+  ok MCP 工具 notes_extension_catalog 在清单
+  ok MCP 工具 schema 认 skills 与 studio 两节
+  ok MCP section=hooks 与 REST 目录一致
+  ok MCP section=skills 列技能清单
+  ok MCP 按 id 取发布技能正文
+  ok 内核嵌入的技能与磁盘 SKILL.md 同一份
+  ok MCP 未知技能 id 如实报错
+[B] 运行时对照（防漂移）
+  ok 探针可读（namespaces/events/registries）
+  ok 注册表名与目录贡献点相等
+  ok 应用事件名相等
+  ok ctx 命名空间覆盖目录引用
+
+通过 26 项，全绿 ✓
+exit=0

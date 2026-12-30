@@ -1,0 +1,6 @@
+c24cb68 chore(build): web/ 桌面前端构建与 web/m 移动端构建产物
+f09ae40 docs: README 汇总 12-15~12-25 批量落地——搜索/标签册/插件更新/新标签页/白板形状/手机端/剪藏/发布流水线
+97295c8 feat(clipper): Chrome/Edge 网页剪藏扩展——正文提取与一键入库
+2d7598c feat(mobile): 手机端独立前端与打包壳——web-mobile 应用 + Capacitor 安卓壳 + 鸿蒙壳
+fcf18dd feat(plugins): 待办 1.9.0 首次入库、RSS 0.2.0、小红书 0.2.0、思源迁移 0.2.1
+476177b feat(web): 桌面前端批量落地——搜索扩展/标签册/插件更新页签/新标签页/侧栏页签/白板形状/手机壳

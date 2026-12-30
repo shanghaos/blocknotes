@@ -1,0 +1,232 @@
+{
+ "view": "doc",
+ "docId": "20261215215743-97b87c4",
+ "uiIconPackSetting": "Lucide-icon",
+ "rpToolbar": [
+  {
+   "id": "btn-editor-mode",
+   "title": "Markdown 编辑",
+   "kind": "inline-svg",
+   "detail": "0 0 24 24",
+   "box": [
+    16,
+    16
+   ],
+   "fontSize": "13px",
+   "w": 28,
+   "h": 28,
+   "color": "rgb(93, 106, 95)"
+  },
+  {
+   "id": "btn-editor-width",
+   "title": "切换为全宽",
+   "kind": "mask-span",
+   "detail": "\"\"",
+   "box": [
+    14,
+    14
+   ],
+   "fontSize": "13px",
+   "w": 28,
+   "h": 28,
+   "color": "rgb(93, 106, 95)"
+  },
+  {
+   "id": "btn-split-view",
+   "title": "拆分视图（同文档双窗）",
+   "kind": "inline-svg",
+   "detail": "0 0 24 24",
+   "box": [
+    16,
+    16
+   ],
+   "fontSize": "13px",
+   "w": 28,
+   "h": 28,
+   "color": "rgb(93, 106, 95)"
+  },
+  {
+   "id": "btn-left-pane-source-dir",
+   "title": "所在目录",
+   "kind": "mask-span",
+   "detail": "Folder.svg\"",
+   "box": [
+    14,
+    14
+   ],
+   "fontSize": "13px",
+   "w": 28,
+   "h": 28,
+   "color": "rgb(93, 106, 95)"
+  },
+  {
+   "id": "btn-right-outline",
+   "title": "大纲",
+   "kind": "inline-svg",
+   "detail": "0 0 24 24",
+   "box": [
+    16,
+    16
+   ],
+   "fontSize": "13px",
+   "w": 28,
+   "h": 28,
+   "color": "rgb(93, 106, 95)"
+  },
+  {
+   "id": "btn-right-backlinks",
+   "title": "反链",
+   "kind": "inline-svg",
+   "detail": "0 0 24 24",
+   "box": [
+    16,
+    16
+   ],
+   "fontSize": "13px",
+   "w": 28,
+   "h": 28,
+   "color": "rgb(93, 106, 95)"
+  },
+  {
+   "id": "btn-right-history",
+   "title": "历史",
+   "kind": "inline-svg",
+   "detail": "0 0 24 24",
+   "box": [
+    16,
+    16
+   ],
+   "fontSize": "13px",
+   "w": 28,
+   "h": 28,
+   "color": "rgb(93, 106, 95)"
+  }
+ ],
+ "topbarRight": [
+  {
+   "id": "btn-topbar-pane-kernel/agent",
+   "title": "助手",
+   "kind": "text",
+   "detail": "✦",
+   "box": null,
+   "fontSize": "13px",
+   "w": 30,
+   "h": 30,
+   "color": "rgb(93, 106, 95)"
+  },
+  {
+   "id": "btn-sync-s3",
+   "title": "同步",
+   "kind": "mask-span",
+   "detail": "Cloud.svg\"",
+   "box": [
+    14,
+    14
+   ],
+   "fontSize": "13px",
+   "w": 30,
+   "h": 30,
+   "color": "rgb(93, 106, 95)"
+  },
+  {
+   "id": "btn-sync-notes",
+   "title": "同步笔记 (Ctrl+Shift+S)",
+   "kind": "mask-span",
+   "detail": "Refresh.svg\"",
+   "box": [
+    14,
+    14
+   ],
+   "fontSize": "13px",
+   "w": 30,
+   "h": 30,
+   "color": "rgb(93, 106, 95)"
+  },
+  {
+   "id": "btn-search",
+   "title": "全库搜索 (Ctrl+K)",
+   "kind": "mask-span",
+   "detail": "Search.svg\"",
+   "box": [
+    14,
+    14
+   ],
+   "fontSize": "13px",
+   "w": 30,
+   "h": 30,
+   "color": "rgb(93, 106, 95)"
+  },
+  {
+   "id": "btn-save",
+   "title": "立即保存 (Ctrl+S)",
+   "kind": "mask-span",
+   "detail": "Database.svg\"",
+   "box": [
+    14,
+    14
+   ],
+   "fontSize": "13px",
+   "w": 30,
+   "h": 30,
+   "color": "rgb(93, 106, 95)"
+  },
+  {
+   "id": "btn-side-pane",
+   "title": "打开右侧栏",
+   "kind": "inline-svg",
+   "detail": "0 0 24 24",
+   "box": [
+    16,
+    16
+   ],
+   "fontSize": "13px",
+   "w": 32,
+   "h": 30,
+   "color": "rgb(93, 106, 95)"
+  },
+  {
+   "id": "btn-plugins",
+   "title": "3 个插件可更新",
+   "kind": "mask-span",
+   "detail": "Bazaar.svg\"",
+   "box": [
+    14,
+    14
+   ],
+   "fontSize": "13px",
+   "w": 30,
+   "h": 30,
+   "color": "rgb(93, 106, 95)"
+  },
+  {
+   "id": "btn-settings",
+   "title": "设置",
+   "kind": "mask-span",
+   "detail": "Settings.svg\"",
+   "box": [
+    14,
+    14
+   ],
+   "fontSize": "13px",
+   "w": 30,
+   "h": 30,
+   "color": "rgb(93, 106, 95)"
+  },
+  {
+   "id": "btn-theme",
+   "title": "切换主题",
+   "kind": "mask-span",
+   "detail": "Dark.svg\"",
+   "box": [
+    14,
+    14
+   ],
+   "fontSize": "13px",
+   "w": 30,
+   "h": 30,
+   "color": "rgb(93, 106, 95)"
+  }
+ ]
+}
+saved probe-toolbar-icons.png
+== 页面异常/错误 == 无

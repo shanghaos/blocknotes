@@ -1,0 +1,11 @@
+== 1. 多标题文档打开 → 默认展开 ==
+{"view":"doc","docId":"20261215215743-97b87c4","outlineLen":28,"open":true,"tab":"outline","pressed":"true"}
+判定1（自动展开）: PASS
+== 2. 手动收起后换多标题文档 → 不复活（会话抑制）==
+{"closed":{"view":"doc","docId":"20261215215743-97b87c4","outlineLen":28,"open":false,"tab":null,"pressed":"false"},"emptyDoc":{"view":"doc","docId":"20260101000000-welcome","outlineLen":0,"open":false,"tab":null,"pressed":"false"},"multiAgain":{"view":"doc","docId":"20261215215743-97b87c4","outlineLen":28,"open":false,"tab":null,"pressed":"false"}}
+判定2（收起后不复活）: PASS
+== 3. 刷新（新会话）→ 抑制重置，恢复默认展开 ==
+{"view":"doc","docId":"20261215215743-97b87c4","outlineLen":28,"open":true,"tab":"outline","pressed":"true"}
+判定3（刷新恢复默认）: PASS
+总判定: ALL PASS
+== 页面异常 == 无

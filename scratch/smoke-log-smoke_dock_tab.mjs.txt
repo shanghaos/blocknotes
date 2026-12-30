@@ -1,0 +1,52 @@
+  ok S0 页面加载零异常
+  ok S0 思源方言 addDock 面板（同步助手 + 思源夹具）一律页签形态
+  ok S0 原生方言缺省仍是设置形态，声明 open:tab 才是页签
+  ok S0 原生页签形态的既有插件不受影响
+  ok S1 思源面板的 dock 提示不再带「在设置中打开」
+  ok S1 原生设置形态的 dock 提示仍带「在设置中打开」
+  ok S2 点 dock 图标开主区页签、设置浮层不弹
+  ok S2 页签栏出现同名页签
+  ok S2 面板只挂在主区页签里
+  ok S2 同步助手页不限宽（铺满主区）
+  ok S2 「立即同步」按钮的图标是常规尺寸
+  ok S2 插件页签视图不渲染面包屑行
+  ok S3 设置导航不再列页签形态的插件面板
+  ok S3 原生 settings 形态的面板仍在设置导航里
+  ok S3 设置不接管页签形态的面板（面板仍在页签里）
+  ok S4 思源夹具的 dock 面板开在主区页签
+  ok S4 其他思源面板仍收成一栏（豁免不外溢）
+  ok S4 面板只初始化一次
+  ok S4 页签里的面板照常交互（保存生效）
+  ok S4 切到文档再切回：页签还在，面板与已填内容保留
+  ok S5 插件管理「配置」：页签形态收起设置浮层、激活主区页签
+  ok S5 插件管理「配置」：settings 形态照旧开在设置里
+  ok S5 设置不把页签形态的面板搬走
+  ok S6 两个插件页签都开着
+  ok S6 激活夹具页签：它的面板显示，同步助手的面板隐藏
+  ok S6 切到同步助手页签：反过来，夹具面板隐藏
+  ok S6 切回来面板仍是原实例（没有重建）
+  ok S7 重载后仍在的插件页签保留
+  ok S7 当前页签的面板换成新实例
+  ok S7.5 停在插件页签时页签清单已落盘
+  ok S7.5 刷新后插件页签原样保留（含归属字段）
+  ok S7.5 刷新后停在原插件页签、面板挂回（残留 hash 不抢视图）
+  ok S7.5 停在文档时刷新：回文档视图，插件页签仍在页签栏
+DBG pre-open {"s":false,"saved":null,"v":"doc","ls":"{\"tabs\":[{\"key\":\"siyuan-notehelpernotehelper_sync_dock\",\"title\":\"笔记同步助手\",\"icon\":\"iconNoteSync\",\"plugin\":\"siyuan-notehelper\"},{\"key\":\"siyuan-dock-fixturecfg\",\"title\":\"思源面板夹具\",\"icon\":\"iconDockFixture\",\"plugin\":\"siyuan-dock-fixture\"}],\"activeKey\":\"siyuan-notehelpernotehelper_sync_dock\",\"active\":null,\"settingsTabOpen\":false,\"settingsTabActive\":false}"}
+  FAIL S7.6 停在设置页签时刷新：页签还在、仍停在设置视图 {"tabs":["siyuan-notehelpernotehelper_sync_dock","siyuan-dock-fixturecfg"]}
+file:///E:/workspace/Project/blocknotes/smoke/smoke_dock_tab.mjs:112
+        msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
+                           ^
+
+Error: Object reference chain is too long
+    at WebSocket.<anonymous> (file:///E:/workspace/Project/blocknotes/smoke/smoke_dock_tab.mjs:112:28)
+    at [nodejs.internal.kHybridDispatch] (node:internal/event_target:843:20)
+    at WebSocket.dispatchEvent (node:internal/event_target:776:26)
+    at fireEvent (node:internal/deps/undici/undici:14186:14)
+    at #onMessage (node:internal/deps/undici/undici:15474:9)
+    at Object.onMessage (node:internal/deps/undici/undici:15187:76)
+    at websocketMessageReceived (node:internal/deps/undici/undici:14190:15)
+    at node:internal/deps/undici/undici:14896:19
+    at node:internal/deps/undici/undici:14710:11
+    at afterWrite (node:internal/streams/writable:708:5)
+
+Node.js v24.16.0

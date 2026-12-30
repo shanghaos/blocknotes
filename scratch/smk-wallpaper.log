@@ -1,0 +1,106 @@
+[R0] 基线（暗色，未设背景）
+  ok 未设背景：无背景层、无 data-wallpaper 属性
+  ok 未设背景：暗色 .main 仍是实色 --bg
+  ok 未设背景：内核设置 background 为 null
+  ok 冒烟浏览器工作在「减少动态效果」下（宿主 matchMedia 为 true）
+[R1] REST
+  ok 拒收悬空资产 id（资产不存在）
+  ok 拒收非法资产 id
+  ok 拒收非对象取值
+  ok 拒收后设置不变
+[R2] 设置页粘贴 HTML
+  ok 外观页有动态背景行且状态为未设置
+  ok 应用后背景层挂出
+  ok 背景脚本在 iframe 里跑起来并回报
+  ok html 落 data-wallpaper=on 与 --wp-surface
+  ok 沙箱只有 allow-scripts（无 allow-same-origin）
+  ok srcdoc 的 CSP 抢在文档最前且 doctype 仍打头
+  ok CSP：网络与外链只放行 https，嵌套框架与表单全禁
+  ok 注入 CSP 不破坏标准模式
+  ok 设置指向已上传的资产
+  ok 资产以 text/html 伺服且落盘的是原文（不含注入的 CSP）
+  ok 设置行状态显示当前背景文件名
+  ok 设置行出实时预览（同款沙箱 + CSP）
+[R3] 暗色：表面与像素
+  ok 暗色 .topbar = 原色 70%（默认）
+  ok 暗色 .sy-dock-rail = 原色 70%（默认）
+  ok 暗色 .nb-pane = 原色 70%（默认）
+  ok 暗色 .dl-pane = 原色 70%（默认）
+  ok 暗色 .doc-area = 原色 70%（默认）
+  ok 暗色 .crumbs = 原色 70%（默认）
+  ok 暗色 .side-pane = 原色 70%
+  ok 暗色 .main 让位给背景（透明）
+  ok 暗色 .dl-head 吸顶头保持实色
+  ok 背景页的 CSS 动画在跑（动画时间前进、方块位置在变）
+  ok 壁纸不遵循「减少动态效果」：框架内 matchMedia 为 false、带守卫的动画照跑
+  ok 背景色由指令改写（红）
+  ok 缝隙处像素 = 背景色（背景全透出）
+  ok 纸面像素 = 纸色 70% + 背景 30%
+  ok 背景色由指令改写（蓝）
+  ok 换成蓝色后缝隙与纸面跟着变
+[R4] 面板不透明度
+  ok 拉满 100：纸面回到实色
+  ok 拉满 100：纸面像素 = 纸色，缝隙仍是背景
+  ok 拉到 40：纸面 40% 不透明
+  ok 拉到 40：纸面像素 = 纸色 40% + 背景 60%
+[R5] 暂停 / 恢复
+  ok 暂停：iframe 卸掉、属性撤回
+  ok 暂停：暗色 .main 回到实色（界面与未设背景一致）
+  ok 暂停：开关 aria-checked=false
+  ok 暂停：预览一并卸掉（不在后台多跑一份动画）
+  ok 暂停后设置仍在（不是清除）
+  ok 恢复：iframe 挂回
+  ok 恢复：预览回来
+[R6] 亮色主题
+  ok 亮色 .topbar = 原色 70%
+  ok 亮色 .sy-dock-rail = 原色 70%
+  ok 亮色 .nb-pane = 原色 70%
+  ok 亮色 .dl-pane = 原色 70%
+  ok 亮色 .doc-area = 原色 70%
+  ok 亮色 .dl-head 保持实色
+  ok 亮色：缝隙像素 = 背景色
+  ok 亮色：纸面像素 = 纸色 70% + 背景 30%
+[R7] 刷新 / 选文件 / 拒收网址
+  ok 刷新后背景仍在（设置与资产都在内核）
+  ok 刷新后滑杆取值仍在（本机偏好，默认 70）
+  ok 选择本地 HTML 文件即换背景
+  ok 状态行显示文件名
+  ok 粘贴网址被拒并提示
+[R8] 安全探针
+  ok 探针页回报齐全
+  ok 不透明源：location.origin 为 null
+  ok 读不到 localStorage
+  ok 读不到宿主文档
+  ok 读不到顶层地址
+  ok 弹窗被沙箱拦下
+  ok fetch 打不到内核
+  ok fetch 打不到金丝雀
+  ok fetch 打不到无 CORS 的回环端点（内核同构）
+  ok sendBeacon 发不出去（金丝雀无 /beacon）
+  ok img 外链被拦
+  ok script 外链被拦
+  ok style 外链被拦
+  ok video 外链被拦
+  ok XHR 被拦
+  ok WebSocket 连不上
+  ok 金丝雀只收到框架自导航（CSP 管不到的已知残缺）
+  ok 对照组（无 CSP）：fetch/img/script/style/beacon 全部打到金丝雀
+  ok 对照组：打往无 CORS 回环端点的请求同样送达（响应读不到）
+[R9] 资产缺失
+  ok 背景资产落在空间 assets/ 下
+  ok 资产文件不在：不挂背景、撤属性
+  ok 设置行报「找不到」并保留文件名
+[R10] 手机壳
+  ok 手机壳：设了背景也不挂背景层
+  ok 手机壳：面板仍实色（样式按壳门控）
+[R11] 清除
+  ok 清除后内核设置为 null
+  ok 清除后预览一并消失（设置页还开着）
+  ok 清除后无背景层、无属性
+  ok 清除后各表面计算样式与基线逐项相等
+  ok 清除后状态行回到未设置
+  ok 全程零页面异常
+截图：C:\Users\shang\AppData\Local\Temp\bn-wallpaper-shots-y5mStJ
+
+通过 90 项，全绿 ✓
+WALLPAPER-EXIT=0

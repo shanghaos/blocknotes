@@ -1,0 +1,10 @@
+{
+  "mcp": {
+    "servers": {
+      "blocknotes": {
+        "command": "E:/workspace/Project/blocknotes/bin/blocknotes.exe",
+        "args": ["mcp"]
+      }
+    }
+  }
+}

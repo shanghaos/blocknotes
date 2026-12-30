@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800" viewBox="0 0 800 800">
+  <defs>
+    <linearGradient id="seal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#CC5E4E"/>
+      <stop offset="0.6" stop-color="#B94A3C"/>
+      <stop offset="1" stop-color="#9E372C"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.3" cy="0.2" r="0.9">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="800" height="800" fill="url(#seal)"/>
+  <rect width="800" height="800" fill="url(#glow)"/>
+  <rect x="192" y="192" width="416" height="416" rx="96" fill="none" stroke="#FFF6F0" stroke-opacity="0.48" stroke-width="6"/>
+  <text x="400" y="406" text-anchor="middle" dominant-baseline="central"
+        font-family="Microsoft YaHei UI, Microsoft YaHei, PingFang SC, sans-serif"
+        font-size="272" font-weight="800" fill="#FFF9F5">印</text>
+  <rect x="626" y="590" width="32" height="32" rx="9" fill="#CFE6EE" opacity="0.92" transform="rotate(12 642 606)"/>
+</svg>

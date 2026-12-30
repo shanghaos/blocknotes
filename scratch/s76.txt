@@ -1,0 +1,53 @@
+429-  check("S7.5 刷新后插件页签原样保留（含归属字段）",
+430-    resumed && afterReloadTabs.length === 2 && afterReloadTabs.includes(NOTE_KEY) && afterReloadTabs.includes(SY_KEY),
+431-    JSON.stringify({ tabs: afterReloadTabs, view: await view() }));
+432-  check("S7.5 刷新后停在原插件页签、面板挂回（残留 hash 不抢视图）",
+433-    resumed && panelBack && Boolean(await hasTab(NOTE_KEY)), JSON.stringify({ panelBack }));
+434-  // 文档视图侧不回归：切到文档，刷新后回文档视图，插件页签仍在页签栏（active 不残留）
+435-  await cdp.eval(`window.__bnApp.openDoc(window.__bnApp.tabs[0].docId)`);
+436-  await waitFor(async () => await cdp.eval(`window.__bnApp.view === "doc"`), 8000, 100);
+437-  await cdp.send("Page.reload", { ignoreCache: true });
+438-  const backToDoc = await waitFor(async () => await cdp.eval(
+439-    `window.__bnApp && window.__bnApp.view === "doc" && (window.__bnApp.pluginTabs || []).length === 2`), 25000, 300);
+440-  check("S7.5 停在文档时刷新：回文档视图，插件页签仍在页签栏", backToDoc, JSON.stringify({ tabs: await tabKeys() }));
+441:  // ---------- S7.6 刷新：设置页签同样持久化（随插件页签同一个 key），停在它上面刷新原样回来 ----------
+442-  console.log("DBG pre-open", await cdp.eval(`JSON.stringify({ s: window.__bnApp.settingsTabOpen, saved: window.__bnApp.savedSettingsTabActive, v: window.__bnApp.view, ls: localStorage.getItem("bn.plugin-tabs.v1") })`));
+443-  await cdp.eval(`window.__bnApp.openSettingsTab()`);
+444-  await waitFor(async () => await cdp.eval(`window.__bnApp.view === "settings"`), 6000, 100);
+445-  await cdp.send("Page.reload", { ignoreCache: true });
+446-  const settingsBack = await waitFor(async () => await cdp.eval(
+447-    `window.__bnApp && window.__bnApp.view === "settings" && window.__bnApp.settingsTabOpen === true`), 25000, 300);
+448-  await sleep(600);
+449:  check("S7.6 停在设置页签时刷新：页签还在、仍停在设置视图",
+450-    settingsBack && Boolean(await cdp.eval(`document.querySelector('#tabs .tab--settings.active')`))
+451-    && (await tabKeys()).length === 2, JSON.stringify({ tabs: await tabKeys() }));
+452-  // 停在文档、设置页签开着（未激活）时刷新：回文档视图，设置页签仍在页签栏
+453-  await cdp.eval(`window.__bnApp.openDoc(window.__bnApp.tabs[0].docId)`);
+454-  await waitFor(async () => await cdp.eval(`window.__bnApp.view === "doc"`), 8000, 100);
+455-  await cdp.send("Page.reload", { ignoreCache: true });
+456-  const settingsIdle = await waitFor(async () => await cdp.eval(
+457-    `window.__bnApp && window.__bnApp.view === "doc" && window.__bnApp.settingsTabOpen === true`), 25000, 300);
+458-  await sleep(600);
+459:  check("S7.6 停在文档时刷新：回文档视图，设置页签仍在页签栏",
+460-    settingsIdle && !await cdp.eval(`document.querySelector('#tabs .tab--settings.active')`)
+461-    && Boolean(await cdp.eval(`document.querySelector('#tabs .tab--settings')`)), JSON.stringify({ tabs: await tabKeys() }));
+462-  // 关掉设置页签后刷新不复活
+463-  await cdp.eval(`window.__bnApp.closeSettingsTab()`);
+464-  await cdp.send("Page.reload", { ignoreCache: true });
+465-  const settingsGone = await waitFor(async () => await cdp.eval(
+466-    `window.__bnApp && window.__bnApp.settingsTabOpen === false && !document.querySelector('#tabs .tab--settings')`), 25000, 300);
+467:  check("S7.6 关掉设置页签后刷新不复活", settingsGone, JSON.stringify({ tabs: await tabKeys() }));
+468-  await activateChip(NOTE_KEY); // 回到同步助手页签，保持 S8 的前置（当前页签是同步助手）
+469-  await waitView(NOTE_KEY);
+470-  await openManager(); // reload 刷掉了 S7 留下的设置浮层，S8 的停用开关在里面，重开补回前置
+471-
+472-  // ---------- S8 停用插件：dock 与它的页签一并收掉 ----------
+473-  const destroysBefore = await cdp.eval(`window.__syFixture.destroys`);
+474-  await cdp.eval(`document.querySelector('[data-plugin-name="${SY_NAME}"] [role="switch"]')?.click()`);
+475-  const disabled = await waitFor(async () => await cdp.eval(
+476-    `!document.querySelector(${JSON.stringify(q(SY_KEY))}) && !document.querySelector('#tabs .tab[data-plugin-tab="${SY_KEY}"]') && !document.querySelector('[data-plugin-name="${SY_NAME}"] [role="switch"]')?.disabled`,
+477-  ), 15000, 200);
+478-  check("S8 停用插件后移除 dock 与它的页签", disabled && !(await tabKeys()).includes(SY_KEY), JSON.stringify({ tabs: await tabKeys(), view: await view() }));
+479-  check("S8 停用时面板已销毁", await cdp.eval(`window.__syFixture.destroys === ${destroysBefore + 1}`), await cdp.eval(`JSON.stringify(window.__syFixture)`));
+480-  check("S8 别的插件页签不受影响", (await tabKeys()).includes(NOTE_KEY));
+481-

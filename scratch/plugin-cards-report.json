@@ -1,0 +1,146 @@
+{
+  "report": {
+    "checks": [
+      {
+        "name": "已装行挂上 cfg-installed-row 且有多枚",
+        "ok": true,
+        "extra": "count=12"
+      },
+      {
+        "name": "卡片圆角 12px",
+        "ok": true,
+        "extra": "12px"
+      },
+      {
+        "name": "卡片四边 1px 实线描边",
+        "ok": true,
+        "extra": "1px solid rgb(220, 226, 234)"
+      },
+      {
+        "name": "卡片底色是 --card（亮色 #f8fafc）",
+        "ok": true,
+        "extra": "rgb(248, 250, 252)"
+      },
+      {
+        "name": "卡片外边距 10px 12px",
+        "ok": true,
+        "extra": "10px 12px"
+      },
+      {
+        "name": "末张卡片仍保留完整下描边",
+        "ok": true,
+        "extra": "solid"
+      },
+      {
+        "name": "相邻卡片间距 10px（块流上下外边距塌缩）",
+        "ok": true,
+        "extra": "[{\"x\":512,\"y\":474.546875,\"w\":635,\"h\":172.8125},{\"x\":512,\"y\":657.359375,\"w\":635,\"h\":131.4375},{\"x\":512,\"y\":798.796875,\"w\":635,\"h\":131.4375}]"
+      },
+      {
+        "name": "市场卡片挂上网格多列（默认宽度 2 列）",
+        "ok": true,
+        "extra": "310.5px 310.5px"
+      },
+      {
+        "name": "市场卡片圆角 12px、--card 底",
+        "ok": true,
+        "extra": "12px rgb(248, 250, 252)"
+      },
+      {
+        "name": "同行卡片等高、列间 10px",
+        "ok": true,
+        "extra": "[{\"x\":514,\"y\":528,\"w\":311,\"h\":191},{\"x\":835,\"y\":528,\"w\":311,\"h\":191},{\"x\":514,\"y\":728,\"w\":311,\"h\":182},{\"x\":835,\"y\":728,\"w\":311,\"h\":182},{\"x\":514,\"y\":920,\"w\":311,\"h\":172},{\"x\":835,\"y\":920,\"w\":311,\"h\":172}]"
+      },
+      {
+        "name": "安装钮沉底通栏（宽 ≥ 96px 且占卡片主体）",
+        "ok": true,
+        "extra": "btn=281"
+      },
+      {
+        "name": "市场卡片数量与目录一致",
+        "ok": true,
+        "extra": "count=15"
+      }
+    ],
+    "shot": "E:\\workspace\\Project\\blocknotes\\scratch\\plugin-cards.png",
+    "marketShot": "E:\\workspace\\Project\\blocknotes\\scratch\\plugin-market-cards.png"
+  },
+  "styles": {
+    "count": 12,
+    "radius": "12px",
+    "border": "1px solid rgb(220, 226, 234)",
+    "background": "rgb(248, 250, 252)",
+    "margin": "10px 12px",
+    "padding": "12px 14px",
+    "rects": [
+      {
+        "x": 512,
+        "y": 474.546875,
+        "w": 635,
+        "h": 172.8125
+      },
+      {
+        "x": 512,
+        "y": 657.359375,
+        "w": 635,
+        "h": 131.4375
+      },
+      {
+        "x": 512,
+        "y": 798.796875,
+        "w": 635,
+        "h": 131.4375
+      }
+    ],
+    "panel": {
+      "w": 661
+    },
+    "marketRowsStillRows": "solid"
+  },
+  "market": {
+    "count": 15,
+    "columns": "310.5px 310.5px",
+    "radius": "12px",
+    "background": "rgb(248, 250, 252)",
+    "rects": [
+      {
+        "x": 514,
+        "y": 528,
+        "w": 311,
+        "h": 191
+      },
+      {
+        "x": 835,
+        "y": 528,
+        "w": 311,
+        "h": 191
+      },
+      {
+        "x": 514,
+        "y": 728,
+        "w": 311,
+        "h": 182
+      },
+      {
+        "x": 835,
+        "y": 728,
+        "w": 311,
+        "h": 182
+      },
+      {
+        "x": 514,
+        "y": 920,
+        "w": 311,
+        "h": 172
+      },
+      {
+        "x": 835,
+        "y": 920,
+        "w": 311,
+        "h": 172
+      }
+    ],
+    "btnWidthVsCard": 281,
+    "emptySpans": "none"
+  }
+}

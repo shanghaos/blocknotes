@@ -1,0 +1,605 @@
+/* 手机壳样式。全部限定在 :root[data-shell="mobile"] 之下（判定见 mobile/shell.js），
+ * 桌面壳不受影响；色值一律取 theme.css 令牌，这里不写主题色字面量。
+ *
+ * 版式：一屏一纸，只在顶部留一行（顶栏 44pt + 安全区）。其余一切都从纸缘掀起
+ * （底部面板）或垫在纸下（导航页）。原 style.css 里 ≤640px 的媒体查询补丁块
+ * （抽屉 / 两行顶栏 / 页签横滚）已并入这里并按新结构重写。
+ *
+ * 层叠：本文件随 JS 包注入，排在 <link> 的 style.css 之后；需要压过行内样式的地方
+ * （RightPane 浮卡的落点 / 高度）用 !important，其余靠壳属性的特异性。 */
+
+:root[data-shell="mobile"] {
+  /* 顶栏总高（含刘海）；底部面板与面板页据此留位 */
+  --m-topbar-h: calc(44px + env(safe-area-inset-top, 0px));
+  /* 底部面板的高度档位：约占六成屏，键盘弹出时贴着可视视口收 */
+  --m-sheet-h: min(62dvh, calc(var(--vv-height, 100dvh) - var(--m-topbar-h) - 24px));
+  /* 触屏：系统点按高亮交给各控件的 :active 态，横竖屏切换不自动放大文字 */
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* ---------- 页框与文档页 ---------- */
+:root[data-shell="mobile"] #root { border: 0; }
+/* 凹角托槽属于三栏桌面构图 */
+:root[data-shell="mobile"] .app-body::before { content: none; }
+/* .main 的 rise 入场残留 identity 矩阵，会让 fixed 子元素（底部面板）以 .main 为包含块
+   而变窄；手机壳停用该入场，文档页平移靠下面的 transform（合上后回到 none） */
+:root[data-shell="mobile"] .main { animation: none; z-index: 1; }
+/* 双窗对照退化为单栏：镜像栏与分隔条隐藏，主栏顶上 */
+:root[data-shell="mobile"] .split-workspace,
+:root[data-shell="mobile"] .split-workspace.split-single { display: contents; }
+:root[data-shell="mobile"] .split-pane.split-main { flex: 1 1 auto; }
+:root[data-shell="mobile"] .split-pane.split-mirror,
+:root[data-shell="mobile"] .split-handle { display: none; }
+
+/* 文档页：导航页打开时整页右滑让出下层；合上滑回 */
+:root[data-shell="mobile"] .m-doc-page { transition: transform var(--motion-normal) var(--ease-standard); }
+:root[data-shell="mobile"] .app-body:has(> .m-nav.is-open) > .m-doc-page { transform: translateX(100%); }
+
+/* ---------- 顶栏 ---------- */
+:root[data-shell="mobile"] .m-topbar {
+  /* 压在底部面板的墨纱之上：面板开着时标题位的页签仍可点 */
+  position: relative; z-index: 110; flex: none;
+  display: flex; align-items: center; gap: 2px;
+  height: var(--m-topbar-h); padding: env(safe-area-inset-top, 0px) 4px 0;
+  background: var(--panel);
+}
+:root[data-shell="mobile"] .m-btn {
+  flex: none; width: 44px; height: 44px; display: grid; place-items: center;
+  border-radius: 12px; color: var(--fg); font-size: 18px;
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+:root[data-shell="mobile"] .m-btn:active { background: var(--sel); }
+:root[data-shell="mobile"] .m-btn .icon-svg { width: 20px; height: 20px; }
+:root[data-shell="mobile"] .m-title {
+  flex: 1 1 auto; min-width: 0; height: 44px; padding: 0 6px;
+  text-align: left; font-size: 17px; font-weight: 600; color: var(--fg);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+:root[data-shell="mobile"] .m-title:active { color: var(--fg-mute); }
+
+/* 朱文方印：助手入口。与聊天面板的 .agent-seal 同一造型（朱砂描边 + 朱砂字 +
+   盖印倾角 + 纸色内环），按顶栏刻度缩小；按下即盖印 */
+:root[data-shell="mobile"] .m-seal {
+  flex: none; width: 44px; height: 44px; display: grid; place-items: center;
+  padding: 0; border-radius: 12px;
+}
+:root[data-shell="mobile"] .m-seal:active { background: var(--sel); }
+:root[data-shell="mobile"] .m-seal-glyph {
+  display: grid; place-items: center; width: 26px; height: 26px;
+  border: 1.5px solid var(--accent); border-radius: 5px;
+  color: var(--accent); background: var(--accent-soft);
+  font-family: var(--font-mono); font-size: 15px; font-weight: 700; line-height: 1;
+  transform: rotate(-6deg);
+  box-shadow: inset 0 0 0 1.5px var(--card);
+  user-select: none;
+  transition: transform var(--motion-press) var(--ease-standard);
+}
+:root[data-shell="mobile"] .m-seal:active .m-seal-glyph { transform: rotate(-6deg) scale(0.86); }
+:root[data-shell="mobile"] .m-seal[aria-expanded="true"] .m-seal-glyph { background: var(--sel); }
+
+/* 分段控件：底部面板（大纲 / 反链 / 历史）的页签，顶在标题位 */
+:root[data-shell="mobile"] .m-seg {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 2px;
+  height: 36px; margin: 0 4px; padding: 2px; border-radius: 10px;
+  background: var(--rp-track);
+}
+:root[data-shell="mobile"] .m-seg-btn {
+  position: relative; flex: 1 1 0; min-width: 0; height: 32px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  border-radius: 8px; color: var(--fg-mute); font-size: 13px;
+}
+:root[data-shell="mobile"] .m-seg-btn.active {
+  background: var(--card); color: var(--fg); font-weight: 600;
+  box-shadow: var(--shadow-soft);
+}
+/* 朱笔顶线：当前项上的一笔（与桌面活动页签同款描画） */
+:root[data-shell="mobile"] .m-seg-btn.active::after,
+:root[data-shell="mobile"] .m-chip.active::after {
+  content: ""; position: absolute; left: 10px; right: 10px; top: 0; height: 2px;
+  border-radius: 1px; background: var(--accent);
+  transform-origin: left center;
+  animation: ink-line var(--motion-normal) var(--ease-enter) both;
+}
+
+/* 底部面板后面的墨纱：点一下收起面板 */
+:root[data-shell="mobile"] .m-scrim {
+  position: fixed; inset: 0; z-index: 90; background: var(--overlay);
+  animation: m-fade-in var(--motion-fast) var(--ease-standard) both;
+}
+@keyframes m-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes sheet-up {
+  from { opacity: 0; transform: translateY(24px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---------- 导航页（垫在文档页下） ---------- */
+:root[data-shell="mobile"] .m-nav {
+  position: absolute; inset: 0; z-index: 0;
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--panel);
+  padding-top: env(safe-area-inset-top, 0px);
+  /* 合上时停在 -30%：文档页滑走时它带着视差跟进 */
+  transform: translateX(-30%); visibility: hidden;
+  transition: transform var(--motion-normal) var(--ease-standard),
+    visibility 0s linear var(--motion-normal);
+}
+:root[data-shell="mobile"] .m-nav.is-open { transform: none; visibility: visible; transition-delay: 0s, 0s; }
+:root[data-shell="mobile"] .m-nav-head { flex: none; display: flex; align-items: center; gap: 2px; height: 44px; padding: 0 4px; }
+:root[data-shell="mobile"] .m-nav-title {
+  flex: 1 1 auto; min-width: 0; height: 44px; display: flex; align-items: center; padding: 0 6px;
+  text-align: left; font-size: 17px; font-weight: 600; color: var(--fg);
+  white-space: nowrap; overflow: hidden;
+}
+:root[data-shell="mobile"] .m-nav-title:active { color: var(--fg-mute); }
+:root[data-shell="mobile"] .m-nav-sub { margin-left: 6px; font-size: 14px; font-weight: 400; color: var(--fg-mute); }
+/* 两层横滑轨道：宽 200%，停在 docs 层时左移一半 */
+:root[data-shell="mobile"] .m-nav-track {
+  flex: 1 1 auto; min-height: 0; width: 200%; display: flex;
+  transition: transform var(--motion-normal) var(--ease-standard);
+}
+:root[data-shell="mobile"] .m-nav.is-docs .m-nav-track { transform: translateX(-50%); }
+:root[data-shell="mobile"] .m-nav-page { width: 50%; min-width: 0; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
+/* 层内滚动区（卡片网格 / 标签 / 书签 / 版本行都在这一个滚动容器里） */
+:root[data-shell="mobile"] .m-scroll {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+}
+:root[data-shell="mobile"] .m-nav .sb-ver { padding: 12px 16px 0; }
+
+/* ---------- 卡片（笔记本册页 / 笔记纸卡） ----------
+ * 版心左右各 16px，双列；≥480px（大屏手机竖持、折叠屏）三列。
+ * 卡面 = 主点击区（.m-card-hit，占满卡面）+ 右上角 ⋯（与主点击区平级，不嵌套按钮）。 */
+:root[data-shell="mobile"] .m-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
+  align-content: start; padding: 4px 16px 0;
+}
+@media (min-width: 480px) {
+  :root[data-shell="mobile"] .m-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+:root[data-shell="mobile"] .m-card {
+  position: relative; overflow: hidden;
+  border: 1px solid var(--border); border-radius: var(--radius-lg);
+  background: var(--card);
+  transition: border-color var(--motion-fast) var(--ease-standard), background-color var(--motion-fast) var(--ease-standard);
+}
+:root[data-shell="mobile"] .m-card:active { background: var(--sel); }
+:root[data-shell="mobile"] .m-card.is-active { border-color: var(--accent-ring); background: var(--accent-soft); }
+:root[data-shell="mobile"] .m-card-hit {
+  display: flex; flex-direction: column; width: 100%; min-height: 112px;
+  padding: 14px 14px 12px; gap: 8px; text-align: left; color: var(--fg);
+}
+:root[data-shell="mobile"] .m-card-name {
+  /* 标题最多两行；右侧让出 ⋯ 的位置 */
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  padding-right: 26px; word-break: break-word;
+  font-size: 15px; font-weight: 600; line-height: 1.35;
+}
+:root[data-shell="mobile"] .m-card-meta {
+  display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: auto;
+  font-size: 12px; color: var(--fg-mute); font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden;
+}
+:root[data-shell="mobile"] .m-card-meta > span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+:root[data-shell="mobile"] .m-card-menu {
+  position: absolute; top: 0; right: 0; width: 44px; height: 44px;
+  display: grid; place-items: center; border-radius: 12px;
+  color: var(--fg-mute); font-size: 18px; line-height: 1; opacity: 1;
+}
+:root[data-shell="mobile"] .m-card-menu:active { background: var(--sel); color: var(--fg); }
+:root[data-shell="mobile"] .m-empty {
+  grid-column: 1 / -1; padding: 32px 20px; text-align: center;
+  border: 1px dashed var(--border); border-radius: var(--radius-lg);
+  font-size: 14px; line-height: 1.6; color: var(--fg-mute);
+}
+
+/* 笔记本册页：左侧一条书脊（朱砂淡染）承载图标，右侧册名与计数 */
+:root[data-shell="mobile"] .m-nb-card .m-card-hit { flex-direction: row; gap: 12px; padding: 0 14px 0 0; min-height: 108px; }
+:root[data-shell="mobile"] .m-nb-spine {
+  flex: none; width: 46px; align-self: stretch; display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--accent);
+  border-right: 1px solid var(--accent-ring);
+}
+:root[data-shell="mobile"] .m-nb-spine .icon-svg,
+:root[data-shell="mobile"] .m-nb-spine img { width: 24px; height: 24px; }
+:root[data-shell="mobile"] .m-nb-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 14px 0 12px; }
+:root[data-shell="mobile"] .m-nb-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+/* 压角印：当前笔记本册页右下的一枚朱印，进层时盖下 */
+:root[data-shell="mobile"] .m-nb-seal {
+  flex: none; display: inline-grid; place-items: center; height: 20px; padding: 0 4px;
+  border: 1.5px solid var(--accent); border-radius: 4px;
+  color: var(--accent); background: var(--card);
+  font-family: var(--font-mono); font-size: 10px; font-weight: 700; line-height: 1; letter-spacing: 1px;
+  box-shadow: inset 0 0 0 1.5px var(--card);
+  transform: rotate(-6deg);
+  user-select: none;
+  animation: seal-press var(--motion-normal) var(--ease-enter) both;
+}
+@keyframes seal-press {
+  from { opacity: 0; transform: rotate(-14deg) scale(1.6); }
+  to { opacity: 1; transform: rotate(-6deg) scale(1); }
+}
+
+/* 笔记纸卡：图标在左上，标题居中，元信息沉底；置顶压一道朱笔顶线 */
+:root[data-shell="mobile"] .m-card-ico { flex: none; width: 28px; height: 28px; display: grid; place-items: center; font-size: 24px; color: var(--fg-mute); }
+:root[data-shell="mobile"] .m-card-ico .icon-svg,
+:root[data-shell="mobile"] .m-card-ico img { width: 26px; height: 26px; }
+:root[data-shell="mobile"] .m-doc-card.is-pinned::before {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px;
+  background: var(--accent);
+}
+/* 子级签：有子级的卡右下角，点它钻进去（整卡点击仍是打开本篇） */
+:root[data-shell="mobile"] .m-card-drill {
+  position: absolute; right: 8px; bottom: 9px; max-width: 50%;
+  display: inline-flex; align-items: center; gap: 0; height: 28px; padding: 0 7px 0 10px;
+  border-radius: 999px; background: var(--rp-track); color: var(--fg-mute);
+  font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+:root[data-shell="mobile"] .m-card.has-drill .m-card-meta { padding-right: 76px; }
+
+/* 标签 / 书签：册页网格之下的两节，签可换行平铺 */
+:root[data-shell="mobile"] .m-sec { padding: 22px 16px 0; }
+:root[data-shell="mobile"] .m-sec-head {
+  display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px;
+  font-size: 13px; font-weight: 600; color: var(--fg);
+}
+:root[data-shell="mobile"] .m-sec-count { font-size: 12px; font-weight: 400; color: var(--fg-mute); font-variant-numeric: tabular-nums; }
+:root[data-shell="mobile"] .m-tagcloud { display: flex; flex-wrap: wrap; gap: 8px; }
+:root[data-shell="mobile"] .m-tag { height: 34px; }
+:root[data-shell="mobile"] .m-tag-hash { color: var(--accent); font-weight: 700; }
+:root[data-shell="mobile"] .m-chip-count { color: var(--fg-mute); font-variant-numeric: tabular-nums; }
+
+/* 书脊：插件入口一横条，垫在导航页底部（与桌面 dock 栏同一份数据） */
+:root[data-shell="mobile"] .m-spine {
+  flex: none; display: flex; align-items: center; gap: 6px; overflow-x: auto;
+  padding: 6px 10px calc(6px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--border); scrollbar-width: none;
+}
+:root[data-shell="mobile"] .m-spine::-webkit-scrollbar,
+:root[data-shell="mobile"] .m-chips::-webkit-scrollbar { display: none; }
+:root[data-shell="mobile"] .m-spine .dock__item {
+  flex: none; width: 40px; height: 40px; border-radius: 10px;
+  /* 桌面 dock 图标为拖动排序关了滚动手势；这里只点不拖，让滚动条能拖 */
+  touch-action: manipulation;
+}
+:root[data-shell="mobile"] .m-spine .dock__item:active { background: var(--sel); color: var(--fg); }
+:root[data-shell="mobile"] .m-spine .dock__icon { width: 20px; height: 20px; }
+
+/* 芯片：一排可横滑的圆角签，「打开的」文档与文档面板入口共用 */
+:root[data-shell="mobile"] .m-chips {
+  flex: none; display: flex; gap: 8px; overflow-x: auto;
+  padding: 8px 12px; scrollbar-width: none;
+}
+:root[data-shell="mobile"] .m-chip {
+  position: relative; flex: none; display: inline-flex; align-items: center; gap: 6px;
+  height: 36px; padding: 0 12px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--card);
+  color: var(--fg-mute); font-size: 13px; white-space: nowrap;
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+:root[data-shell="mobile"] .m-chip:active { background: var(--sel); color: var(--fg); }
+:root[data-shell="mobile"] .m-chip.active { color: var(--accent); border-color: var(--accent-ring); background: var(--accent-soft); }
+:root[data-shell="mobile"] .m-chip.is-preview { font-style: italic; }
+:root[data-shell="mobile"] .m-chip:disabled { opacity: 0.45; }
+/* 面板 chips 的图标包字形与内置三键的 lucide SVG（size 17）同高 */
+:root[data-shell="mobile"] .m-chip .icon-svg { width: 17px; height: 17px; flex: none; }
+
+/* ---------- 底部面板（「更多」文档面板 / 命令式菜单共用） ---------- */
+:root[data-shell="mobile"] .m-sheet-overlay {
+  position: fixed; inset: 0; z-index: 130; background: var(--overlay);
+  display: flex; align-items: flex-end; justify-content: center;
+}
+:root[data-shell="mobile"] .m-sheet-overlay.is-closing { pointer-events: none; }
+:root[data-shell="mobile"] .m-sheet {
+  width: 100%; display: flex; flex-direction: column;
+  max-height: calc(var(--vv-height, 100dvh) - var(--m-topbar-h) - 12px);
+  background: var(--card); border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+:root[data-shell="mobile"] .m-sheet-grabber { flex: none; width: 100%; height: 22px; display: grid; place-items: center; touch-action: none; cursor: grab; }
+:root[data-shell="mobile"] .m-sheet-grabber::before { content: ""; width: 36px; height: 4px; border-radius: 2px; background: var(--border); }
+:root[data-shell="mobile"] .m-sheet-title { flex: none; padding: 0 20px 8px; font-size: 15px; font-weight: 600; color: var(--fg); }
+:root[data-shell="mobile"] .m-sheet-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 12px 8px; }
+:root[data-shell="mobile"] .m-sheet-cancel {
+  flex: none; margin: 4px 12px 10px; height: 44px; border-radius: 12px;
+  background: var(--bg); color: var(--fg); font-size: 15px; font-weight: 600;
+}
+:root[data-shell="mobile"] .m-sheet-cancel:active { background: var(--sel); }
+:root[data-shell="mobile"] .m-sheet .m-chips { padding: 4px 0 8px; }
+:root[data-shell="mobile"] .m-sheet .m-chip { height: 40px; font-size: 14px; }
+
+/* 一行动作：图标 + 文案（+ 当前态的 ✓） */
+:root[data-shell="mobile"] .m-sheet-section { padding: 4px 0; }
+:root[data-shell="mobile"] .m-sheet-heading { padding: 10px 10px 4px; font-size: 12px; color: var(--fg-mute); }
+:root[data-shell="mobile"] .m-row {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px;
+  padding: 0 10px; border-radius: 12px; text-align: left; font-size: 15px; color: var(--fg);
+}
+:root[data-shell="mobile"] .m-row:active { background: var(--sel); }
+:root[data-shell="mobile"] .m-row.is-current,
+:root[data-shell="mobile"] .m-row.is-current:active { color: var(--fg-mute); background: none; }
+:root[data-shell="mobile"] .m-row-ico { flex: none; width: 22px; display: inline-flex; align-items: center; justify-content: center; color: var(--fg-mute); font-size: 16px; }
+:root[data-shell="mobile"] .m-row-ico .icon-svg { width: 18px; height: 18px; }
+:root[data-shell="mobile"] .m-row-label { flex: 1 1 auto; min-width: 0; }
+:root[data-shell="mobile"] .m-row-state { color: var(--accent); font-weight: 700; }
+
+/* 命令式菜单（块菜单 / 笔记行菜单 / 排序菜单…）在面板里放大到触达尺寸 */
+:root[data-shell="mobile"] .m-sheet-quick { padding: 8px 8px 10px; border-bottom: 0; }
+:root[data-shell="mobile"] .m-sheet-quick .bn-menu-action { min-height: 64px; font-size: 13px; border-radius: 10px; }
+:root[data-shell="mobile"] .m-sheet-quick .bn-menu-action:active:not(:disabled) { background: var(--sel); transform: none; }
+:root[data-shell="mobile"] .m-sheet-quick .bn-menu-action-icon svg { width: 22px; height: 22px; }
+:root[data-shell="mobile"] .m-sheet-list { width: 100%; max-height: none; overflow: visible; padding: 0 0 4px; } /* 桌面浮层的定宽（280px）不带进整宽面板 */
+:root[data-shell="mobile"] .m-sheet-list .bn-float-item {
+  min-height: 48px; padding: 0 12px; border-radius: 12px; font-size: 15px;
+}
+:root[data-shell="mobile"] .m-sheet-list .bn-float-item:active:not(.disabled) { background: var(--sel); }
+:root[data-shell="mobile"] .m-sheet-list .bn-float-item.danger:active { background: var(--accent-soft); }
+:root[data-shell="mobile"] .m-sheet-list .bn-float-sep { margin: 6px 4px; }
+/* 「在右侧栏打开」是桌面动作：手机壳没有右侧栏，快捷条里不出现 */
+:root[data-shell="mobile"] .m-sheet-quick .bn-menu-action[data-menu-action="panel-right"] { display: none; }
+
+/* ---------- 面板宿主：RightPane 的两种形态（只写样式，不动组件） ----------
+   sheet = 大纲 / 反链 / 历史 / 白板元素：整宽底部面板，从纸缘掀起；
+   page  = 面板槽位（助手等）：顶栏之下整高的一页。
+   行内样式来自桌面的浮卡模型（落点 / 高度），手机壳上一律不适用，故用 !important。 */
+:root[data-shell="mobile"] .workarea[data-rp-side] .doc-area { margin-left: 0; margin-right: 0; }
+:root[data-shell="mobile"] .main[data-rp-side] { --rp-reserve: 0px; }
+:root[data-shell="mobile"] .workarea[data-m-pane] .rightpane {
+  position: fixed !important; z-index: 100;
+  width: auto !important; max-width: none !important;
+  transition: none; box-shadow: none;
+}
+:root[data-shell="mobile"] .workarea[data-m-pane] .rightpane .rp-scroll-tools,
+:root[data-shell="mobile"] .workarea[data-m-pane] .rightpane .rp-resize-handle,
+:root[data-shell="mobile"] .workarea[data-m-pane] .rightpane .rp-resize-corner,
+:root[data-shell="mobile"] .workarea[data-m-pane] .rightpane #rp-pin,
+:root[data-shell="mobile"] .workarea[data-m-pane] .rightpane #rp-switch-side { display: none; }
+:root[data-shell="mobile"] .workarea[data-m-pane] .rightpane .rp-pane-slot { height: 100%; }
+:root[data-shell="mobile"] .workarea[data-m-pane] .rightpane .rp-tool { width: 36px; height: 36px; }
+:root[data-shell="mobile"] .workarea[data-m-pane] .rightpane .rp-outline,
+:root[data-shell="mobile"] .workarea[data-m-pane] .rightpane .rp-backlink,
+:root[data-shell="mobile"] .workarea[data-m-pane] .rightpane .rp-whiteboard-item { min-height: 44px; }
+:root[data-shell="mobile"] .workarea[data-m-pane] .rightpane .rp-outline:active,
+:root[data-shell="mobile"] .workarea[data-m-pane] .rightpane .rp-backlink:active,
+:root[data-shell="mobile"] .workarea[data-m-pane] .rightpane .rp-whiteboard-item:active { background: var(--sel); }
+
+:root[data-shell="mobile"] .workarea[data-m-pane="sheet"] .rightpane {
+  left: 0 !important; right: 0 !important; top: auto !important; bottom: 0 !important;
+  height: var(--m-sheet-h) !important; max-height: var(--m-sheet-h) !important;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0; border-bottom: 0;
+  background: var(--card);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  animation: sheet-up var(--motion-normal) var(--ease-enter) both;
+}
+/* 抓手只是视觉提示：面板的高度档位固定 */
+:root[data-shell="mobile"] .workarea[data-m-pane="sheet"] .rightpane::before {
+  content: ""; position: absolute; top: 8px; left: 50%; margin-left: -18px;
+  width: 36px; height: 4px; border-radius: 2px; background: var(--border);
+}
+:root[data-shell="mobile"] .workarea[data-m-pane="sheet"] .rightpane .rp-head {
+  padding: 16px 6px 4px 14px; border-radius: 0;
+  cursor: default; touch-action: auto; user-select: auto;
+}
+:root[data-shell="mobile"] .workarea[data-m-pane="sheet"] .rightpane .rp-body { overscroll-behavior: contain; }
+
+:root[data-shell="mobile"] .workarea[data-m-pane="page"] .rightpane {
+  left: 0 !important; right: 0 !important;
+  top: var(--m-topbar-h) !important; bottom: var(--kbd-inset, 0px) !important;
+  height: auto !important; max-height: none !important;
+  border-radius: 0; border: 0; z-index: 15;
+  background: var(--card);
+  animation: none;
+}
+/* 面板页自带顶栏（返回 + 标题）：面板头部整行让位 */
+:root[data-shell="mobile"] .workarea[data-m-pane="page"] .rightpane .rp-head { display: none; }
+:root[data-shell="mobile"] .workarea[data-m-pane="page"] .rightpane .rp-body { padding: 0; }
+
+/* ---------- 正文压缩（沿用原 ≤640px 的刻度） ---------- */
+:root[data-shell="mobile"] .doc-area,
+:root[data-shell="mobile"] .doc-area.is-full-width { --doc-inline-padding: 14px; }
+:root[data-shell="mobile"] .doc-title-row { padding-top: 16px; }
+:root[data-shell="mobile"] .doc-title { font-size: 24px; }
+:root[data-shell="mobile"] .doc-area > .markdown-note { padding: 0 var(--doc-inline-padding) 14px; }
+:root[data-shell="mobile"] .md-toolbar { flex-wrap: wrap; }
+:root[data-shell="mobile"] .md-help-toggle { margin-left: auto; }
+:root[data-shell="mobile"] .md-format-tools {
+  order: 3; width: 100%; margin-left: 0; padding-left: 0; padding-top: 6px;
+  border-left: 0; border-top: 1px solid var(--border-faint); overflow-x: auto;
+}
+:root[data-shell="mobile"] .md-help-grid { grid-template-columns: minmax(0, 1fr); }
+:root[data-shell="mobile"] .md-highlight-wrap,
+:root[data-shell="mobile"] .md-source-editor textarea { padding: 12px; font-size: 16px; }
+:root[data-shell="mobile"] .markdown-preview { padding: 14px 14px 30vh; }
+:root[data-shell="mobile"] .md-view-switch button,
+:root[data-shell="mobile"] .md-help-toggle { min-height: 36px; }
+:root[data-shell="mobile"] .md-format-tools button { width: 34px; height: 34px; }
+:root[data-shell="mobile"] .doc-icon-btn { width: 32px; height: 32px; font-size: 22px; }
+:root[data-shell="mobile"] .doc-icon-glyph .icon-svg { width: 20px; height: 20px; }
+:root[data-shell="mobile"] .doc-area.is-whiteboard > .doc-title-row { padding: 9px 12px 7px; }
+:root[data-shell="mobile"] .doc-area.is-whiteboard .doc-title { font-size: 20px; }
+:root[data-shell="mobile"] .doc-area.is-whiteboard > .whiteboard-note { padding: 0; }
+:root[data-shell="mobile"] .subdocs-preview { padding-top: 20px; }
+
+/* ---------- 悬停不可达的控件常显 + 触屏刻度 ---------- */
+:root[data-shell="mobile"] .sb-nb-plus,
+:root[data-shell="mobile"] .sb-nb-menu,
+:root[data-shell="mobile"] .sb-doc-menu,
+:root[data-shell="mobile"] .bn-code-head,
+:root[data-shell="mobile"] .bn-table-bar { opacity: 1; }
+:root[data-shell="mobile"] .bn-code-head { position: static; justify-content: flex-end; padding: 6px 10px 0; }
+:root[data-shell="mobile"] .bn-code-head button { padding: 3px 10px; }
+:root[data-shell="mobile"] .bn-table-bar { flex-wrap: wrap; }
+/* 块标：聚焦 / 选中该块时在其右上角浮出的胶囊；拖拽柄依赖 HTML5 DnD，触屏不可用，隐藏，
+   块菜单改由胶囊里的 ⋯ 打开 */
+:root[data-shell="mobile"] .bn-gut-handle { display: none; }
+:root[data-shell="mobile"] .bn-gut-menu { display: inline-block; }
+:root[data-shell="mobile"] .bn-gut {
+  left: auto; right: 2px; top: 1px; z-index: 3;
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 999px; padding: 1px 3px;
+  box-shadow: var(--shadow-soft);
+}
+:root[data-shell="mobile"] .bn-gut button { padding: 2px 8px; font-size: 14px; }
+:root[data-shell="mobile"] .bn-block:focus-within > .bn-gut,
+:root[data-shell="mobile"] .bn-block.bn-selected > .bn-gut { opacity: 1; }
+/* 软键盘开着（正在输入）：胶囊收成一颗贴在块右上角的 ⋯，折与插入先让位——
+   整条胶囊会压住该块首行的行尾，边打字边被盖住几个字没法写 */
+:root[data-shell="mobile"][data-kbd="1"] .bn-gut {
+  top: -12px; right: -6px; padding: 0; border-radius: 50%;
+}
+:root[data-shell="mobile"][data-kbd="1"] .bn-gut-fold,
+:root[data-shell="mobile"][data-kbd="1"] .bn-gut-plus { display: none; }
+:root[data-shell="mobile"][data-kbd="1"] .bn-gut-menu { width: 24px; height: 24px; padding: 0; line-height: 24px; }
+/* 细指针（被拖窄的桌面窗口）：胶囊随悬停出现，不在聚焦时常驻 */
+@media (pointer: fine) {
+  :root[data-shell="mobile"] .bn-block:focus-within > .bn-gut { opacity: 0; }
+  :root[data-shell="mobile"] .bn-block:hover > .bn-gut,
+  :root[data-shell="mobile"] .bn-gut:focus-within,
+  :root[data-shell="mobile"] .bn-block.bn-selected > .bn-gut { opacity: 1; }
+}
+:root[data-shell="mobile"] .bn-fmtbar button { width: 34px; height: 32px; }
+
+/* ---------- 搜索 / 弹窗 / 设置 ---------- */
+/* 搜索铺满整屏（输入贴顶，结果占满余下高度）；「取消」见 SearchOverlay */
+:root[data-shell="mobile"] .search-overlay { padding: env(safe-area-inset-top, 0px) 0 0; align-items: stretch; justify-content: stretch; }
+:root[data-shell="mobile"] .search-box {
+  position: relative; width: 100%; max-width: none; height: 100%; border: 0; border-radius: 0;
+  display: flex; flex-direction: column;
+}
+:root[data-shell="mobile"] .search-box input { font-size: 16px; padding: 14px 76px 14px 16px; } /* 输入 16px 防 iOS 聚焦缩放 */
+:root[data-shell="mobile"] .m-search-cancel {
+  position: absolute; top: env(safe-area-inset-top, 0px); right: 8px;
+  height: 50px; padding: 0 10px; border-radius: 10px;
+  color: var(--accent); font-size: 15px; font-weight: 600;
+}
+:root[data-shell="mobile"] .m-search-cancel:active { background: var(--sel); }
+:root[data-shell="mobile"] .search-results {
+  flex: 1 1 auto; max-height: none; min-height: 0; overscroll-behavior: contain;
+  padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+}
+:root[data-shell="mobile"] .sr-row { min-height: 44px; }
+:root[data-shell="mobile"] .sr-row:active { background: var(--sel); }
+
+/* 命令式弹窗（块属性 / 移动到 / 导入）：从底边贴上来的面板 */
+:root[data-shell="mobile"] .bn-modal-overlay { padding: 0; align-items: flex-end; }
+:root[data-shell="mobile"] .bn-modal {
+  width: 100%; max-width: none; max-height: calc(var(--vv-height, 100dvh) - 40px);
+  overflow-y: auto; overscroll-behavior: contain;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0; border-bottom: 0;
+  padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+}
+:root[data-shell="mobile"] .bn-modal.bn-modal-wide { width: 100%; }
+:root[data-shell="mobile"] .bn-modal-field input,
+:root[data-shell="mobile"] .bn-modal-field select,
+:root[data-shell="mobile"] .bn-modal-field textarea,
+:root[data-shell="mobile"] .cfg-input,
+:root[data-shell="mobile"] .cfg-select,
+:root[data-shell="mobile"] .icon-picker-search { font-size: 16px; }
+:root[data-shell="mobile"] .cfg-input { width: 100%; }
+:root[data-shell="mobile"] .cfg-select { min-width: 0; max-width: none; }
+:root[data-shell="mobile"] .cfg-item { flex-wrap: wrap; }
+:root[data-shell="mobile"] .cfg-ctrl { flex: 1 1 100%; justify-content: flex-start; }
+:root[data-shell="mobile"] .cfg-tabs { padding: 0 6px; }
+:root[data-shell="mobile"] .cfg-tabs button { padding: 9px 10px; font-size: 14px; }
+:root[data-shell="mobile"] .cfg-space-row { flex-wrap: wrap; }
+:root[data-shell="mobile"] .cfg-space-actions { flex: 1 1 100%; padding-left: 34px; }
+:root[data-shell="mobile"] .cfg-snapshot-composer textarea,
+:root[data-shell="mobile"] .cfg-snapshot-edit textarea,
+:root[data-shell="mobile"] .cfg-snapshot-search input,
+:root[data-shell="mobile"] .cfg-snapshot-tag-form input { font-size: 16px; }
+:root[data-shell="mobile"] .cfg-snapshot-list-head { align-items: stretch; flex-direction: column; }
+:root[data-shell="mobile"] .cfg-snapshot-list-head > .bn-btn { align-self: flex-start; }
+:root[data-shell="mobile"] .cfg-snapshot-confirm { flex-wrap: wrap; }
+:root[data-shell="mobile"] .cfg-snapshot-confirm-copy { flex-basis: calc(100% - 34px); }
+:root[data-shell="mobile"] .cfg-snapshot-confirm-actions { flex: 1 1 100%; justify-content: flex-end; }
+:root[data-shell="mobile"] .cfg-snapshot-row { flex-wrap: wrap; }
+:root[data-shell="mobile"] .cfg-snapshot-main { flex-basis: calc(100% - 34px); }
+:root[data-shell="mobile"] .cfg-snapshot-actions { flex: 1 1 100%; justify-content: flex-end; }
+:root[data-shell="mobile"] .cfg-snapshot-actions button { width: 36px; height: 36px; }
+:root[data-shell="mobile"] .cfg-snapshot-pagination { align-items: flex-start; flex-direction: column; }
+
+/* 新建空间 */
+:root[data-shell="mobile"] .new-space-overlay { padding: 12px; }
+:root[data-shell="mobile"] .new-space-dialog { max-height: calc(100dvh - 24px); border-radius: 16px; }
+:root[data-shell="mobile"] .new-space-dialog-header { padding: 18px 18px 0; gap: 12px; }
+:root[data-shell="mobile"] .new-space-dialog-heading { gap: 10px; }
+:root[data-shell="mobile"] .new-space-mark { width: 36px; height: 36px; }
+:root[data-shell="mobile"] .new-space-heading h1 { font-size: 20px; }
+:root[data-shell="mobile"] .new-space-heading p { font-size: 13px; }
+:root[data-shell="mobile"] .new-space-close { width: 36px; height: 36px; }
+:root[data-shell="mobile"] .new-space-form { padding: 18px; gap: 18px; }
+:root[data-shell="mobile"] .new-space-input { height: 44px; font-size: 16px; }
+:root[data-shell="mobile"] .new-space-path-control { flex-wrap: wrap; padding: 8px; }
+:root[data-shell="mobile"] .new-space-path-control input { flex-basis: calc(100% - 28px); height: 36px; font-size: 16px; }
+:root[data-shell="mobile"] .new-space-browse { width: 100%; min-height: 40px; }
+:root[data-shell="mobile"] .new-space-actions { flex-direction: column-reverse; }
+:root[data-shell="mobile"] .new-space-actions .bn-btn { width: 100%; min-height: 44px; }
+
+/* 设置：全屏，导航转横排（导航与内容区是 .settings-surface 的两个 flex 子项） */
+:root[data-shell="mobile"] .settings-dialog,
+:root[data-shell="mobile"] .settings-dialog[data-positioned="true"] {
+  inset: 0; margin: 0; left: 0; top: 0;
+  width: 100vw; height: 100dvh; max-width: none; border-radius: 0; border: 0;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+:root[data-shell="mobile"] .settings-surface { flex-direction: column; }
+:root[data-shell="mobile"] .settings-resize-handle,
+:root[data-shell="mobile"] .settings-drag-handle,
+:root[data-shell="mobile"] .settings-maximize { display: none; }
+:root[data-shell="mobile"] .settings-nav {
+  width: 100%; flex: none; flex-direction: row; align-items: center; gap: 2px;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+  /* 右侧留出关闭键的宽度：末尾页签滚到头时不被右上角的 ✕ 压住 */
+  padding: 8px 56px 8px 10px; border-right: 0; border-bottom: 1px solid var(--border);
+  border-radius: 0; overflow: hidden auto; /* 通栏顶条不收圆角 */
+}
+/* 横排没有分区与落款：分组容器摊平，页签直接排在导航条里（「关于」由 SettingsSurface 渲染成末位页签） */
+:root[data-shell="mobile"] .settings-nav-scroll,
+:root[data-shell="mobile"] .settings-nav-group { display: contents; }
+:root[data-shell="mobile"] .settings-nav-group-title { display: none; }
+:root[data-shell="mobile"] .settings-main { width: 100%; min-height: 0; }
+:root[data-shell="mobile"] .settings-content { min-height: 0; }
+:root[data-shell="mobile"] .settings-nav-item {
+  flex: none; width: auto; margin-top: 0; padding: 0 12px; white-space: nowrap; min-height: 40px;
+}
+:root[data-shell="mobile"] .settings-nav-label { overflow: visible; }
+/* 关闭键悬在横排导航的右上角：垫一块与导航同色的底，页签从它下面滚过，不被 ✕ 压字 */
+:root[data-shell="mobile"] .settings-dialog::before {
+  content: ""; position: absolute; z-index: 1;
+  top: env(safe-area-inset-top, 0px); right: 0;
+  width: 56px; height: 57px; /* 导航条高 + 底线 */
+  background: var(--bg);
+}
+:root[data-shell="mobile"] .settings-nav-foot { display: none; }
+:root[data-shell="mobile"] .settings-head { padding: 10px 14px; }
+:root[data-shell="mobile"] .settings-head-actions { top: calc(8px + env(safe-area-inset-top, 0px)); right: 10px; } /* 与导航条的留白对齐 */
+:root[data-shell="mobile"] .settings-crumb { display: none; }
+:root[data-shell="mobile"] .settings-content { padding: 12px 14px 20px; }
+:root[data-shell="mobile"] .settings-page-head { margin-bottom: 14px; }
+:root[data-shell="mobile"] .settings-page-title { font-size: 20px; }
+:root[data-shell="mobile"] .settings-card { padding: 16px; }
+:root[data-shell="mobile"] .settings-card .cfg-select { min-width: 0; max-width: 100%; }
+:root[data-shell="mobile"] .settings-card .wp-actions { margin-left: 0; }
+
+:root[data-shell="mobile"] .toast { bottom: calc(14px + env(safe-area-inset-bottom, 0px)); max-width: calc(100vw - 24px); }
+:root[data-shell="mobile"] .bn-float-menu { width: min(320px, calc(100vw - 16px)); max-width: none; }
+:root[data-shell="mobile"] .bn-hover-card { width: min(360px, calc(100vw - 16px)); }
+:root[data-shell="mobile"] .icon-picker { width: min(392px, calc(100vw - 16px)); max-width: none; }
+
+/* ---------- 亮色主题：渐变打底，栏透明（与桌面亮色同口径） ---------- */
+:root[data-shell="mobile"][data-theme="light"] .m-topbar,
+:root[data-shell="mobile"][data-theme="light"] .m-nav,
+:root[data-shell="mobile"][data-theme="light"] .m-nav-head,
+:root[data-shell="mobile"][data-theme="light"] .m-spine { background: transparent; }
+
+/* ---------- 减少动态：位移瞬落，只留淡入淡出与朱笔描画 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-shell="mobile"] .m-doc-page,
+  :root[data-shell="mobile"] .m-nav,
+  :root[data-shell="mobile"] .m-nav-track { transition-duration: 0.01ms; }
+  :root[data-shell="mobile"] .m-seal-glyph { transform: none; }
+  :root[data-shell="mobile"] .m-seal:active .m-seal-glyph { transform: none; }
+  :root[data-shell="mobile"] .workarea[data-m-pane] .rightpane,
+  :root[data-shell="mobile"] .m-scrim { animation-duration: 0.01ms; }
+}

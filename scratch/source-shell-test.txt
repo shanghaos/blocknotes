@@ -1,0 +1,30 @@
+   Compiling blocknotes-desktop v0.9.0 (E:\workspace\Project\blocknotes\desktop)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.99s
+     Running unittests src\main.rs (target\debug\build\blocknotes-desktop/f338b28f36489979\out\blocknotes_desktop-f338b28f36489979.exe)
+
+running 21 tests
+test http::tests::malformed_head_yields_none ... ok
+test http::tests::decodes_chunked_bodies_byte_safely ... ok
+test tests::decode_text_prefers_utf8_and_falls_back_to_gbk ... ok
+test http::tests::parses_status_and_plain_body ... ok
+test tests::download_name_prefers_content_disposition_then_url ... ok
+test tests::markdown_has_h1_detects_only_level_one ... ok
+test tests::dev_shell_url_only_allows_local_http ... ok
+test tests::kernel_origin_matches_host_and_port_exactly ... ok
+test tests::source_open_script_marks_then_navigates_and_gates_ids ... ok
+test tests::update_install_target_needs_ready_requested_and_path ... ok
+test tests::import_request_body_carries_absolute_source_path ... ok
+test tests::extract_file_args_filters_extensions_and_missing_files ... ok
+test tests::prefs_fail_closed_to_native_when_endpoint_missing ... ok
+test tests::prefs_follow_kernel_show_title_bar ... ok
+test tests::find_kernel_prefers_beside_exe_then_walks_up ... ok
+test tests::kernel_info_reads_port_and_pid ... ok
+test tests::shutdown_drain_forces_when_busy_past_budget ... ok
+test tests::shutdown_drain_forces_when_graceful_exit_hangs ... ok
+test tests::shutdown_drain_falls_back_on_old_kernel_and_dead_connection ... ok
+test tests::shutdown_drain_graceful_when_kernel_exits ... ok
+test tests::shutdown_drain_retries_409_until_drained ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.35s
+
+exit=0

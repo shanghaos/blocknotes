@@ -1,0 +1,7 @@
+{"suite":"smoke_dock_tab.mjs","code":1,"secs":35,"summary":[],"fails":["  FAIL S7.6 停在设置页签时刷新：页签还在、仍停在设置视图 {\"tabs\":[\"siyuan-notehelpernotehelper_sync_dock\",\"siyuan-dock-fixturecfg\"]}"]}
+{"suite":"smoke_xhs.mjs","code":1,"secs":1,"summary":[],"fails":[]}
+{"suite":"smoke_model_center.mjs","code":1,"secs":7,"summary":["通过 33 项，失败 1 项"],"fails":["  FAIL 厂商行首都有 logo 且图片加载成功 Stepfun 阶跃星辰、Mistral AI、Cohere、Groq、Together AI、NVIDIA、Agnes AI、火山引擎、火山方舟"]}
+DONE
+{"suite":"smoke_xhs.mjs","code":0,"secs":6,"summary":["  ok 上次同步的失败原因如实显示"],"fails":[]}
+{"suite":"smoke_dock_tab.mjs","code":1,"secs":34,"summary":[],"fails":["  FAIL S7.6 停在设置页签时刷新：页签还在、仍停在设置视图 {\"tabs\":[\"siyuan-notehelpernotehelper_sync_dock\",\"siyuan-dock-fixturecfg\"]}"]}
+DONE

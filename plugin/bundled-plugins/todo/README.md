@@ -15,7 +15,8 @@
   `subtasks` / `checklist` 是详情面板的子任务与检查项条目 `[{ id, title, done }]`（各最多 50 条，
   老数据缺字段自动补 `[]`）。`reminder: { at: "YYYY-MM-DDTHH:mm" } | null` 是一次性提醒的本地时刻，
   老数据缺字段补 `null`。
-- 首次打开（私有存储为空）播种一组贴近参考示例的分组任务：今天、两天后、已过期三段。
+- 安装后为空白清单（不预置演示数据），首条任务由用户新建；冒烟等自动化用例经
+  `PUT /api/plugin-storage/todo/data` 预置分布数据。
 - 保存走 400ms 防抖全量 PUT；UI 与存储读写共用 `data.js` 的 `normalizeStore`。
 
 ## 域逻辑（data.js，零依赖纯函数，node --test 可跑）

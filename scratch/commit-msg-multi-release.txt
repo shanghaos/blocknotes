@@ -1,0 +1,25 @@
+feat(release): 多平台发布与可选更新源——Gitee 主 / GitHub 备 / 内网 Gitea，用户可在设置里选
+
+内核（desktop_update.rs）：源表 SOURCES + 偏好 updateSource（auto/gitee/github/lan）。check 按偏好
+逐源取清单，只有网络类失败才回退；验签不符与清单格式错立即拒收不换源（换个源找一份验得过
+的等于绕过安全检查）。清单新增可选 urls 镜像数组，安装包按「主 url → 镜像」下载，限流/未同步/
+5xx/读流中断换源，哈希不符不回退（内容被篡改要立即暴露）。清单与签名超时收紧到 15s/10s，
+前一源「连上但慢」不拖垮回退。错误文案里的下载地址脱敏（去 query、截断）。
+
+偏好白名单（desktop.rs）：SETTING_DEFAULTS 从纯布尔扩成 Bool | Enum，新增 updateSource 枚举键，
+候选集单一出处 SOURCE_IDS；存储值不在候选集时如实回落缺省。
+
+前端：桌面页「更新源」下拉（shadcn Select，旧内核不认该键则不渲染）；关于页显示上次检查经哪个源。
+
+发布：make-update-manifest 支持 --mirror-url（可重复，保序去重）；publish-release 构建一次、
+制品三平台扇出，公网各段失败只告警并从候选直链剔除——公网的故障不能拖垮内网用户的更新；
+清单三处是同一个提交（内网提交后经 git 推到公网，不用各平台 contents API）。新增
+mirror-remotes.mjs（凭据走一次性 credential helper，--lenient 公网失败降级告警），
+workflow 加镜像步骤（Publish 之前，fetch-depth 0）与两枚 secret。
+
+未配 GITHUB_PUBLIC_TOKEN / GITEE_TOKEN 时公网段全部跳过，现有内网发布不受影响。
+源表里 Gitee/GitHub 的仓库路径是占位，待公开仓库定名后改一处常量。
+
+验证：内核单测 217；smoke_desktop_update 56/56（三源回环化：auto 回退、锁定单源不回退、
+偏好白名单、全源失败汇总、验签不符不回退、镜像下载回退、哈希不符不回退）；smoke_desktop 24/24；
+pnpm build 绿；生成的清单用内核内嵌生产公钥验签通过。
