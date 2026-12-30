@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- 方案 C · 32px 优化版：加粗笔画与 MD 字，保住印章「印」字 -->
+  <defs>
+    <clipPath id="doc-clip-32">
+      <path d="M52 20h88l52 52v152a20 20 0 0 1-20 20H52a20 20 0 0 1-20-20V40a20 20 0 0 1 20-20Z"/>
+    </clipPath>
+  </defs>
+  <path d="M52 20h88l52 52v152a20 20 0 0 1-20 20H52a20 20 0 0 1-20-20V40a20 20 0 0 1 20-20Z"
+        fill="#FFFDFB" stroke="#5A4842" stroke-width="11" stroke-linejoin="round"/>
+  <path d="M140 20v34a18 18 0 0 0 18 18h34"
+        fill="none" stroke="#5A4842" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <g clip-path="url(#doc-clip-32)">
+    <rect x="28" y="16" width="176" height="74" fill="#B7442E"/>
+  </g>
+  <text x="110" y="54" text-anchor="middle" dominant-baseline="central"
+        font-family="Segoe UI, Arial, sans-serif" font-size="46" font-weight="800"
+        fill="#FFFFFF">MD</text>
+  <g stroke="#DCCAC4" stroke-width="11" stroke-linecap="round">
+    <path d="M62 128h100"/>
+    <path d="M62 158h76"/>
+  </g>
+  <rect x="146" y="152" width="88" height="88" rx="24" fill="#B7442E" stroke="#FFFFFF" stroke-width="10"/>
+  <text x="190" y="197" text-anchor="middle" dominant-baseline="central"
+        font-family="Microsoft YaHei UI, Microsoft YaHei, PingFang SC, sans-serif"
+        font-size="58" font-weight="800" fill="#FFFFFF">印</text>
+</svg>

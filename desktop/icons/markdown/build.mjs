@@ -1,4 +1,4 @@
-// 一键重出「印记」Markdown 文件类型图标：SVG → 多尺寸 PNG → 主推方案 .ico + 对比预览图。
+// 一键重出「印记」Markdown 文件类型图标：SVG → 多尺寸 PNG → 主推方案 C 的 .ico + 对比预览图。
 // 依赖本机 Edge headless（CDP 截图），无第三方 npm 包。
 import net from "node:net";
 import crypto from "node:crypto";
@@ -114,9 +114,10 @@ await cdp.send("Page.enable");
 
 const SIZES = [16, 32, 48, 64, 128, 256];
 const SCHEMES = ["a", "b", "c"];
+const PRIMARY = "c";
 const svgOf = (scheme, size) => {
-  if (scheme === "a" && size === 16) return "scheme-a-16.svg";
-  if (scheme === "a" && size === 32) return "scheme-a-32.svg";
+  if (scheme === PRIMARY && size === 16) return `scheme-${scheme}-16.svg`;
+  if (scheme === PRIMARY && size === 32) return `scheme-${scheme}-32.svg`;
   return `scheme-${scheme}.svg`;
 };
 
@@ -143,7 +144,7 @@ for (const scheme of SCHEMES) {
       `html,body{margin:0;padding:0;overflow:hidden;background:transparent}` +
       `svg{display:block;width:${size}px;height:${size}px}</style></head><body>${content}</body></html>`;
     await capture(html, size, size, path.join(outDir, `${size}.png`));
-    if (scheme === "a") fs.copyFileSync(path.join(outDir, `${size}.png`), path.join(DIR, `${size}.png`));
+    if (scheme === PRIMARY) fs.copyFileSync(path.join(outDir, `${size}.png`), path.join(DIR, `${size}.png`));
   }
   console.log("rendered scheme", scheme);
 }
@@ -167,18 +168,19 @@ function packIco(entries) {
 }
 const icoEntries = SIZES.map((size) => [size, fs.readFileSync(path.join(DIR, `${size}.png`))]);
 fs.writeFileSync(path.join(DESKTOP_ICONS, "markdown.ico"), packIco(icoEntries));
-// 同时放一份在 assets 目录便于引用
-fs.writeFileSync(path.join(DIR, "markdown.ico"), packIco(icoEntries));
 console.log("wrote markdown.ico");
 
 // 3) 方案对比预览页
-const svgInline = (scheme, px) => {
+const svgInline = (scheme, px, tag = `${scheme}-${px}`) => {
   const content = fs.readFileSync(path.join(DIR, svgOf(scheme, px >= 96 ? 48 : px)), "utf8");
-  return content.replace(/width="256" height="256"/, `width="${px}" height="${px}"`);
+  return content
+    .replace(/width="256" height="256"/, `width="${px}" height="${px}"`)
+    .replace(/id="([^"]+)"/g, (_, id) => `id="${id}-${tag}"`)
+    .replace(/url\(#([^)]+)\)/g, (_, id) => `url(#${id}-${tag})`);
 };
 const sizesRow = (scheme) => [64, 48, 32, 16].map((s) =>
-  `<div class="sz"><div class="box">${svgInline(scheme, s)}</div><span>${s}px</span></div>`).join("");
-const card = (scheme, title, badge, desc) => `<section class="card ${scheme === "a" ? "pick" : ""}">
+  `<div class="sz"><div class="box">${svgInline(scheme, s, `sz-${scheme}-${s}`)}</div><span>${s}px</span></div>`).join("");
+const card = (scheme, title, badge, desc) => `<section class="card ${scheme === PRIMARY ? "pick" : ""}">
   <div class="card-head"><h2>${title}</h2>${badge}</div>
   <div class="hero">${svgInline(scheme, 180)}</div>
   <p class="desc">${desc}</p>
@@ -209,16 +211,16 @@ const previewHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
   <h1>「印记」Markdown 文件类型图标</h1>
   <p class="sub">Windows 资源管理器中 .md / .markdown 文件关联到「印记」后显示的图标 · 陶土红 #B7442E · 按尺寸手工优化笔画</p>
   <div class="grid">
-    ${card("a", "A · 印章文档", '<span class="badge">主推</span>', '白纸 + Markdown 井号 + 压角「印」字印章。品牌与格式一眼可读，与小红书头像的印章方块语言一致。16/32px 另有减笔优化版。')}
+    ${card("a", "A · 印章文档", "", '白纸 + Markdown 井号 + 压角「印」字印章。品牌与格式一眼可读，与小红书头像的印章方块语言一致。')}
     ${card("b", "B · 印记红底文档", "", '沿用主程序图标的圆角陶土红底座，白色文档 + 天青链环角标。家族感最强，与 exe 图标同系。')}
-    ${card("c", "C · MD 标签 + 印章角标", "", '顶部陶土红 MD 横幅 + 右下「印」字落款，接近主流 Markdown 文件图标的通用认知。')}
+    ${card("c", "C · MD 标签 + 印章角标", '<span class="badge">已选用</span>', '顶部陶土红 MD 横幅 + 右下「印」字落款，接近主流 Markdown 文件图标的通用认知。16/32px 另有减笔优化版。')}
   </div>
   <div class="explorer">
-    <h3>资源管理器实感（16px 详细信息 / 32px 列表）</h3>
+    <h3>资源管理器实感（方案 C · 16px 详细信息 / 32px 列表）</h3>
     <div class="files">
-      <div class="file">${svgInline("a", 16)} 项目笔记.md <small>16px · 详细信息</small></div>
-      <div class="file">${svgInline("a", 32)} 印记桌面壳设计.md <small>32px · 列表</small></div>
-      <div class="file">${svgInline("a", 48)} README.md <small>48px · 大图标</small></div>
+      <div class="file">${svgInline(PRIMARY, 16, "file-16")} 项目笔记.md <small>16px · 详细信息</small></div>
+      <div class="file">${svgInline(PRIMARY, 32, "file-32")} 印记桌面壳设计.md <small>32px · 列表</small></div>
+      <div class="file">${svgInline(PRIMARY, 48, "file-48")} README.md <small>48px · 大图标</small></div>
     </div>
   </div>
 </body></html>`;
